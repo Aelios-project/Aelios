@@ -425,3 +425,25 @@ test("decision evolution includes the previous in-place version only as history"
     ["I chose ACP."]
   );
 });
+
+test("POST /v1/precious with a client_key writes it once: the same key again returns the one already there", async () => {
+  const post = async (body: any) => {
+    const response = await worker.fetch(new Request("https://aelios.test/v1/precious", { method: "POST",
+      headers: { authorization: "Bearer owner-key", "content-type": "application/json" },
+      body: JSON.stringify(body) }), env, { waitUntil() {} } as any);
+    return { status: response.status, data: ((await response.json()) as any).data };
+  };
+  const first = await post({ content: "我的语音：「晚安」", client_key: "resident/default/voice/abc" });
+  assert.equal(first.status, 201);
+  assert.equal(first.data.client_key, "resident/default/voice/abc");
+  // A retry whose first answer was lost, even with other words: the first one comes back, nothing new is written.
+  const again = await post({ content: "我的语音：「晚安」（重试）", client_key: "resident/default/voice/abc" });
+  assert.deepEqual([again.status, again.data.id, again.data.content], [200, first.data.id, "我的语音：「晚安」"]);
+  // Another namespace, another key, or no key: each its own.
+  assert.equal((await post({ content: "别处", namespace: "other", client_key: "resident/default/voice/abc" })).status, 201);
+  assert.equal((await post({ content: "另一条", client_key: "resident/default/voice/def" })).status, 201);
+  assert.equal((await post({ content: "没有键" })).status, 201);
+  assert.equal((await post({ content: "没有键" })).status, 201);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM precious").get() as any).n, 5);
+  assert.equal((await post({ content: "太长", client_key: "k".repeat(201) })).status, 400);
+});

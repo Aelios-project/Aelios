@@ -4,7 +4,7 @@ import { readPositiveInt } from "../../utils/request";
 import { authenticate } from "../../auth/apiKey";
 import { requireScope } from "../../auth/scopes";
 import {
-  createPrecious,
+  createPreciousOnce,
   deleteGlossary,
   deleteLongtail,
   deletePrecious,
@@ -86,13 +86,17 @@ export async function handlePrecious(request: Request, env: Env): Promise<Respon
     if (!body) return openAiError("Request body must be a JSON object", 400);
     const content = readString(body.content);
     if (!content) return openAiError("content is required", 400);
-    const row = await createPrecious(env.DB, {
+    const clientKey = readString(body.client_key);
+    if (clientKey && clientKey.length > 200) return openAiError("client_key is at most 200 characters", 400);
+    const { row, created } = await createPreciousOnce(env.DB, {
       namespace: resolveNamespace(auth.profile, body.namespace),
       content,
       contextMessageIds: readStringArray(body.context_message_ids),
-      source: readString(body.source) || "human"
+      source: readString(body.source) || "human",
+      clientKey
     });
-    return json({ data: row }, { status: 201 });
+    // The same client_key again: the one already there, unchanged.
+    return json({ data: row }, { status: created ? 201 : 200 });
   }
 
   if (request.method === "DELETE" && id) {

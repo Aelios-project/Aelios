@@ -275,7 +275,7 @@ All endpoints other than `/health` and `/admin` require `Authorization: Bearer <
 | `GET` | `/v1/memory_boot` | Cold-start pack (omits current handoff) |
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | Current handoff letter with `expected_revision` optimistic lock |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`, `/v1/notebook/:id` | Named working-note pages (`DELETE ?confirm=all` clears the space) |
-| `GET` / `POST` / `DELETE` | `/v1/precious`, `/v1/glossary` | Keepsake originals and shared glossary |
+| `GET` / `POST` / `DELETE` | `/v1/precious`, `/v1/glossary` | Keepsake originals (a `client_key` on `POST /v1/precious` writes one once; the same key again returns it) and shared glossary |
 | `GET` / `POST` | `/v1/diary`, `/v1/diary/recent`, `/admin/diary-rewrite` | Journal reads and rewriting a retained day from raw chat |
 | `GET` / `POST` | `/v1/dream/status`, `/run`, `/resolve`, `/admin/dream/harvest` | Dream status, sync or queued manual runs, stale-run resolution, and per-night harvest |
 | `GET` / `POST` | `/v1/candidates`, `/decisions`, `/:id/undo`, `/:id/sources` | Candidate review queue, Clef auto-decisions, undo, and cited lines |

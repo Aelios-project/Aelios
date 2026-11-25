@@ -15,6 +15,8 @@ export interface PreciousRow {
   pinned: number;
   created_at: string;
   last_injected_at: string | null;
+  /** The caller's key for it (client_key), if it gave one. */
+  client_key?: string | null;
 }
 
 export interface CreatePreciousInput {
@@ -24,9 +26,21 @@ export interface CreatePreciousInput {
   source?: string;
   /** 导入时带着原来的时间；不传就是现在。 */
   createdAt?: string | null;
+  /** 调用方给的键：同一 namespace 下同一个键只存一条，再写返回已有的那条（重试不会多出一份）。 */
+  clientKey?: string | null;
 }
 
 export async function createPrecious(db: D1Database, input: CreatePreciousInput): Promise<PreciousRow> {
+  return (await createPreciousOnce(db, input)).row;
+}
+
+/** createPrecious, saying whether it was written now (false: one with the same client key was already there). */
+export async function createPreciousOnce(db: D1Database, input: CreatePreciousInput): Promise<{ row: PreciousRow; created: boolean }> {
+  const clientKey = input.clientKey || null;
+  if (clientKey) {
+    const had = await getPreciousByClientKey(db, input.namespace, clientKey);
+    if (had) return { row: had, created: false };
+  }
   const id = newId("pcz");
   const now = nowIso();
   const record: PreciousRow = {
@@ -37,13 +51,15 @@ export async function createPrecious(db: D1Database, input: CreatePreciousInput)
     source: input.source ?? "human",
     pinned: 1,
     created_at: input.createdAt || now,
-    last_injected_at: null
+    last_injected_at: null,
+    client_key: clientKey
   };
 
   await db
     .prepare(
-      `INSERT INTO precious (id, namespace, content, context_message_ids, source, pinned, created_at, last_injected_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      // OR IGNORE: two writes with one client key at once, the later one finds the first (below).
+      `INSERT OR IGNORE INTO precious (id, namespace, content, context_message_ids, source, pinned, created_at, last_injected_at, client_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       record.id,
@@ -53,11 +69,24 @@ export async function createPrecious(db: D1Database, input: CreatePreciousInput)
       record.source,
       record.pinned,
       record.created_at,
-      record.last_injected_at
+      record.last_injected_at,
+      record.client_key
     )
     .run();
 
-  return record;
+  if (clientKey) {
+    const kept = await getPreciousByClientKey(db, input.namespace, clientKey);
+    if (kept && kept.id !== id) return { row: kept, created: false };
+  }
+  return { row: record, created: true };
+}
+
+async function getPreciousByClientKey(db: D1Database, namespace: string, clientKey: string): Promise<PreciousRow | null> {
+  const row = await db
+    .prepare("SELECT * FROM precious WHERE namespace = ? AND client_key = ?")
+    .bind(namespace, clientKey)
+    .first<PreciousRow>();
+  return row ?? null;
 }
 
 export async function getPreciousById(
