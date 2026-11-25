@@ -14,6 +14,7 @@ import { isV2Enabled, runRecall } from "../../memory/v2/recall";
 import type { Env, KeyProfile } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import {
+  namespaceMismatch,
   readBoolean,
   readJsonObject,
   readPositiveInt,
@@ -33,6 +34,8 @@ export async function handleSearchMemories(request: Request, env: Env, profile: 
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const topK = readPositiveInt(body.top_k, Number(env.MEMORY_TOP_K || 50), 50);
   const types = readStringArray(body.types);
@@ -73,6 +76,8 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const k = readRecallK(body, env);
   const minScore = typeof body.min_score === "number" && Number.isFinite(body.min_score)
