@@ -38,7 +38,7 @@ export async function createPrecious(db: D1Database, input: CreatePreciousInput)
 export async function createPreciousOnce(db: D1Database, input: CreatePreciousInput): Promise<{ row: PreciousRow; created: boolean }> {
   const clientKey = input.clientKey || null;
   if (clientKey) {
-    const had = await getPreciousByClientKey(db, input.namespace, clientKey);
+    const had = (await getPreciousByClientKey(db, input.namespace, clientKey)) ?? (await adoptKeyless(db, input.namespace, input.content, clientKey));
     if (had) return { row: had, created: false };
   }
   const id = newId("pcz");
@@ -79,6 +79,24 @@ export async function createPreciousOnce(db: D1Database, input: CreatePreciousIn
     if (kept && kept.id !== id) return { row: kept, created: false };
   }
   return { row: record, created: true };
+}
+
+/**
+ * One with the same content written without a key (before the caller sent keys, or by an Aelios that did not know
+ * them) is the same keepsake: it takes the key, so it is found by it from now on, and nothing new is written.
+ */
+async function adoptKeyless(db: D1Database, namespace: string, content: string, clientKey: string): Promise<PreciousRow | null> {
+  const old = await db
+    .prepare("SELECT id FROM precious WHERE namespace = ? AND client_key IS NULL AND content = ? ORDER BY created_at LIMIT 1")
+    .bind(namespace, content)
+    .first<{ id: string }>();
+  if (!old) return null;
+  // OR IGNORE: another write took the key meanwhile; the row that has it is the one.
+  await db
+    .prepare("UPDATE OR IGNORE precious SET client_key = ? WHERE namespace = ? AND id = ? AND client_key IS NULL")
+    .bind(clientKey, namespace, old.id)
+    .run();
+  return getPreciousByClientKey(db, namespace, clientKey);
 }
 
 async function getPreciousByClientKey(db: D1Database, namespace: string, clientKey: string): Promise<PreciousRow | null> {

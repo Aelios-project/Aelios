@@ -446,4 +446,12 @@ test("POST /v1/precious with a client_key writes it once: the same key again ret
   assert.equal((await post({ content: "没有键" })).status, 201);
   assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM precious").get() as any).n, 5);
   assert.equal((await post({ content: "太长", client_key: "k".repeat(201) })).status, 400);
+  // Written before keys were sent (no key): the same content with a key is that one, which takes the key; nothing new.
+  const keyless = await post({ content: "它的语音：「早安」" });
+  const adopted = await post({ content: "它的语音：「早安」", client_key: "resident/default/voice/old" });
+  assert.deepEqual([adopted.status, adopted.data.id, adopted.data.client_key], [200, keyless.data.id, "resident/default/voice/old"]);
+  assert.equal((await post({ content: "改过的话", client_key: "resident/default/voice/old" })).data.id, keyless.data.id);
+  // One already keyed is never taken by another key.
+  assert.equal((await post({ content: "另一条", client_key: "resident/default/voice/ghi" })).status, 201);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM precious").get() as any).n, 7);
 });
