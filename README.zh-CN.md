@@ -275,7 +275,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | `GET` | `/v1/memory_boot` | 冷启动包（不含当前交接信） |
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | 当前交接信，写删需携带 `expected_revision` 乐观锁 |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`、`/v1/notebook/:id` | 命名小本本页面（`DELETE ?confirm=all` 清空当前空间） |
-| `GET` / `POST` / `DELETE` | `/v1/precious`、`/v1/glossary` | 珍贵原话与共享黑话 |
+| `GET` / `POST` / `DELETE` | `/v1/precious`、`/v1/glossary` | 珍贵原话（`POST /v1/precious` 带 `client_key` 时同一个键只存一条，再写返回已有的那条；之前没带键、内容一样的那条会补上这个键，也不新写）与共享黑话 |
 | `GET` / `POST` | `/v1/diary`、`/v1/diary/recent`、`/admin/diary-rewrite` | 日记读取与按原文重写单日日记 |
 | `GET` / `POST` | `/v1/dream/status`、`/run`、`/resolve`、`/admin/dream/harvest` | Dream 状态、同步或后台手动执行、卡死任务收尾与单晚收成 |
 | `GET` / `POST` | `/v1/candidates`、`/decisions`、`/:id/undo`、`/:id/sources` | 待审队列、Clef 自动判定记录、撤回与引用原话 |
