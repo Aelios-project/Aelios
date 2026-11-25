@@ -12,6 +12,7 @@ import { invalidateKnownInputs } from "../../db/v2/revocation";
 import { explicitWrite } from "../../memory/provenance";
 import { deleteVectorMemory, getVectorMemory } from "../../memory/vectorStore";
 import { attachCurrentStateMeta, isScopedDecisionRecord } from "../../memory/currentState/store";
+import { normalizeValidityDate } from "../../memory/validity";
 import type { Env, KeyProfile, } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import {
@@ -23,6 +24,7 @@ import {
   readPositiveInt,
   readString,
   readStringArray,
+  namespaceMismatch,
   resolveNamespace
 } from "../../utils/request";
 import { deleteMemoryEmbeddingBestEffort, syncMemoryEmbeddingBestEffort } from "./shared";
@@ -45,6 +47,8 @@ export async function handleCreateMemory(
     return openAiError("content is required", 400);
   }
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const sourceMessageIds = await retainedMessageIds(env.DB, namespace, readStringArray(body.source_message_ids));
   if (isV2Enabled(env)) {
@@ -63,6 +67,7 @@ export async function handleCreateMemory(
         source: readOptionalString(body.source) || profile.source,
         sourceMessageIds,
         validAsOf: readOptionalString(body.valid_as_of),
+        validUntil: normalizeValidityDate(body.valid_until),
         // E 轴 (0011)：只在亲手来源 (mcp/manual/api) 时生效，db 层裁剪。
         authoredBy: readOptionalString(body.authored_by),
         responseTendency: readOptionalString(body.response_tendency)
@@ -109,6 +114,8 @@ export async function handleListMemories(request: Request, env: Env, profile: Ke
   if (scopeError) return scopeError;
 
   const url = new URL(request.url);
+  const mismatch = namespaceMismatch(request, profile, url.searchParams.get("namespace"));
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, url.searchParams.get("namespace"));
   const limit = readPositiveInt(url.searchParams.get("limit"), 100, 1000);
   const rawCursor = readString(url.searchParams.get("cursor"));
@@ -139,6 +146,8 @@ export async function handleListMemories(request: Request, env: Env, profile: Ke
 
   return json({
     data: await attachCurrentStateMeta(env.DB, namespace, page.records),
+    // 实际读的空间：key 不能自选空间时就是它绑定的那个，调用方可以在写入前核对。
+    namespace,
     paging: {
       limit,
       cursor: page.nextCursor,
@@ -203,6 +212,8 @@ export async function handlePatchMemory(
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const existing = await getMemoryById(env.DB, { namespace, id });
   if (!existing || existing.namespace !== namespace) return openAiError("Memory not found", 404);
@@ -256,7 +267,10 @@ export async function handleDeleteMemory(
   const scopeError = requireScope(profile, "memory:write");
   if (scopeError) return scopeError;
 
-  const namespace = resolveNamespace(profile, new URL(request.url).searchParams.get("namespace"));
+  const requested = new URL(request.url).searchParams.get("namespace");
+  const mismatch = namespaceMismatch(request, profile, requested);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
+  const namespace = resolveNamespace(profile, requested);
   const existing = await getMemoryById(env.DB, { namespace, id });
   if (!existing || existing.namespace !== namespace) {
     const legacy = env.VECTORIZE ? await getVectorMemory(env, id) : null;

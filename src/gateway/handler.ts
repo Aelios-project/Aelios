@@ -19,6 +19,7 @@ import { classifyTurn, hasServerState, inputItems, recentHumanTexts, validateBod
 import { RequestContractError } from "./request";
 import { dispatchExchange, persistExchange, persistHumanUtterance, observeResponse, prepareExchange, settleExchange, type GatewayExchange, type OutputCollector } from "./record";
 import { callGatewayUpstream, prepareGatewayRequest, UpstreamRouteError, type PreparedRequest } from "./upstream";
+import { validityLabel } from "../memory/validity";
 
 export function gatewayError(protocol: Protocol, message: string, status: number): Response {
   const type = status === 401 ? "authentication_error" : status >= 500 ? "api_error" : "invalid_request_error";
@@ -106,7 +107,7 @@ export async function recallPatch(
       ...relevantPrecious.map(p => ({ kind: "precious", content: p.content, id: p.id, recordedDate: p.created_at })),
       ...recall.glossary_hits.map(p => ({ kind: "glossary", id: `glossary:${p.term}`, content: `${p.term}: ${p.definition}` })),
       ...regularHits.map(p => ({
-        kind: memoryKind(p.source, p.type, p.authored_by), content: p.content, id: p.id,
+        kind: memoryKind(p.source, p.type, p.authored_by), content: validityLabel(p.validity) + p.content, id: p.id,
         sourceIds: p.source_message_ids, factKey: p.fact_key,
         recordedDate: p.recorded_date, eventDate: p.event_date, currentState: p.current_state
       })),

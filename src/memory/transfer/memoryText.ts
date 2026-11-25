@@ -51,6 +51,7 @@ export interface ExportMemoryRow {
   created_at: string;
   updated_at: string;
   valid_as_of: string | null;
+  valid_until?: string | null;
   authored_by: string | null;
   response_tendency: string | null;
 }

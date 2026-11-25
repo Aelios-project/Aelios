@@ -123,7 +123,9 @@ export async function queueDreamExtractedMemories(
           evidence_relation: memory.attributed_role ? "paraphrase" : "interpretation" },
         source: "dream_extract",
         targetMemoryId,
-        decisionNote
+        decisionNote,
+        validFrom: memory.valid_from ?? null,
+        validUntil: memory.valid_until ?? null
       }, input.guard);
       queued += 1;
     } catch (error) {

@@ -81,7 +81,9 @@ async function applyEvent(
     namespace, type: candidate.type, content: candidate.content, confidence: candidate.confidence, importance: candidate.importance,
     sourceMessageIds: cited, provenance: originFor(target?.id),
     source: event.op === "unclassified" ? UNCLASSIFIED_DREAM_SOURCE : target ? "dream_update" : "dream_extract",
-    targetMemoryId: target?.id ?? null
+    targetMemoryId: target?.id ?? null,
+    validFrom: event.valid_from ?? null,
+    validUntil: event.valid_until ?? null
   }, guard);
   return {
     candidateId: saved.id,

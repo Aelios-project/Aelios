@@ -318,6 +318,7 @@ interface ExportMemoryDbRow {
   created_at: string;
   updated_at: string;
   valid_as_of: string | null;
+  valid_until: string | null;
   authored_by: string | null;
   response_tendency: string | null;
 }
@@ -341,7 +342,7 @@ export async function loadExportRows(
     const page = await db
       .prepare(
         `SELECT m.id, m.type, m.content, COALESCE(m.fact_key, lc.fact_key) AS fact_key, m.tags, m.importance, m.confidence,
-           m.pinned, m.source, m.source_message_ids, m.created_at, m.updated_at, lc.valid_as_of,
+           m.pinned, m.source, m.source_message_ids, m.created_at, m.updated_at, lc.valid_as_of, lc.valid_until,
            m.authored_by, m.response_tendency
          FROM memories m
          LEFT JOIN memory_lifecycle lc ON lc.memory_id = m.id
@@ -368,6 +369,7 @@ export async function loadExportRows(
         created_at: row.created_at,
         updated_at: row.updated_at,
         valid_as_of: row.valid_as_of,
+        valid_until: row.valid_until,
         authored_by: row.authored_by,
         response_tendency: row.response_tendency
       });

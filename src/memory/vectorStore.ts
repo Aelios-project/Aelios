@@ -204,7 +204,12 @@ function toMemoryRecord(input: Required<VectorMemoryInput> & { id: string; vecto
   };
 }
 
-async function insertMemoryRecord(env: Env, record: MemoryRecord, approval?: CandidateApprovalWrite): Promise<void> {
+async function insertMemoryRecord(
+  env: Env,
+  record: MemoryRecord,
+  approval?: CandidateApprovalWrite,
+  validity?: { validAsOf?: string | null; validUntil?: string | null }
+): Promise<void> {
   const memoryInsert = env.DB
     .prepare(
       `INSERT INTO memories (
@@ -235,10 +240,10 @@ async function insertMemoryRecord(env: Env, record: MemoryRecord, approval?: Can
     .prepare(
       `INSERT OR IGNORE INTO memory_lifecycle (
         memory_id, namespace, fact_key, supersedes_id, superseded_by_id,
-        review_reason, valid_as_of, last_seen_at, seen_count, last_injected_at
-      ) VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, ?, 0, NULL)`
+        review_reason, valid_as_of, valid_until, last_seen_at, seen_count, last_injected_at
+      ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, 0, NULL)`
     )
-    .bind(record.id, record.namespace, record.created_at) : null;
+    .bind(record.id, record.namespace, validity?.validAsOf ?? null, validity?.validUntil ?? null, record.created_at) : null;
 
   if (approval) {
     await env.DB.batch([approval.guard, memoryInsert, ...(lifecycleInsert ? [lifecycleInsert] : []), approval.complete(record.id)]);
@@ -341,7 +346,12 @@ async function markMemoryRecordDeleted(env: Env, input: { namespace: string; id:
 
 export async function createVectorMemory(
   env: Env,
-  input: VectorMemoryInput & { provenance?: import("./provenance").MemoryProvenance },
+  input: VectorMemoryInput & {
+    provenance?: import("./provenance").MemoryProvenance;
+    /** 事实的有效时间：开始成立 / 不再成立 (不含)。 */
+    validAsOf?: string | null;
+    validUntil?: string | null;
+  },
   approval?: CandidateApprovalWrite
 ): Promise<MemoryApiRecord> {
   const content = input.content.trim();
@@ -373,7 +383,7 @@ export async function createVectorMemory(
 
   const record = toMemoryRecord(normalized);
   record.provenance = JSON.stringify(input.provenance) ?? null;
-  await insertMemoryRecord(env, record, approval);
+  await insertMemoryRecord(env, record, approval, { validAsOf: input.validAsOf, validUntil: input.validUntil });
 
   try {
     await requireVectorize(env).upsert([

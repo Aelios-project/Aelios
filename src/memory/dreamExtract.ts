@@ -11,6 +11,7 @@ import { DEFAULT_DREAM_MODEL, dreamOutputLimit, readDreamTimeZoneFromEnv } from 
 import { clampMemoryType } from "./canonicalTypes";
 import { nameOnlyRule, speakerLabel } from "./speakers";
 import type { ExtractedMemory } from "./extract";
+import { normalizeValidityDate } from "./validity";
 
 // Same budget as the digest call: a smaller extract cap truncated the candidate list (and any reasoning tokens) of a full batch.
 
@@ -57,7 +58,9 @@ function normalizeCandidate(item: unknown): ExtractedMemory | null {
     attributed_role: raw.attributed_role === "user" || raw.attributed_role === "assistant" ? raw.attributed_role : undefined,
     evidence_quote: readString(raw.evidence_quote) ?? undefined,
     decision: readScopedDecision(raw.decision),
-    fact_key: readString(raw.fact_key) ?? undefined
+    fact_key: readString(raw.fact_key) ?? undefined,
+    valid_from: normalizeValidityDate(raw.valid_from) ?? undefined,
+    valid_until: normalizeValidityDate(raw.valid_until) ?? undefined
   };
 }
 
@@ -171,6 +174,7 @@ export function buildDreamExtractPrompt(
     "- type must be one of these 8 values only: fact, event, preference, relationship, boundary, habit, decision, note. Never output project, world_fact, commitment, etc.; map project updates to fact, promises/decisions to decision, and habits to habit.",
     "- Assign a stable lowercase ASCII fact_key for durable facts, e.g. preference:answer-style, boundary:no-system-records, decision:sell-car-2026-09.",
     "- Temporary plans or passing intentions are not durable facts: distill the lasting fact behind them or skip them.",
+    "- Optional valid_from / valid_until (YYYY-MM-DD, valid_until exclusive): set them only when the transcript says when a fact starts or stops being true, e.g. a move, a job change, a trip or a course with dates. Resolve relative dates against the message timestamps. Omit both when nobody said; never guess.",
     ...CHAT_MATERIAL_RULES,
     "",
     "Intimate sessions (required when present):",

@@ -52,6 +52,8 @@ export interface Env {
   // LMC-5 Y 轴: 2-hop relation expansion. Default off (undefined/"off"/"false") = recall identical to pre-LMC5.
   // Set "on" or "true" to enable hop1/hop2 expansion after vector seed hits.
   RELATION_EXPANSION?: string;
+  // 召回按事实的有效时间调排序 (默认 on；只影响写了有效时间或在替换链上的记忆)。
+  RECALL_VALIDITY?: string;
   // Trigger 召回通道 (migration 0016)。默认全 off；gate 调低会往候选池灌噪音。
   TRIGGER_RECALL?: string;
   TRIGGER_RECALL_GATE?: string;
@@ -286,6 +288,7 @@ export interface MemoryLifecycleRow {
   superseded_by_id: string | null;
   review_reason: string | null;
   valid_as_of: string | null;
+  valid_until?: string | null;
   last_seen_at: string | null;
   seen_count: number;
   last_injected_at: string | null;
@@ -318,6 +321,7 @@ export interface MemoryApiRecord {
   superseded_by_id?: string | null;
   review_reason?: string | null;
   valid_as_of?: string | null;
+  valid_until?: string | null;
   last_seen_at?: string | null;
   seen_count?: number;
   last_injected_at?: string | null;

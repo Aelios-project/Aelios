@@ -21,6 +21,9 @@ export interface MemoryCandidateRow {
   decision_note: string | null;
   created_at: string;
   updated_at: string;
+  // 抽取时提出的有效时间，批准时带到记忆上 (0036)。
+  valid_from?: string | null;
+  valid_until?: string | null;
 }
 
 export interface CreateMemoryCandidateInput {
@@ -36,6 +39,8 @@ export interface CreateMemoryCandidateInput {
   source?: string;
   targetMemoryId?: string | null;
   decisionNote?: string | null;
+  validFrom?: string | null;
+  validUntil?: string | null;
 }
 
 export async function createMemoryCandidate(
@@ -93,7 +98,9 @@ export async function createMemoryCandidate(
     target_memory_id: input.targetMemoryId ?? null,
     decision_note: input.decisionNote ?? null,
     created_at: now,
-    updated_at: now
+    updated_at: now,
+    valid_from: input.validFrom ?? null,
+    valid_until: input.validUntil ?? null
   };
 
   const conflict = dailyDecision ? `ON CONFLICT(id) DO UPDATE SET
@@ -102,7 +109,7 @@ export async function createMemoryCandidate(
     provenance=CASE WHEN json_extract(excluded.provenance,'$.daily_decision.at') =
       json_extract(memory_candidates.provenance,'$.daily_decision.at')
       THEN json_set(excluded.provenance,'$.daily_decision.ambiguous',json('true')) ELSE excluded.provenance END,
-    decision_note=NULL, updated_at=excluded.updated_at
+    decision_note=NULL, updated_at=excluded.updated_at, valid_from=excluded.valid_from, valid_until=excluded.valid_until
     WHERE memory_candidates.status='pending' AND (
       json_extract(excluded.provenance,'$.daily_decision.at') > json_extract(memory_candidates.provenance,'$.daily_decision.at')
       OR (json_extract(excluded.provenance,'$.daily_decision.at') = json_extract(memory_candidates.provenance,'$.daily_decision.at')
@@ -113,8 +120,8 @@ export async function createMemoryCandidate(
       `INSERT INTO memory_candidates (
         id, namespace, type, content, fact_key, confidence, importance, tags,
         source_message_ids, source, status, target_memory_id, decision_note,
-        created_at, updated_at, provenance
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${conflict}`
+        created_at, updated_at, provenance, valid_from, valid_until
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${conflict}`
     )
     .bind(
       record.id,
@@ -131,7 +138,8 @@ export async function createMemoryCandidate(
       record.target_memory_id,
       record.decision_note,
       record.created_at,
-      record.updated_at, record.provenance ?? null
+      record.updated_at, record.provenance ?? null,
+      record.valid_from ?? null, record.valid_until ?? null
     );
   if (guard) await db.batch([guard, insert]);
   else await insert.run();

@@ -14,6 +14,7 @@ import { isV2Enabled, runRecall } from "../../memory/v2/recall";
 import type { Env, KeyProfile } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import {
+  namespaceMismatch,
   readBoolean,
   readJsonObject,
   readPositiveInt,
@@ -21,6 +22,7 @@ import {
   resolveNamespace
 } from "../../utils/request";
 import { readRecallK } from "./shared";
+import { validityLabel } from "../../memory/validity";
 
 export async function handleSearchMemories(request: Request, env: Env, profile: KeyProfile): Promise<Response> {
   const scopeError = requireScope(profile, "memory:read");
@@ -32,6 +34,8 @@ export async function handleSearchMemories(request: Request, env: Env, profile: 
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const topK = readPositiveInt(body.top_k, Number(env.MEMORY_TOP_K || 50), 50);
   const types = readStringArray(body.types);
@@ -72,6 +76,8 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);
 
+  const mismatch = namespaceMismatch(request, profile, body.namespace);
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
   const k = readRecallK(body, env);
   const minScore = typeof body.min_score === "number" && Number.isFinite(body.min_score)
@@ -100,6 +106,7 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
     ...(h.provenance ? {provenance: h.provenance} : {}),
     ...(h.version_status ? {version_status: h.version_status, recorded_date: h.recorded_date, event_date: h.event_date} : {}),
     ...(h.revision_of ? {revision_of: h.revision_of} : {}),
+    ...(h.validity ? {validity: h.validity} : {}),
     source_layer: h.source_layer
   }));
 
@@ -112,7 +119,7 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
       id: d.id,
       namespace,
       type: d.type,
-      content: d.version_status === "superseded" ? `[历史版本] ${d.content}` : d.content,
+      content: `${d.version_status === "superseded" ? "[历史版本] " : ""}${validityLabel(d.validity)}${d.content}`,
       summary: null,
       importance: d.importance,
       confidence: 0.8,
