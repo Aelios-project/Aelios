@@ -477,13 +477,21 @@ export interface RemoteOptions extends RunOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Same name as src/utils/request.ts REQUIRE_NAMESPACE_HEADER. */
+const REQUIRE_NAMESPACE_HEADER = "x-aelios-require-namespace";
+
 /** 远端评测只写进这个前缀开头的空间；别的名字直接拒绝。 */
 export const REMOTE_NAMESPACE_PREFIX = "eval-recall-";
 
 async function call(options: RemoteOptions, method: string, path: string, body?: unknown) {
   const response = await (options.fetchImpl ?? fetch)(new URL(path, options.baseUrl), {
     method,
-    headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
+    // 每个请求都要求服务端只在点名的空间里做：key 用不了这个空间就 409，不退回它绑定的空间。
+    headers: {
+      authorization: `Bearer ${options.apiKey}`,
+      "content-type": "application/json",
+      [REQUIRE_NAMESPACE_HEADER]: "1"
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const text = await response.text();
@@ -522,8 +530,8 @@ export async function checkRemoteNamespace(options: RemoteOptions): Promise<void
 export async function runRemote(dataset: Dataset, options: RemoteOptions): Promise<CaseResult[]> {
   const log = options.log ?? (() => {});
   await checkRemoteNamespace(options);
-  // 这一趟自己写的记录。清理只删这些，别的一概不碰。
-  const created = new Set<string>();
+  // 这一趟自己写的记录 → 写入回报的实际空间。清理只删这些，按它们真正所在的空间删，别的一概不碰。
+  const created = new Map<string, string>();
   const keyByContent = new Map<string, string>();
   const factKeyByKey = new Map<string, string>();
   const ordered = [...dataset.memories].sort((a, b) => a.at.localeCompare(b.at));
@@ -531,6 +539,7 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
   const runId = crypto.randomUUID().slice(0, 8);
   // 写进了别的空间 (不该发生：写入前已经核对过) 就不管 --keep，一律删掉自己写的。
   let strayed = false;
+  let failure: unknown;
   try {
     for (const memory of ordered) {
       keyByContent.set(memory.content, memory.key);
@@ -550,7 +559,7 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
       });
       const data = response.data as { id?: string; namespace?: string } | undefined;
       // 201 = 这一趟新建的，记下来；200 = 改写已有的，只许是这一趟自己写过的那条。
-      if (response.status === 201 && data?.id) created.add(data.id);
+      if (response.status === 201 && data?.id) created.set(data.id, data.namespace ?? options.namespace);
       if (!data?.id || !created.has(data.id)) {
         throw new Error(`a write changed a record this run did not create (${data?.id ?? "no id"}); stopping and leaving it alone`);
       }
@@ -579,16 +588,30 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
       results.push(scoreCase(testCase, [...new Set(hits)]));
     }
     return results;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     if (!options.keep || strayed) {
-      for (const id of created) {
+      // 只按真正删掉的条数记；404 或别的失败都单独报出来，不算删除成功。
+      const failed: string[] = [];
+      let deleted = 0;
+      for (const [id, namespace] of created) {
         try {
-          await call(options, "DELETE", `/v1/memories/${encodeURIComponent(id)}?namespace=${encodeURIComponent(options.namespace)}`);
+          await call(options, "DELETE", `/v1/memories/${encodeURIComponent(id)}?namespace=${encodeURIComponent(namespace)}`);
+          deleted += 1;
         } catch (error) {
-          log(`cleanup failed for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+          failed.push(id);
+          log(`cleanup failed for ${id} in namespace ${namespace}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      log(`deleted ${created.size} eval memories`);
+      log(`deleted ${deleted} of ${created.size} eval memories`);
+      if (failed.length > 0) {
+        const message = `cleanup left ${failed.length} eval memories behind (${failed.join(", ")}); delete them by hand`;
+        log(message);
+        // 跑分本身成功时，把清理失败当成这一趟的失败；已经在报别的错时不盖掉它。
+        if (failure === undefined) throw new Error(message);
+      }
     }
   }
 }

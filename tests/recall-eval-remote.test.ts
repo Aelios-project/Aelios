@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { type Dataset, runRemote } from "../scripts/eval/recall/harness";
+import { KEY_PROFILES } from "../src/config/keyProfiles";
+import type { KeyProfile } from "../src/types";
 
 // A stand-in for a deployed Aelios: memories by namespace, upsert by fact_key, soft delete.
 function fakeAelios(options: {
@@ -107,4 +109,93 @@ test("remote eval writes run-unique keys and cleans up only its own records", as
   assert.match(own[0].fact_key, /^eval:[0-9a-f]{8}:user:home$/);
   assert.equal(own[0].deleted, true);
   assert.deepEqual(fake.store.get("real"), [{ id: "m1", fact_key: "eval:user:home", content: "真实记忆" }]);
+});
+
+// The real REST handlers on a local D1, with the key's config switchable between requests.
+async function realAelios() {
+  const { handleCreateMemory, handleDeleteMemory, handleListMemories } = await import("../src/api/memories/crud");
+  const { buildLocalWorld } = await import("../scripts/eval/recall/harness");
+  const world = await buildLocalWorld({ now: "2026-11-25T12:00:00.000Z", memories: [], relations: [], cases: [] });
+  const owner: KeyProfile = { ...KEY_PROFILES.chatbox, chooseNamespace: true };
+  const bound: KeyProfile = { ...KEY_PROFILES.im, chooseNamespace: false };
+  const state = { profile: owner, responses: [] as Array<[string, number]> };
+  const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const request = new Request(String(input), init);
+    const url = new URL(request.url);
+    let response: Response;
+    if (request.method === "GET" && url.pathname === "/v1/memories") response = await handleListMemories(request, world.env, state.profile);
+    else if (request.method === "POST" && url.pathname === "/v1/memories") response = await handleCreateMemory(request, world.env, state.profile);
+    else if (request.method === "DELETE" && url.pathname.startsWith("/v1/memories/")) {
+      response = await handleDeleteMemory(request, world.env, state.profile, decodeURIComponent(url.pathname.slice(13)));
+    } else if (url.pathname === "/v1/memory/recall") response = new Response(JSON.stringify({ data: [] }));
+    else response = new Response("{}", { status: 404 });
+    state.responses.push([`${request.method} ${url.pathname}`, response.status]);
+    return response;
+  }) as typeof fetch;
+  const active = async (namespace: string) =>
+    (await world.env.DB.prepare("SELECT COUNT(*) AS n FROM memories WHERE namespace = ? AND status = 'active'").bind(namespace).first<{ n: number }>())?.n ?? 0;
+  return { world, state, owner, bound, fetchImpl, active };
+}
+
+test("a write that would land in a key's own namespace is refused by the server before it is stored", async () => {
+  const real = await realAelios();
+  try {
+    // The check passes with the owner config, then the key turns out to be bound for the writes.
+    const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "POST") real.state.profile = real.bound;
+      return real.fetchImpl(input, init);
+    }) as typeof fetch;
+    const logs: string[] = [];
+    await assert.rejects(
+      runRemote(dataset, { ...base, namespace: "eval-recall-5", keep: true, fetchImpl, log: (line) => logs.push(line) }),
+      /HTTP 409/
+    );
+    assert.equal(await real.active("default"), 0);
+    assert.equal(await real.active("eval-recall-5"), 0);
+    assert.ok(!logs.some((line) => /deleted [1-9]/.test(line)), logs.join("\n"));
+  } finally {
+    real.world.close();
+  }
+});
+
+test("cleanup deletes in the namespace each write landed in, and counts only real deletions", async () => {
+  const real = await realAelios();
+  try {
+    const logs: string[] = [];
+    // The record was written; then the key loses access before cleanup, so the delete is refused.
+    const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+      if (init?.method === "DELETE") real.state.profile = real.bound;
+      return real.fetchImpl(input, init);
+    }) as typeof fetch;
+    await assert.rejects(
+      runRemote(dataset, { ...base, namespace: "eval-recall-6", fetchImpl, log: (line) => logs.push(line) }),
+      /cleanup left 1 eval memories behind/
+    );
+    assert.ok(logs.includes("deleted 0 of 1 eval memories"), logs.join("\n"));
+    assert.equal(await real.active("eval-recall-6"), 1);
+    assert.equal(await real.active("default"), 0);
+
+    real.state.profile = real.owner;
+    const results = await runRemote(dataset, { ...base, namespace: "eval-recall-7", fetchImpl: real.fetchImpl, log: () => {} });
+    assert.equal(results.length, 1);
+    assert.equal(await real.active("eval-recall-7"), 0);
+  } finally {
+    real.world.close();
+  }
+});
+
+test("without the header a bound key still falls back to its own namespace, as before", async () => {
+  const real = await realAelios();
+  try {
+    const { handleCreateMemory } = await import("../src/api/memories/crud");
+    const request = new Request("https://aelios.example/v1/memories", {
+      method: "POST",
+      body: JSON.stringify({ namespace: "elsewhere", fact_key: "t:x", content: "回退写入" })
+    });
+    const response = await handleCreateMemory(request, real.world.env, real.bound);
+    assert.equal(response.status, 201);
+    assert.equal(await real.active("default"), 1);
+  } finally {
+    real.world.close();
+  }
 });

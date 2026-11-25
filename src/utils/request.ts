@@ -53,6 +53,22 @@ export function resolveNamespace(profile: KeyProfile, requested: unknown): strin
   return profile.chooseNamespace && namespace ? namespace : profile.namespace;
 }
 
+/** 请求带上这个头，就表示"只在我点名的空间里做，做不到就报错"，不退回 key 绑定的空间。 */
+export const REQUIRE_NAMESPACE_HEADER = "x-aelios-require-namespace";
+
+/**
+ * 请求要求必须落在它点名的空间 (REQUIRE_NAMESPACE_HEADER)，而实际会落到别处时，返回一句说明；否则 null。
+ * 处理器在读写之前调用：空间不符的请求在落库前就被拒掉。没带这个头的请求照旧退回绑定空间。
+ */
+export function namespaceMismatch(request: Request, profile: KeyProfile, requested: unknown): string | null {
+  const flag = request.headers.get(REQUIRE_NAMESPACE_HEADER)?.trim().toLowerCase();
+  if (!flag || flag === "0" || flag === "false") return null;
+  const wanted = readString(requested);
+  if (!wanted) return `${REQUIRE_NAMESPACE_HEADER} needs an explicit namespace`;
+  const actual = resolveNamespace(profile, wanted);
+  return actual === wanted ? null : `this key cannot use namespace "${wanted}" (it is bound to "${actual}")`;
+}
+
 export function readMessages(value: unknown): OpenAIChatMessage[] {
   if (!Array.isArray(value)) return [];
 
