@@ -5,7 +5,7 @@
 ```bash
 npm run eval:recall                         # 本地跑一遍，打印五类得分和没过的题
 npm run eval:recall -- --verbose            # 每道题的命中都列出来
-npm run eval:recall -- --ab RELATION_EXPANSION=on   # 同一套题跑两遍，对比一个设置开和关
+npm run eval:recall -- --ab RELATION_EXPANSION=off  # 同一套题跑两遍，对比一个设置开和关
 npm run eval:recall -- --check              # 和 baseline.json 比，有退步就退出码 1
 ```
 

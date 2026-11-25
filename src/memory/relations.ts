@@ -22,14 +22,22 @@ const NEIGHBOR_TOP_K = 8;
 const SAFE_REL_TYPES = new Set<MemoryRelType>(["same_thread", "derived_from", "supports", "supersedes"]);
 
 export function isRelationExpansionEnabled(env: Env): boolean {
-  const raw = (env.RELATION_EXPANSION ?? "off").trim().toLowerCase();
-  return raw === "on" || raw === "true" || raw === "1";
+  // Default on since the recall eval: +5 multi-session cases, no regressions (scripts/eval/recall).
+  const raw = (env.RELATION_EXPANSION ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !(raw === "off" || raw === "false" || raw === "0");
 }
 
 // ---------------------------------------------------------------------------
 // Recall 2-hop expansion
 // hop1 score = seed × 0.6 × weight; hop2 = seed × 0.36 × weight
 // contradicts: do not boost ranking; attach contradicted_by markers instead.
+//
+// Only the strongest seeds expand: those whose relevance is within EXPANSION_SEED_RATIO of
+// the best hit, at most EXPANSION_MAX_SEEDS of them. A weak hit is usually noise, and its
+// neighbours are noise twice over (the recall eval showed hops from the 4th/5th hit bringing
+// in unrelated memories). Neighbours inherit a raw score from their seed so the score floor
+// judges them the way it judges the seed.
 // ---------------------------------------------------------------------------
 
 export interface RelationExpansionMeta {
@@ -50,6 +58,19 @@ export interface ExpandableHit {
   kind: "memory" | "longtail";
   relation?: RelationExpansionMeta;
   contradicted_by?: string[];
+  raw_score?: number;
+}
+
+const EXPANSION_SEED_RATIO = 0.8;
+const EXPANSION_MAX_SEEDS = 3;
+
+/** Seeds close enough to the best hit to be worth following. */
+export function expansionSeeds<H extends Pick<ExpandableHit, "id" | "score" | "raw_score">>(seeds: H[]): H[] {
+  const relevance = (hit: H) => hit.raw_score ?? hit.score;
+  const ranked = [...seeds].sort((a, b) => relevance(b) - relevance(a));
+  const best = ranked.length ? relevance(ranked[0]) : 0;
+  if (best <= 0) return [];
+  return ranked.filter((hit) => relevance(hit) >= best * EXPANSION_SEED_RATIO).slice(0, EXPANSION_MAX_SEEDS);
 }
 
 function otherEnd(edge: MemoryRelationRow, id: string): string | null {
@@ -75,18 +96,27 @@ export async function expandRecallByRelations(
 
   const seedById = new Map(seeds.map((h) => [h.id, h]));
   const seedIds = [...seedById.keys()];
+  // Contradiction markers apply to every seed; only the strong ones expand.
+  const strongSeedIds = new Set(expansionSeeds(seeds).map((h) => h.id));
   const hop1Edges = await listRelationsForIds(env.DB, seedIds);
 
   // hop1 candidates
   type Candidate = {
     id: string;
     score: number;
+    rawScore?: number;
     relation?: RelationExpansionMeta;
     contradictedBy: Set<string>;
   };
   const candidates = new Map<string, Candidate>();
 
-  function bump(id: string, score: number, relation: RelationExpansionMeta | undefined, contradictedBySeed?: string) {
+  function bump(
+    id: string,
+    score: number,
+    relation: RelationExpansionMeta | undefined,
+    contradictedBySeed?: string,
+    rawScore?: number
+  ) {
     if (seedById.has(id)) {
       // seed already present: only attach contradict markers, never change seed score via contradicts
       if (contradictedBySeed) {
@@ -104,10 +134,12 @@ export async function expandRecallByRelations(
     const nextScore = prev ? Math.max(prev.score, score) : score;
     const contradictedBy = prev?.contradictedBy ?? new Set<string>();
     if (contradictedBySeed) contradictedBy.add(contradictedBySeed);
+    const keepPrev = Boolean(prev?.relation) && (prev?.score ?? 0) >= nextScore;
     candidates.set(id, {
       id,
       score: nextScore,
-      relation: prev?.relation && prev.score >= nextScore ? prev.relation : relation,
+      rawScore: keepPrev ? prev?.rawScore : rawScore ?? prev?.rawScore,
+      relation: keepPrev ? prev?.relation : relation,
       contradictedBy
     });
   }
@@ -126,13 +158,14 @@ export async function expandRecallByRelations(
         bump(seedId, seed.score, undefined, neighbor);
         continue;
       }
+      if (!strongSeedIds.has(seedId)) continue;
       const hopScore = seed.score * 0.6 * weight;
       bump(neighbor, hopScore, {
         hop: 1,
         rel_type: edge.rel_type,
         via_id: seedId,
         weight
-      });
+      }, undefined, (seed.raw_score ?? seed.score) * 0.6 * weight);
       hop1NeighborIds.push(neighbor);
     }
   }
@@ -162,7 +195,7 @@ export async function expandRecallByRelations(
           rel_type: edge.rel_type,
           via_id: midId,
           weight
-        });
+        }, undefined, (seed.raw_score ?? seed.score) * 0.36 * weight);
       }
     }
   }
@@ -196,6 +229,7 @@ export async function expandRecallByRelations(
       content: row.content,
       type: row.type,
       score: c.score,
+      raw_score: c.rawScore,
       source_layer: "memory",
       source: row.source ?? "relation_expansion",
       backed: true,
