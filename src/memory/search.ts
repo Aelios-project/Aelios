@@ -89,6 +89,7 @@ export function toMemoryApiRecord(
     superseded_by_id: lc?.superseded_by_id ?? record.superseded_by ?? null,
     review_reason: lc?.review_reason ?? null,
     valid_as_of: lc?.valid_as_of ?? null,
+    valid_until: lc?.valid_until ?? null,
     last_seen_at: lc?.last_seen_at ?? null,
     seen_count: lc?.seen_count ?? 0,
     last_injected_at: lc?.last_injected_at ?? null,

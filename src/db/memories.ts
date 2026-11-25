@@ -264,6 +264,7 @@ type MemoryLifecycleJoinRow = MemoryRecord & {
   lc_superseded_by_id: string | null;
   lc_review_reason: string | null;
   lc_valid_as_of: string | null;
+  lc_valid_until: string | null;
   lc_last_seen_at: string | null;
   lc_seen_count: number | null;
   lc_last_injected_at: string | null;
@@ -278,6 +279,7 @@ function toMemoryWithLifecycle(row: MemoryLifecycleJoinRow): MemoryWithLifecycle
     lc_superseded_by_id,
     lc_review_reason,
     lc_valid_as_of,
+    lc_valid_until,
     lc_last_seen_at,
     lc_seen_count,
     lc_last_injected_at,
@@ -295,6 +297,7 @@ function toMemoryWithLifecycle(row: MemoryLifecycleJoinRow): MemoryWithLifecycle
           superseded_by_id: lc_superseded_by_id,
           review_reason: lc_review_reason,
           valid_as_of: lc_valid_as_of,
+          valid_until: lc_valid_until,
           last_seen_at: lc_last_seen_at,
           seen_count: lc_seen_count ?? 0,
           last_injected_at: lc_last_injected_at
@@ -326,6 +329,7 @@ export async function fetchMemoriesWithLifecycleByIds(
           lc.superseded_by_id AS lc_superseded_by_id,
           lc.review_reason AS lc_review_reason,
           lc.valid_as_of AS lc_valid_as_of,
+          lc.valid_until AS lc_valid_until,
           lc.last_seen_at AS lc_last_seen_at,
           lc.seen_count AS lc_seen_count,
           lc.last_injected_at AS lc_last_injected_at

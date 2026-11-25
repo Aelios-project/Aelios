@@ -1,4 +1,5 @@
 import type { ToolCallParams } from "../protocol";
+import { normalizeValidityDate } from "../../../memory/validity";
 import { getOrCreateConversation } from "../../../db/conversations";
 import { getMemoryById, listMemoriesPage } from "../../../db/memories";
 import { retainedMessageIds, saveIngestMessages } from "../../../db/messages";
@@ -67,6 +68,7 @@ export async function handleMemoryTool(
           newFactKey: factKey,
           allowWorldFact: true,
           validAsOf: readString(args.valid_as_of),
+        validUntil: normalizeValidityDate(args.valid_until),
           reason: readString(args.reason),
           importance: readNumber(args.importance, 0.6),
           confidence: readNumber(args.confidence, 0.8),
@@ -95,6 +97,7 @@ export async function handleMemoryTool(
         provenance: explicitWrite(profile, "mcp", readString(args.authored_by)),
         sourceMessageIds,
         validAsOf: readString(args.valid_as_of),
+        validUntil: normalizeValidityDate(args.valid_until),
         authoredBy: readString(args.authored_by) || null,
         responseTendency: readString(args.response_tendency) || null
       });
@@ -351,6 +354,7 @@ export async function handleMemoryTool(
         source: readString(args.source) || "mcp",
         provenance: explicitWrite(profile, "mcp", readString(args.authored_by)),
         validAsOf: readString(args.valid_as_of),
+        validUntil: normalizeValidityDate(args.valid_until),
         authoredBy: readString(args.authored_by) || null,
         responseTendency: readString(args.response_tendency) || null
       });
@@ -375,6 +379,7 @@ export async function handleMemoryTool(
         newType: readString(args.new_type) || "world_fact",
         newFactKey: readString(args.new_fact_key),
         validAsOf: readString(args.valid_as_of),
+        validUntil: normalizeValidityDate(args.valid_until),
         reason: readString(args.reason),
         // MCP 走的是亲手通道：source 记 "mcp"，E 轴字段随之生效 (也能亲手 supersede 亲笔记忆)。
         source: "mcp",

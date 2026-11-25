@@ -150,6 +150,11 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
             type: "string",
             description: "When this became true (ISO date or datetime), if different from today."
           },
+          valid_until: {
+            type: "string",
+            description:
+              "When this stops being true (YYYY-MM-DD, exclusive), only if it was said, e.g. the end of a trip or a course. Leave it out otherwise."
+          },
           importance: { type: "number", minimum: 0, maximum: 1, description: "0 to 1, how much this matters. Defaults to 0.6." },
           confidence: { type: "number", minimum: 0, maximum: 1, description: "0 to 1, how sure you are. Defaults to 0.8." },
           tags: { type: "array", items: { type: "string" }, description: "Free-form labels." },

@@ -12,6 +12,7 @@ import { invalidateKnownInputs } from "../../db/v2/revocation";
 import { explicitWrite } from "../../memory/provenance";
 import { deleteVectorMemory, getVectorMemory } from "../../memory/vectorStore";
 import { attachCurrentStateMeta, isScopedDecisionRecord } from "../../memory/currentState/store";
+import { normalizeValidityDate } from "../../memory/validity";
 import type { Env, KeyProfile, } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import {
@@ -63,6 +64,7 @@ export async function handleCreateMemory(
         source: readOptionalString(body.source) || profile.source,
         sourceMessageIds,
         validAsOf: readOptionalString(body.valid_as_of),
+        validUntil: normalizeValidityDate(body.valid_until),
         // E 轴 (0011)：只在亲手来源 (mcp/manual/api) 时生效，db 层裁剪。
         authoredBy: readOptionalString(body.authored_by),
         responseTendency: readOptionalString(body.response_tendency)

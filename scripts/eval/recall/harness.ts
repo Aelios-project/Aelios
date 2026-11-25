@@ -30,6 +30,8 @@ export interface SeedMemory {
   supersedes?: string;
   rewrites?: string;
   valid_as_of?: string;
+  /** 事实不再成立的那天 (不含)。 */
+  valid_until?: string;
 }
 
 export interface SeedRelation {
@@ -134,7 +136,12 @@ function overlap(query: Set<string>, text: Set<string>): number {
 }
 
 /** Stand-in for bge-reranker: half bigram recall, half content-character recall, 0..1. */
+// 问题里的时间说法 ("2025年底"、"去年10月") 只决定问的是哪段时间，不该拉低和正文的相关性；
+// 真实模型基本不受影响，替身是数字面的，所以先拿掉。时间由召回的有效时间那一步处理。
+const DATE_PHRASE = /\d{4}年(?:\d{1,2}月(?:\d{1,2}[日号])?)?(?:年底|年末|年初|年中|上半年|下半年|底|末|初)?|(?:前年|去年|明年)(?:\d{1,2}月|年底|年初|底|初)?|(?:上|下)个?月|\d{4}-\d{1,2}-\d{1,2}/g;
+
 export function fakeRerankScore(query: string, context: string): number {
+  query = query.replace(DATE_PHRASE, " ");
   return 0.5 * overlap(bigrams(query), bigrams(context)) + 0.5 * overlap(contentChars(query), contentChars(context));
 }
 
@@ -319,6 +326,7 @@ export async function buildLocalWorld(dataset: Dataset, overrides: Record<string
           newType: memory.type,
           newFactKey: memory.fact_key ?? null,
           validAsOf: memory.valid_as_of ?? null,
+          validUntil: memory.valid_until ?? null,
           source: "dream",
           createdAt
         });
@@ -336,6 +344,7 @@ export async function buildLocalWorld(dataset: Dataset, overrides: Record<string
         content: memory.content,
         source: "dream",
         validAsOf: memory.valid_as_of ?? null,
+        validUntil: memory.valid_until ?? null,
         createdAt
       });
       idByKey.set(memory.key, id);
@@ -431,7 +440,8 @@ export async function runLocal(dataset: Dataset, options: RunOptions = {}): Prom
         k: options.k ?? 5,
         include_history: testCase.include_history,
         skip_inject_mark: true,
-        attach_week_blocks: false
+        attach_week_blocks: false,
+        now: dataset.now
       });
       const hits = result.hits
         .filter((hit) => hit.source_layer !== "glossary")

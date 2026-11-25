@@ -26,6 +26,8 @@ export async function approveCandidate(
   if (saved) return saved;
   const provenance = reviewedOrigin(candidate, source);
   const factKey = candidate.fact_key?.trim() || null;
+  const validAsOf = candidate.valid_from ?? null;
+  const validUntil = candidate.valid_until ?? null;
 
   if (candidate.target_memory_id) {
     const result = await supersedeMemory(env, {
@@ -39,7 +41,8 @@ export async function approveCandidate(
       tags,
       source,
       sourceMessageIds, provenance,
-      reason: "candidate_judge_approve"
+      reason: "candidate_judge_approve",
+      validAsOf, validUntil
     }, write);
     return result.newId;
   }
@@ -58,7 +61,8 @@ export async function approveCandidate(
         tags,
         source,
         sourceMessageIds, provenance,
-        reason: "candidate_judge_approve"
+        reason: "candidate_judge_approve",
+      validAsOf, validUntil
       });
       return result.newId;
     }
@@ -72,7 +76,8 @@ export async function approveCandidate(
       confidence: candidate.confidence,
       tags,
       source,
-      sourceMessageIds, provenance
+      sourceMessageIds, provenance,
+      validAsOf, validUntil
     });
     return result.id;
   }
@@ -85,7 +90,8 @@ export async function approveCandidate(
     confidence: candidate.confidence,
     tags,
     source,
-    sourceMessageIds, provenance
+    sourceMessageIds, provenance,
+    validAsOf, validUntil
   }, write);
   return created.id;
 }

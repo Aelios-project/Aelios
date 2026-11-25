@@ -16,6 +16,9 @@ export interface ExtractedMemory {
   evidence_quote?: string;
   decision?: import("./currentState/scopeKey").ScopedDecision;
   fact_key?: string;  // v2: model can provide fact_key for upsert dedup
+  // When the transcript says when the fact starts / stops being true (YYYY-MM-DD; until is exclusive).
+  valid_from?: string;
+  valid_until?: string;
 }
 
 export interface MemoryExtractionResult {

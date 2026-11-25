@@ -13,6 +13,7 @@ import type { ScopedDecision } from "../currentState/scopeKey";
 import type { RollingPacket } from "./payload";
 import { RollingStepError, type RollingFailureReason } from "./progress";
 import type { StateDelta } from "./state";
+import { normalizeValidityDate } from "../validity";
 
 const WINDOW_OPERATIONS = ["new", "continuation", "update", "no_op"] as const;
 type WindowOperation = typeof WINDOW_OPERATIONS[number];
@@ -28,6 +29,8 @@ export interface WindowEvent {
   evidence_ids: string[];
   evidence_quote?: string;
   decision?: ScopedDecision;
+  valid_from?: string;
+  valid_until?: string;
 }
 
 export interface WindowProposal {
@@ -66,6 +69,8 @@ function normalizeEvent(value: unknown): WindowEvent | null {
     evidence_ids: readStringArray(raw.evidence_ids),
     evidence_quote: readString(raw.evidence_quote) ?? undefined,
     decision: readScopedDecision(raw.decision),
+    valid_from: normalizeValidityDate(raw.valid_from) ?? undefined,
+    valid_until: normalizeValidityDate(raw.valid_until) ?? undefined,
   };
 }
 
@@ -150,6 +155,7 @@ export function dreamWindowExtractor(
             'Return one JSON object with an "events" array and a "state_delta" object. Use {"events":[],"state_delta":{}} when there is nothing to write.',
             `Use only these exact values for op: ${WINDOW_OPERATIONS.join(", ")}. Use new for a new memory, continuation for new evidence in an existing episode, update to correct a recalled memory, and no_op for a duplicate.`,
             "Each event includes op, episode_key, type, content, attributed_role, evidence_ids, and evidence_quote.",
+            "Add valid_from / valid_until (YYYY-MM-DD, valid_until exclusive) only when the transcript says when the fact starts or stops being true; resolve relative dates against the message timestamps and omit both when unsaid.",
             "For update events, target_memory_id must come from recall_hits.",
             `${DECISION_FORMAT.replace("source_message_ids", "evidence_ids")} decision.state_of accepts only IDs from recall_hits.`,
             `Existing and pending decision scopes (reuse when matching): ${JSON.stringify([...new Set([...keys.map(key => key.slice("decision:".length)), ...pendingScopes])])}`,

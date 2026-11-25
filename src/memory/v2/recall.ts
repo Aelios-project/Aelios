@@ -43,6 +43,7 @@ import { getYesterdayDateLabel } from "../dreamDates";
 import { readDreamTimeZone } from "../dreamEnv";
 import { formatDateLabel } from "../../utils/time";
 import type { Env, PerceptionCacheItem } from "../../types";
+import { applyValidity, asksAboutPast, type HitValidity, isRecallValidityEnabled } from "../validity";
 
 // --- 开关 ---
 
@@ -337,7 +338,8 @@ export interface RecallInput {
   // Week diaries are impressions, not evidence. Only attach when the question is temporal.
   attach_week_blocks?: boolean;
   // The name the user calls this assistant (gateway knows it). Omitted: looked up only when needed.
-  assistant_name?: string | null;
+  assistant_name?: string | null;  // "Now" for event-validity time (ISO). Defaults to the clock; the eval pins it.
+  now?: string;
 }
 
 export interface RecallHit {
@@ -372,6 +374,8 @@ export interface RecallHit {
   // LMC-5 Y 轴 (additive, only when RELATION_EXPANSION on and hit came via edge)
   relation?: RelationExpansionMeta;
   contradicted_by?: string[];
+  // Event-validity window, only when one is known (an end date, or a supersede chain) or the fact is upcoming.
+  validity?: HitValidity;
 }
 
 // #35: 命中记忆所在那一周的 weekly_log 整块。跟 hits 平行，不参与 min_score 过滤，
@@ -537,6 +541,45 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
     };
   });
 
+  // 3.5 有效时间：偏向现在成立的事实；问题带了时间就偏向那时成立的；
+  //     问历史或新版本还没生效时，把替换链上的旧版本接回来。窗口未知的记忆分数不动。
+  let validated: RecallHit[] = scored;
+  if (isRecallValidityEnabled(env) && scored.length > 0) {
+    const parsedNow = input.now ? Date.parse(input.now) : Number.NaN;
+    try {
+      validated = await applyValidity(env, {
+        namespace: input.namespace,
+        hits: scored,
+        records: new Map(memories.map((m) => [m.id, m])),
+        query,
+        now: Number.isNaN(parsedNow) ? Date.now() : parsedNow,
+        history: history === true,
+        pastIntent: asksAboutPast(query) || history === true,
+        toHit: (record, base, score) => ({
+          version_status: "superseded",
+          id: record.id,
+          content: record.content,
+          type: record.type,
+          score,
+          raw_score: base.raw_score,
+          source_layer: "memory",
+          source: record.source ?? null,
+          backed: true,
+          kind: "memory",
+          authored_by: record.authored_by ?? null,
+          response_tendency: record.response_tendency ?? null,
+          recorded_date: record.created_at ?? null,
+          event_date: record.valid_as_of ?? null,
+          fact_key: record.fact_key ?? null,
+          source_message_ids: record.source_message_ids
+        })
+      });
+    } catch (error) {
+      console.error("v2 validity ranking failed; using unadjusted hits", error);
+      validated = scored;
+    }
+  }
+
   // 4. 闸二: 注入前与核心层去重。
   //    调用方传 core_fingerprint (boot 包的 precious 文本指纹)；
   //    不传则服务端自己建 (读 precious), 保证闸二默认生效。
@@ -544,11 +587,11 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   //    buildCoreFingerprint always returns an object — always filter when we have hits.
   //    Skip the DB fingerprint fallback when scored is empty (nothing to dedupe).
   const dedupedIds: string[] = [];
-  let afterDedup = scored;
-  if (scored.length > 0) {
+  let afterDedup = validated;
+  if (validated.length > 0) {
     const core =
       input.core_fingerprint ?? (await buildCoreFingerprintFromDb(env, input.namespace));
-    afterDedup = scored.filter((h) => {
+    afterDedup = validated.filter((h) => {
       if (isDuplicateWithCore(h.content, core)) {
         dedupedIds.push(h.id);
         return false;

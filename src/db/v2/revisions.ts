@@ -23,6 +23,8 @@ export interface MemoryRevisionRow {
   source_message_ids: string | null;
   fact_key: string | null;
   written_at: string | null;
+  valid_as_of?: string | null;
+  valid_until?: string | null;
   replaced_by: string | null;
   reason: string | null;
   created_at: string;
@@ -42,6 +44,8 @@ interface CurrentMemoryRow {
   source_message_ids: string | null;
   fact_key: string | null;
   updated_at: string | null;
+  valid_as_of: string | null;
+  valid_until: string | null;
 }
 
 /**
@@ -55,7 +59,8 @@ export async function saveMemoryRevision(
   const current = await db
     .prepare(
       `SELECT m.id, m.namespace, m.type, m.content, m.tags, m.importance, m.confidence, m.source,
-              m.provenance, m.authored_by, m.source_message_ids, COALESCE(m.fact_key, lc.fact_key) AS fact_key, m.updated_at
+              m.provenance, m.authored_by, m.source_message_ids, COALESCE(m.fact_key, lc.fact_key) AS fact_key, m.updated_at,
+              lc.valid_as_of, lc.valid_until
        FROM memories m
        LEFT JOIN memory_lifecycle lc ON lc.memory_id = m.id
        WHERE m.namespace = ? AND m.id = ?`
@@ -69,8 +74,9 @@ export async function saveMemoryRevision(
     .prepare(
       `INSERT INTO memory_revisions (
         id, memory_id, namespace, type, content, tags, importance, confidence, source,
-        source_message_ids, fact_key, written_at, replaced_by, reason, created_at, provenance, authored_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        source_message_ids, fact_key, written_at, replaced_by, reason, created_at, provenance, authored_by,
+        valid_as_of, valid_until
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       newId("rev"),
@@ -87,7 +93,8 @@ export async function saveMemoryRevision(
       current.updated_at,
       input.replacedBy ?? null,
       input.reason ?? null,
-      nowIso(), current.provenance, current.authored_by
+      nowIso(), current.provenance, current.authored_by,
+      current.valid_as_of, current.valid_until
     )
     .run();
 

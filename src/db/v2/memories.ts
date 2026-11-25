@@ -231,6 +231,8 @@ export async function upsertMemoryByFactKey(
     provenance?: MemoryProvenance;
     sourceMessageIds?: string[];
     validAsOf?: string | null;
+    /** 事实不再成立的时间 (不含)。空 = 没人说过。 */
+    validUntil?: string | null;
     authoredBy?: string | null;
     responseTendency?: string | null;
     // 只在新建时用：导入的条目带着原来的日期和置顶。改写已有条目时不动这两样。
@@ -305,10 +307,10 @@ export async function upsertMemoryByFactKey(
     // 更新侧车表 v2 字段
     await db
       .prepare(
-        `UPDATE memory_lifecycle SET fact_key = ?, valid_as_of = ?, last_seen_at = ?, seen_count = seen_count + 1
+        `UPDATE memory_lifecycle SET fact_key = ?, valid_as_of = ?, valid_until = ?, last_seen_at = ?, seen_count = seen_count + 1
          WHERE memory_id = ?`
       )
-      .bind(input.factKey, input.validAsOf ?? null, now, existing.id)
+      .bind(input.factKey, input.validAsOf ?? null, input.validUntil ?? null, now, existing.id)
       .run();
     await syncMemoryVector(env, { namespace: input.namespace, id: existing.id });
     await upsertMemoryFts(env.DB, { namespace: input.namespace, memoryId: existing.id, content: input.content });
@@ -350,10 +352,10 @@ export async function upsertMemoryByFactKey(
   await db
     .prepare(
       `INSERT INTO memory_lifecycle (
-        memory_id, namespace, fact_key, valid_as_of, last_seen_at, seen_count, last_injected_at
-      ) VALUES (?, ?, ?, ?, ?, 0, NULL)`
+        memory_id, namespace, fact_key, valid_as_of, valid_until, last_seen_at, seen_count, last_injected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL)`
     )
-    .bind(id, input.namespace, input.factKey, input.validAsOf ?? null, now)
+    .bind(id, input.namespace, input.factKey, input.validAsOf ?? null, input.validUntil ?? null, now)
     .run();
 
   await syncMemoryVector(env, { namespace: input.namespace, id });
@@ -469,6 +471,8 @@ export async function supersedeMemory(
     newType?: string;
     newFactKey?: string | null;
     validAsOf?: string | null;
+    /** 新版本不再成立的时间 (不含)。 */
+    validUntil?: string | null;
     reason?: string | null;
     importance?: number;
     confidence?: number;
@@ -539,7 +543,12 @@ export async function supersedeMemory(
       db.prepare("INSERT OR IGNORE INTO memory_lifecycle (memory_id, namespace, seen_count) VALUES (?, ?, 0)")
         .bind(old.id, input.namespace),
       db.prepare("UPDATE memory_lifecycle SET superseded_by_id = ?, review_reason = ? WHERE memory_id = ?")
-        .bind(nextId, input.reason ?? null, old.id)
+        .bind(nextId, input.reason ?? null, old.id),
+      // 新版本说了从哪天起成立，旧版本就到那天为止 (旧版本自己写过结束时间就不动)。
+      ...(input.validAsOf
+        ? [db.prepare("UPDATE memory_lifecycle SET valid_until = ? WHERE memory_id = ? AND valid_until IS NULL")
+            .bind(input.validAsOf, old.id)]
+        : [])
     );
   }
   statements.push(
@@ -555,9 +564,10 @@ export async function supersedeMemory(
         newFactKey, eAxis.authoredBy ?? old?.authored_by ?? null, eAxis.responseTendency ?? old?.response_tendency ?? null,
         JSON.stringify(provenance) ?? null),
     db.prepare(`INSERT INTO memory_lifecycle (
-      memory_id, namespace, fact_key, supersedes_id, review_reason, valid_as_of, last_seen_at, seen_count, last_injected_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`)
-      .bind(nextId, input.namespace, newFactKey, old?.id ?? null, input.reason ?? null, input.validAsOf ?? null, now)
+      memory_id, namespace, fact_key, supersedes_id, review_reason, valid_as_of, valid_until, last_seen_at, seen_count, last_injected_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`)
+      .bind(nextId, input.namespace, newFactKey, old?.id ?? null, input.reason ?? null, input.validAsOf ?? null,
+        input.validUntil ?? null, now)
   );
   if (approval) statements.push(approval.complete(nextId));
   await db.batch(statements);
