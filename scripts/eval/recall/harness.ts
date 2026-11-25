@@ -231,6 +231,8 @@ function fakeAi() {
 // 本地 D1 (node:sqlite，跑全部迁移)
 // ---------------------------------------------------------------------------
 
+const D1_MAX_BOUND_PARAMETERS = 100;
+
 function sqliteD1() {
   const sqlite = new DatabaseSync(":memory:");
   const dir = join(repoRoot, "migrations");
@@ -242,6 +244,10 @@ function sqliteD1() {
     let args: SQLInputValue[] = [];
     const query = {
       bind(...values: SQLInputValue[]) {
+        // D1 refuses a query with more than 100 bound parameters; SQLite allows far more.
+        if (values.length > D1_MAX_BOUND_PARAMETERS) {
+          throw new Error(`D1_ERROR: too many SQL variables (${values.length} > ${D1_MAX_BOUND_PARAMETERS})`);
+        }
         args = values.map((v) => v ?? null);
         return query;
       },
@@ -491,26 +497,24 @@ async function call(options: RemoteOptions, method: string, path: string, body?:
   return { status: response.status, ...(json as { data?: unknown }) };
 }
 
-async function listedCount(options: RemoteOptions, namespace: string): Promise<number> {
-  const response = await call(options, "GET", `/v1/memories?namespace=${encodeURIComponent(namespace)}&limit=1`);
-  return Array.isArray(response.data) ? response.data.length : 0;
-}
-
 /**
  * 写入之前确认这个 key 真的在用评测自己的空间：
- * 空间名必须以 eval-recall- 开头；这个空间和另一个随手起的空间都得是空的。
- * 绑死空间的 key 不管请求哪个空间都读到自己那个空间，那里有记忆就会在这一步被挡下。
+ * 空间名必须以 eval-recall- 开头；GET /v1/memories 回报的实际空间必须就是它 (绑死空间的 key
+ * 会回报它自己的空间)；这个空间还得是空的。服务端不回报实际空间 (旧版本) 就不跑，不靠"列表为空"猜。
  */
 export async function checkRemoteNamespace(options: RemoteOptions): Promise<void> {
   if (!options.namespace.startsWith(REMOTE_NAMESPACE_PREFIX)) {
     throw new Error(`remote eval only writes into a namespace that starts with "${REMOTE_NAMESPACE_PREFIX}"; got "${options.namespace}"`);
   }
-  const probe = `${REMOTE_NAMESPACE_PREFIX}probe-${crypto.randomUUID()}`;
-  const [target, other] = await Promise.all([listedCount(options, options.namespace), listedCount(options, probe)]);
-  if (other > 0) {
-    throw new Error("this API key cannot choose a namespace (a fresh namespace already has memories); stopping before any write");
+  const listing = await call(options, "GET", `/v1/memories?namespace=${encodeURIComponent(options.namespace)}&limit=1`);
+  const actual = (listing as { namespace?: unknown }).namespace;
+  if (typeof actual !== "string") {
+    throw new Error("this Aelios does not report which namespace a key reads; update it before running the remote eval");
   }
-  if (target > 0) {
+  if (actual !== options.namespace) {
+    throw new Error(`this API key cannot choose a namespace (it reads "${actual}"); stopping before any write`);
+  }
+  if (Array.isArray(listing.data) && listing.data.length > 0) {
     throw new Error(`namespace "${options.namespace}" is not empty; pick a new one (the default is a fresh eval-recall-<timestamp>)`);
   }
 }
@@ -525,6 +529,8 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
   const ordered = [...dataset.memories].sort((a, b) => a.at.localeCompare(b.at));
   // 每趟一个新的 fact_key 前缀，撞不上任何已有记录，写入只会新建或改写这一趟自己的记录。
   const runId = crypto.randomUUID().slice(0, 8);
+  // 写进了别的空间 (不该发生：写入前已经核对过) 就不管 --keep，一律删掉自己写的。
+  let strayed = false;
   try {
     for (const memory of ordered) {
       keyByContent.set(memory.content, memory.key);
@@ -549,6 +555,7 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
         throw new Error(`a write changed a record this run did not create (${data?.id ?? "no id"}); stopping and leaving it alone`);
       }
       if (data.namespace !== options.namespace) {
+        strayed = true;
         throw new Error(
           `this API key cannot choose a namespace (wrote into "${data.namespace}"); stopping so the eval does not touch real memories`
         );
@@ -573,7 +580,7 @@ export async function runRemote(dataset: Dataset, options: RemoteOptions): Promi
     }
     return results;
   } finally {
-    if (!options.keep) {
+    if (!options.keep || strayed) {
       for (const id of created) {
         try {
           await call(options, "DELETE", `/v1/memories/${encodeURIComponent(id)}?namespace=${encodeURIComponent(options.namespace)}`);

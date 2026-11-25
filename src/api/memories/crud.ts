@@ -141,6 +141,8 @@ export async function handleListMemories(request: Request, env: Env, profile: Ke
 
   return json({
     data: await attachCurrentStateMeta(env.DB, namespace, page.records),
+    // 实际读的空间：key 不能自选空间时就是它绑定的那个，调用方可以在写入前核对。
+    namespace,
     paging: {
       limit,
       cursor: page.nextCursor,

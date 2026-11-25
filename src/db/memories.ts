@@ -228,6 +228,8 @@ export async function getMemoryById(
 // D1 hard limit is 100 bound params. namespace takes 1 slot; keep id batches at 90
 // so total binds (1 + N) stay under the limit with headroom.
 const FETCH_BY_IDS_BATCH_SIZE = 90;
+/** D1 每条查询的绑定参数上限。 */
+const D1_MAX_BOUND_PARAMETERS = 100;
 
 export async function fetchMemoriesByIds(
   db: D1Database,
@@ -467,41 +469,48 @@ export async function searchMemoriesByText(
   const ftsIds = tokens.length > 0
     ? await searchFtsIds(db, "memory_fts", "memory_id", { namespace: input.namespace, tokens, limit: input.limit })
     : [];
-  // SQL placeholders and bind values must stay in the same order.
-  // Previous code put `id IN (...)` first in SQL but appended IDs after LIKE binds.
-  if (ftsIds.length > 0) {
-    sql += ` AND (id IN (${ftsIds.map(() => "?").join(", ")})`;
-    binds.push(...ftsIds);
-    if (likeClauses.length > 0) {
-      sql += ` OR (${likeClauses.join(" OR ")})`;
-      binds.push(...likeBinds);
-    }
-    sql += ")";
-  } else if (likeClauses.length > 0) {
-    sql += ` AND (${likeClauses.join(" OR ")})`;
-    binds.push(...likeBinds);
-  }
+  const typeClause = input.types && input.types.length > 0 ? ` AND type IN (${input.types.map(() => "?").join(", ")})` : "";
+  const typeBinds = input.types && input.types.length > 0 ? input.types : [];
+  const order = " ORDER BY pinned DESC, importance DESC, updated_at DESC LIMIT ?";
+  const run = async (where: string, whereBinds: unknown[]) =>
+    (await db.prepare(sql + where + typeClause + order).bind(...binds, ...whereBinds, ...typeBinds, input.limit).all<MemoryRecord>())
+      .results ?? [];
 
-  if (input.types && input.types.length > 0) {
-    sql += ` AND type IN (${input.types.map(() => "?").join(", ")})`;
-    binds.push(...input.types);
-  }
-
-  sql += " ORDER BY pinned DESC, importance DESC, updated_at DESC LIMIT ?";
-  binds.push(input.limit);
-
-  let result: D1Result<MemoryRecord>;
+  let records: MemoryRecord[];
   try {
-    result = await db
-      .prepare(sql)
-      .bind(...binds)
-      .all<MemoryRecord>();
+    // D1 每条查询最多 100 个绑定参数。全文命中的 id 放得下就一条查询；放不下 (召回放宽候选池时)
+    // 就把 LIKE 条件和 id 分批各查一次，合起来按同样的顺序取前 limit 条——结果和一条 OR 查询相同。
+    const fixed = binds.length + typeBinds.length + 1;
+    if (ftsIds.length === 0) {
+      records = likeClauses.length > 0 ? await run(` AND (${likeClauses.join(" OR ")})`, likeBinds) : await run("", []);
+    } else if (fixed + likeBinds.length + ftsIds.length <= D1_MAX_BOUND_PARAMETERS) {
+      // SQL placeholders and bind values must stay in the same order.
+      const like = likeClauses.length > 0 ? ` OR (${likeClauses.join(" OR ")})` : "";
+      records = await run(` AND (id IN (${ftsIds.map(() => "?").join(", ")})${like})`, [...ftsIds, ...likeBinds]);
+    } else {
+      const parts: MemoryRecord[][] = [];
+      if (likeClauses.length > 0) parts.push(await run(` AND (${likeClauses.join(" OR ")})`, likeBinds));
+      const chunk = Math.max(1, D1_MAX_BOUND_PARAMETERS - fixed);
+      for (let index = 0; index < ftsIds.length; index += chunk) {
+        const ids = ftsIds.slice(index, index + chunk);
+        parts.push(await run(` AND id IN (${ids.map(() => "?").join(", ")})`, ids));
+      }
+      const byId = new Map<string, MemoryRecord>();
+      for (const row of parts.flat()) byId.set(row.id, row);
+      records = [...byId.values()]
+        .sort((a, b) =>
+          Number(b.pinned ?? 0) - Number(a.pinned ?? 0) ||
+          Number(b.importance ?? 0) - Number(a.importance ?? 0) ||
+          String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? ""))
+        )
+        .slice(0, input.limit);
+    }
   } catch (error) {
     console.error("text memory search failed", error);
     return [];
   }
 
-  return (result.results ?? []).map((record) => ({
+  return records.map((record) => ({
     ...record,
     score: lexicalHitScore(`${record.content}\n${record.summary ?? ""}`, query, tokens)
   }));
@@ -513,13 +522,16 @@ export async function markMemoriesRecalled(
 ): Promise<void> {
   if (input.ids.length === 0) return;
 
-  const placeholders = input.ids.map(() => "?").join(", ");
-  await db
-    .prepare(
-      `UPDATE memories
-       SET last_recalled_at = ?, recall_count = recall_count + 1
-       WHERE namespace = ? AND id IN (${placeholders})`
-    )
-    .bind(nowIso(), input.namespace, ...input.ids)
-    .run();
+  const now = nowIso();
+  for (let index = 0; index < input.ids.length; index += FETCH_BY_IDS_BATCH_SIZE) {
+    const batch = input.ids.slice(index, index + FETCH_BY_IDS_BATCH_SIZE);
+    await db
+      .prepare(
+        `UPDATE memories
+         SET last_recalled_at = ?, recall_count = recall_count + 1
+         WHERE namespace = ? AND id IN (${batch.map(() => "?").join(", ")})`
+      )
+      .bind(now, input.namespace, ...batch)
+      .run();
+  }
 }

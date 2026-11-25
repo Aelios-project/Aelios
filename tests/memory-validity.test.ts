@@ -5,6 +5,7 @@ import { restoreMemory, supersedeMemory, upsertMemoryByFactKey } from "../src/db
 import { insertMemoryRelation } from "../src/db/v2/relations";
 import { expandRecallByRelations, type ExpandableHit } from "../src/memory/relations";
 import { approveCandidate } from "../src/memory/candidateApproval";
+import { searchMemoriesByText } from "../src/db/memories";
 import { runRecall } from "../src/memory/v2/recall";
 import { applyValidityToNeighbors, normalizeValidityDate, parseAsOfRange, validityLabel } from "../src/memory/validity";
 import { buildLocalWorld, EVAL_NAMESPACE, loadDataset } from "../scripts/eval/recall/harness";
@@ -234,6 +235,67 @@ test("validity is weighed before the pool is cut to k: one answer to 'every Tues
       namespace: EVAL_NAMESPACE, query: "我每周二晚上干什么", k: 1, skip_inject_mark: true, attach_week_blocks: false, now: dataset.now
     });
     assert.deepEqual(result.hits.map((h) => w.keyByContent.get(h.content)), ["pottery"]);
+  } finally {
+    w.close();
+  }
+});
+
+test("a wide text search stays under D1's 100 bound parameters and keeps every full-text hit", async () => {
+  const w = await world();
+  try {
+    for (let index = 0; index < 120; index += 1) {
+      await upsertMemoryByFactKey(w.env, {
+        namespace: EVAL_NAMESPACE, factKey: `t:bean${index}`, content: `第${index}包咖啡豆是在第${index}家店买的。`
+      });
+    }
+    const rows = await searchMemoriesByText(w.env.DB, {
+      namespace: EVAL_NAMESPACE, query: "咖啡豆在哪家店买的", tokens: ["咖啡", "啡豆"], types: ["fact"], limit: 100
+    });
+    assert.equal(rows.length, 100);
+
+    // A question with a time widens recall's pool (k=50 → 100); the text channel must still run.
+    const errors: unknown[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => errors.push(args[0]);
+    try {
+      const result = await runRecall(w.env, {
+        namespace: EVAL_NAMESPACE, query: "去年10月咖啡豆在哪家店买的", k: 50, skip_inject_mark: true, attach_week_blocks: false,
+        now: "2026-11-25T12:00:00.000Z"
+      });
+      assert.ok(result.hits.length > 0);
+    } finally {
+      console.error = original;
+    }
+    assert.deepEqual(errors.filter((e) => String(e).includes("failed")), []);
+  } finally {
+    w.close();
+  }
+});
+
+test("an old end and a new start at the same moment compare as the same time, whatever the format", async () => {
+  const w = await world();
+  try {
+    const first = await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:pass", content: "你办了游泳馆的季卡。",
+      validAsOf: "2026-03-01", validUntil: "2026-06-01T00:00:00Z"
+    });
+    await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:pass", content: "你续了游泳馆的季卡。", validAsOf: "2026-06-01"
+    });
+    assert.deepEqual(await lifecycle(w.env, first.id), { valid_as_of: "2026-06-01", valid_until: null });
+    const result = await runRecall(w.env, {
+      namespace: EVAL_NAMESPACE, query: "游泳馆的季卡", skip_inject_mark: true, now: "2026-11-25T12:00:00.000Z"
+    });
+    const hit = result.hits.find((h) => h.id === first.id);
+    assert.ok(hit);
+    assert.notEqual(hit.validity?.status, "ended");
+
+    // Writing the same end in the other format is no change: no revision is saved.
+    const before = (await revisions(w.env, first.id)).length;
+    await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:pass", content: "你续了游泳馆的季卡。", validAsOf: "2026-06-01T00:00:00.000Z"
+    });
+    assert.equal((await revisions(w.env, first.id)).length, before);
   } finally {
     w.close();
   }

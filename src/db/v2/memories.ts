@@ -14,6 +14,7 @@ import { newId } from "../../utils/ids";
 import { nowIso } from "../../utils/time";
 import { insertMemoryRelation } from "./relations";
 import type { CandidateApprovalWrite } from "./candidateReview";
+import { compareValidityTimes, sameValidityTime } from "../../memory/validity";
 import { saveMemoryRevision } from "./revisions";
 import { SQLITE_BIND_BATCH_SIZE, uniqueStrings } from "./shared";
 
@@ -273,8 +274,12 @@ export async function upsertMemoryByFactKey(
     // 有效期：这次没说的那一头沿用原来的；新起点落在原来的终点之后，原来的终点就不再适用。
     const nextValidAsOf = input.validAsOf ?? existing.valid_as_of ?? null;
     let nextValidUntil = input.validUntil ?? existing.valid_until ?? null;
-    if (!input.validUntil && input.validAsOf && nextValidUntil && nextValidUntil <= input.validAsOf) nextValidUntil = null;
-    const windowChanged = nextValidAsOf !== (existing.valid_as_of ?? null) || nextValidUntil !== (existing.valid_until ?? null);
+    // 按时刻比，不按字符串：旧终点 "2026-06-01T00:00:00Z" 和新起点 "2026-06-01" 是同一刻。
+    if (!input.validUntil && input.validAsOf && nextValidUntil && compareValidityTimes(nextValidUntil, input.validAsOf) <= 0) {
+      nextValidUntil = null;
+    }
+    const keepsEnd = sameValidityTime(nextValidUntil, existing.valid_until);
+    const windowChanged = !sameValidityTime(nextValidAsOf, existing.valid_as_of) || !keepsEnd;
     // 原地改写之前先把旧的一版存下来：正文和有效期都没变就不存。
     await saveMemoryRevision(db, {
       namespace: input.namespace,
@@ -321,11 +326,11 @@ export async function upsertMemoryByFactKey(
     await db
       .prepare(
         `UPDATE memory_lifecycle SET fact_key = ?, valid_as_of = ?, valid_until = ?,
-           valid_until_closed_by = CASE WHEN valid_until IS ? THEN valid_until_closed_by ELSE NULL END,
+           valid_until_closed_by = CASE WHEN ? THEN valid_until_closed_by ELSE NULL END,
            last_seen_at = ?, seen_count = seen_count + 1
          WHERE memory_id = ?`
       )
-      .bind(input.factKey, nextValidAsOf, nextValidUntil, nextValidUntil, now, existing.id)
+      .bind(input.factKey, nextValidAsOf, nextValidUntil, keepsEnd ? 1 : 0, now, existing.id)
       .run();
     await syncMemoryVector(env, { namespace: input.namespace, id: existing.id });
     await upsertMemoryFts(env.DB, { namespace: input.namespace, memoryId: existing.id, content: input.content });

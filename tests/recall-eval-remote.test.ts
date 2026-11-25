@@ -3,7 +3,11 @@ import { test } from "node:test";
 import { type Dataset, runRemote } from "../scripts/eval/recall/harness";
 
 // A stand-in for a deployed Aelios: memories by namespace, upsert by fact_key, soft delete.
-function fakeAelios(options: { chooseNamespace: boolean; real: Array<{ id: string; fact_key: string; content: string }> }) {
+function fakeAelios(options: {
+  chooseNamespace: boolean;
+  real: Array<{ id: string; fact_key: string; content: string }>;
+  reportsNamespace?: boolean;
+}) {
   const store = new Map<string, Array<{ id: string; fact_key: string; content: string; deleted?: boolean }>>();
   store.set("real", options.real.map((m) => ({ ...m })));
   const calls: string[] = [];
@@ -15,8 +19,9 @@ function fakeAelios(options: { chooseNamespace: boolean; real: Array<{ id: strin
     calls.push(`${method} ${url.pathname}`);
     const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
     if (method === "GET" && url.pathname === "/v1/memories") {
-      const rows = (store.get(resolve(url.searchParams.get("namespace"))) ?? []).filter((m) => !m.deleted);
-      return reply(200, { data: rows.slice(0, 1) });
+      const namespace = resolve(url.searchParams.get("namespace"));
+      const rows = (store.get(namespace) ?? []).filter((m) => !m.deleted);
+      return reply(200, { data: rows.slice(0, 1), ...(options.reportsNamespace === false ? {} : { namespace }) });
     }
     if (method === "POST" && url.pathname === "/v1/memories") {
       const body = JSON.parse(String(init?.body)) as { namespace: string; fact_key: string; content: string };
@@ -77,10 +82,20 @@ test("remote eval refuses a namespace that already has memories", async () => {
   assert.ok(fake.calls.every((call) => call.startsWith("GET ")));
 });
 
-test("a key tied to an empty namespace: the eval removes only what it wrote and stops", async () => {
+test("a key tied to an empty namespace is refused before any write, even with --keep", async () => {
   const fake = fakeAelios({ chooseNamespace: false, real: [] });
-  await assert.rejects(runRemote(dataset, { ...base, namespace: "eval-recall-2", fetchImpl: fake.fetchImpl }), /cannot choose a namespace/);
-  assert.deepEqual(fake.store.get("real")?.map((m) => [m.id, Boolean(m.deleted)]), [["new0", true]]);
+  await assert.rejects(
+    runRemote(dataset, { ...base, namespace: "eval-recall-2", keep: true, fetchImpl: fake.fetchImpl }),
+    /cannot choose a namespace \(it reads "real"\)/
+  );
+  assert.ok(fake.calls.every((call) => call.startsWith("GET ")), fake.calls.join(", "));
+  assert.deepEqual(fake.store.get("real"), []);
+});
+
+test("a server that does not report the namespace it reads is refused before any write", async () => {
+  const fake = fakeAelios({ chooseNamespace: true, real: [], reportsNamespace: false });
+  await assert.rejects(runRemote(dataset, { ...base, namespace: "eval-recall-4", fetchImpl: fake.fetchImpl }), /does not report/);
+  assert.ok(fake.calls.every((call) => call.startsWith("GET ")));
 });
 
 test("remote eval writes run-unique keys and cleans up only its own records", async () => {

@@ -61,6 +61,23 @@ function toMs(value: string | null | undefined): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
+/**
+ * 有效期的两个时间比先后。"2026-06-01" 和 "2026-06-01T00:00:00Z" 是同一时刻，不能按字符串比。
+ * 返回 a 减 b 的毫秒差；有一边读不出来就退回字符串比较的符号。
+ */
+export function compareValidityTimes(a: string, b: string): number {
+  const left = toMs(a);
+  const right = toMs(b);
+  if (left !== null && right !== null) return left - right;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 两个有效期时间是否同一时刻 (都空也算相同)。 */
+export function sameValidityTime(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return compareValidityTimes(a, b) === 0;
+}
+
 function utc(year: number, monthIndex: number, day = 1): number {
   return Date.UTC(year, monthIndex, day);
 }
