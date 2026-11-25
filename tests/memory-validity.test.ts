@@ -1,11 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { createMemoryCandidate } from "../src/db/v2/candidates";
-import { supersedeMemory, upsertMemoryByFactKey } from "../src/db/v2/memories";
+import { restoreMemory, supersedeMemory, upsertMemoryByFactKey } from "../src/db/v2/memories";
+import { insertMemoryRelation } from "../src/db/v2/relations";
+import { expandRecallByRelations, type ExpandableHit } from "../src/memory/relations";
 import { approveCandidate } from "../src/memory/candidateApproval";
 import { runRecall } from "../src/memory/v2/recall";
-import { normalizeValidityDate, parseAsOfRange, validityLabel } from "../src/memory/validity";
-import { buildLocalWorld, EVAL_NAMESPACE } from "../scripts/eval/recall/harness";
+import { applyValidityToNeighbors, normalizeValidityDate, parseAsOfRange, validityLabel } from "../src/memory/validity";
+import { buildLocalWorld, EVAL_NAMESPACE, loadDataset } from "../scripts/eval/recall/harness";
 
 const NOW = Date.parse("2026-11-25T12:00:00.000Z");
 const day = (text: string) => Date.parse(`${text}T00:00:00.000Z`);
@@ -115,6 +117,123 @@ test("memories without validity dates rank the same with the setting on or off",
     const off = await ask("off");
     assert.deepEqual(on.hits.map((h) => [h.id, h.score]), off.hits.map((h) => [h.id, h.score]));
     assert.ok(on.hits.every((h) => h.validity === undefined));
+  } finally {
+    w.close();
+  }
+});
+
+async function revisions(env: { DB: D1Database }, id: string) {
+  const result = await env.DB.prepare("SELECT content, valid_as_of, valid_until FROM memory_revisions WHERE memory_id = ? ORDER BY created_at")
+    .bind(id)
+    .all();
+  return result.results.map((row) => ({ ...row }));
+}
+
+test("writing the same fact again without dates keeps its window, and a window change leaves a revision", async () => {
+  const w = await world();
+  try {
+    const write = (dates: { validAsOf?: string; validUntil?: string }) => upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:course", content: "你在上日语网课。", ...dates
+    });
+    const first = await write({ validAsOf: "2026-02-20", validUntil: "2026-06-01" });
+    await write({});
+    assert.deepEqual(await lifecycle(w.env, first.id), { valid_as_of: "2026-02-20", valid_until: "2026-06-01" });
+    assert.deepEqual(await revisions(w.env, first.id), []);
+
+    await write({ validUntil: "2026-07-01" });
+    assert.deepEqual(await lifecycle(w.env, first.id), { valid_as_of: "2026-02-20", valid_until: "2026-07-01" });
+    assert.deepEqual(await revisions(w.env, first.id), [
+      { content: "你在上日语网课。", valid_as_of: "2026-02-20", valid_until: "2026-06-01" }
+    ]);
+  } finally {
+    w.close();
+  }
+});
+
+test("undoing a replacement reopens the end date it set, and keeps one the old version had itself", async () => {
+  const w = await world();
+  try {
+    const old = await upsertMemoryByFactKey(w.env, { namespace: EVAL_NAMESPACE, factKey: "user:dept", content: "你在研究部门。" });
+    const next = await supersedeMemory(w.env, {
+      namespace: EVAL_NAMESPACE, oldId: old.id, newContent: "你12月起调到市场部门。", validAsOf: "2026-12-01"
+    });
+    assert.equal(await restoreMemory(w.env, { namespace: EVAL_NAMESPACE, id: old.id, supersededBy: next.newId }), true);
+    assert.deepEqual(await lifecycle(w.env, old.id), { valid_as_of: null, valid_until: null });
+
+    const gym = await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:gym", content: "你在 A 健身房办了年卡。", validUntil: "2026-10-01"
+    });
+    const moved = await supersedeMemory(w.env, {
+      namespace: EVAL_NAMESPACE, oldId: gym.id, newContent: "你换到 B 健身房。", validAsOf: "2026-10-01"
+    });
+    assert.equal(await restoreMemory(w.env, { namespace: EVAL_NAMESPACE, id: gym.id, supersededBy: moved.newId }), true);
+    assert.deepEqual(await lifecycle(w.env, gym.id), { valid_as_of: null, valid_until: "2026-10-01" });
+  } finally {
+    w.close();
+  }
+});
+
+test("history backfill keeps to the types asked for", async () => {
+  const w = await world();
+  try {
+    const plan = await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "user:dali", type: "event", content: "你计划十月去大理旅行。"
+    });
+    await supersedeMemory(w.env, {
+      namespace: EVAL_NAMESPACE, oldId: plan.id, newType: "fact", newContent: "你去过大理旅行，住在洱海边。", validAsOf: "2026-10-05"
+    });
+    const ask = (types?: string[]) => runRecall(w.env, {
+      namespace: EVAL_NAMESPACE, query: "大理旅行", include_history: true, types, skip_inject_mark: true, now: "2026-11-25T12:00:00.000Z"
+    });
+    assert.ok((await ask()).hits.some((h) => h.id === plan.id), "without a filter the old version comes back");
+    const filtered = await ask(["fact"]);
+    assert.ok(filtered.hits.length > 0);
+    assert.deepEqual(filtered.hits.filter((h) => h.type !== "fact").map((h) => h.type), []);
+  } finally {
+    w.close();
+  }
+});
+
+test("relation neighbours keep to the types asked for and carry their validity label", async () => {
+  const w = await world();
+  try {
+    const add = async (key: string, content: string, extra: { type?: string; validUntil?: string } = {}) =>
+      (await upsertMemoryByFactKey(w.env, { namespace: EVAL_NAMESPACE, factKey: `t:${key}`, content, ...extra })).id;
+    const seed = await add("cake", "朵朵生日要订蛋糕。");
+    const habit = await add("dance", "朵朵每周六上舞蹈课。", { type: "habit" });
+    const ended = await add("class", "朵朵在幼儿园小班。", { validUntil: "2026-09-01" });
+    for (const dst of [habit, ended]) {
+      await insertMemoryRelation(w.env.DB, { srcId: seed, dstId: dst, relType: "same_thread", weight: 1, createdBy: "dream" });
+    }
+    const hit: ExpandableHit = {
+      id: seed, content: "", type: "fact", score: 0.9, raw_score: 0.9, source_layer: "memory", source: "dream", backed: true, kind: "memory"
+    };
+    const hits = await expandRecallByRelations(w.env, {
+      namespace: EVAL_NAMESPACE,
+      seedHits: [hit],
+      topK: 5,
+      types: ["fact"],
+      scoreNeighbors: (neighbors) => applyValidityToNeighbors(w.env, {
+        namespace: EVAL_NAMESPACE, hits: neighbors, query: "朵朵生日", now: NOW, pastIntent: false
+      })
+    });
+    const byId = new Map(hits.map((h) => [h.id, h as ExpandableHit & { validity?: { status: string } }]));
+    assert.ok(!byId.has(habit));
+    assert.equal(byId.get(ended)?.validity?.status, "ended");
+    assert.ok(Math.abs((byId.get(ended)?.score ?? 0) - 0.9 * 0.6 * 0.5) < 1e-9);
+  } finally {
+    w.close();
+  }
+});
+
+test("validity is weighed before the pool is cut to k: one answer to 'every Tuesday evening' is the current class", async () => {
+  const dataset = loadDataset();
+  const w = await buildLocalWorld(dataset);
+  try {
+    const result = await runRecall(w.env, {
+      namespace: EVAL_NAMESPACE, query: "我每周二晚上干什么", k: 1, skip_inject_mark: true, attach_week_blocks: false, now: dataset.now
+    });
+    assert.deepEqual(result.hits.map((h) => w.keyByContent.get(h.content)), ["pottery"]);
   } finally {
     w.close();
   }

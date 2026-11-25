@@ -203,6 +203,31 @@ interface ValidityHit {
   validity?: HitValidity;
 }
 
+type LifecycleRow = Awaited<ReturnType<typeof fetchMemoriesWithLifecycleByIds>>[number];
+
+/** 带侧车的一行 → 有效期计算要用的记录形状。 */
+export function validityRecordOf(row: LifecycleRow): MemoryApiRecord {
+  const lc = row.lifecycle;
+  return {
+    ...(row.record as unknown as MemoryApiRecord),
+    tags: [],
+    pinned: Boolean(row.record.pinned),
+    source_message_ids: parseIds(row.record.source_message_ids),
+    supersedes_id: lc?.supersedes_id ?? null,
+    valid_as_of: lc?.valid_as_of ?? null,
+    valid_until: lc?.valid_until ?? null
+  };
+}
+
+export interface ValidityOutcome<H> {
+  hits: H[];
+  /**
+   * 有没有因为有效时间动过排序 (降了某条的分，或者问题带了时间)。
+   * 动过的话，截到 k 之前的候选池可能太窄：recall 会放宽候选池再排一次。
+   */
+  adjusted: boolean;
+}
+
 /** 给 recall 的命中按有效时间调分，并在需要时把替换链上的旧版本接回来。 */
 export async function applyValidity<H extends ValidityHit>(
   env: Env,
@@ -214,13 +239,20 @@ export async function applyValidity<H extends ValidityHit>(
     now: number;
     history: boolean;
     pastIntent: boolean;
+    /** 调用方只要这几类记忆：接回来的旧版本也守这个筛选。 */
+    types?: string[];
+    /** false = 只调分、贴标签，不顺着替换链找旧版本 (关系扩展的邻居用)。默认 true。 */
+    backfill?: boolean;
     /** 接回来的旧版本长什么样，由 recall 决定 (字段和普通命中一样)。 */
-    toHit: (record: MemoryApiRecord, base: H, score: number) => H;
+    toHit?: (record: MemoryApiRecord, base: H, score: number) => H;
   }
-): Promise<H[]> {
+): Promise<ValidityOutcome<H>> {
   const asOf = parseAsOfRange(input.query, input.now);
   const out: H[] = [];
   const seen = new Set(input.hits.map((hit) => hit.id));
+  const typeAllowed = (type: string | null | undefined) =>
+    !input.types || input.types.length === 0 || (typeof type === "string" && input.types.includes(type));
+  let adjusted = asOf !== null;
 
   // 先算每条命中自己的窗口 (调分前的分是相关性，旧版本沿用它)。
   const chainSeeds: Array<{ hit: H; record: MemoryApiRecord; base: number }> = [];
@@ -234,17 +266,19 @@ export async function applyValidity<H extends ValidityHit>(
     const status = statusOf(window, input.now);
     const base = hit.score;
     const factor = factorFor(window, status, asOf, input.pastIntent);
+    if (factor < 1) adjusted = true;
     const annotated = window.known || status !== "current"
       ? { ...hit, score: base * factor, validity: { valid_from: window.fromText, valid_until: window.untilText, status } }
       : hit;
     out.push(annotated);
     // 问历史、问某个时间点、或新版本还没生效 (旧版本此刻还成立)：把旧版本接回来。
-    if (record.supersedes_id && (input.history || asOf || status === "upcoming")) {
+    if (input.backfill !== false && input.toHit && record.supersedes_id && (input.history || asOf || status === "upcoming")) {
       chainSeeds.push({ hit, record, base });
     }
   }
 
-  if (chainSeeds.length > 0) {
+  const toHit = input.toHit;
+  if (chainSeeds.length > 0 && toHit) {
     // 每条链最多往回走三步；一次查一层，D1 的绑定参数上限内。
     let frontier = chainSeeds.map((seed) => ({ ...seed, successor: seed.record }));
     for (let depth = 0; depth < 3 && frontier.length > 0; depth += 1) {
@@ -258,32 +292,47 @@ export async function applyValidity<H extends ValidityHit>(
         const row = byId.get(f.successor.supersedes_id ?? "");
         if (!row || seen.has(row.record.id) || row.record.status !== "superseded") continue;
         seen.add(row.record.id);
-        const lc = row.lifecycle;
-        const record: MemoryApiRecord = {
-          ...(row.record as unknown as MemoryApiRecord),
-          tags: [],
-          pinned: Boolean(row.record.pinned),
-          source_message_ids: parseIds(row.record.source_message_ids),
-          supersedes_id: lc?.supersedes_id ?? null,
-          valid_as_of: lc?.valid_as_of ?? null,
-          valid_until: lc?.valid_until ?? null,
-          version_status: "superseded"
-        };
+        const record: MemoryApiRecord = { ...validityRecordOf(row), version_status: "superseded" };
         // 旧版本没写结束时间，就到下一版开始成立 (或写入) 的那天为止。
         const implied = f.successor.valid_as_of ?? f.successor.created_at ?? null;
+        // 类型不在筛选里的旧版本不带回来，但链照样往回走 (更早的版本可能是要的类型)。
+        if (!typeAllowed(record.type)) {
+          next.push({ ...f, successor: record });
+          continue;
+        }
         const window = windowOf(record, implied);
         const status = statusOf(window, input.now);
         const factor = factorFor(window, status, asOf, input.pastIntent);
         // 只问历史、没给时间时，旧版本排在新版本后面。
         const score = f.base * (asOf || status === "current" ? factor : 0.9 * factor);
-        const hit = input.toHit(record, f.hit, score);
+        const hit = toHit(record, f.hit, score);
         out.push({ ...hit, validity: { valid_from: window.fromText, valid_until: window.untilText, status } });
         next.push({ ...f, successor: record });
       }
       frontier = next;
     }
   }
-  return out;
+  return { hits: out, adjusted };
+}
+
+/** 关系扩展带回来的邻居：按有效时间调分、贴标签 (不找旧版本)。查不到侧车的原样返回。 */
+export async function applyValidityToNeighbors<H extends ValidityHit>(
+  env: Env,
+  input: { namespace: string; hits: H[]; query: string; now: number; pastIntent: boolean }
+): Promise<H[]> {
+  if (input.hits.length === 0) return input.hits;
+  const rows = await fetchMemoriesWithLifecycleByIds(env.DB, { namespace: input.namespace, ids: input.hits.map((hit) => hit.id) });
+  const outcome = await applyValidity(env, {
+    namespace: input.namespace,
+    hits: input.hits,
+    records: new Map(rows.map((row) => [row.record.id, validityRecordOf(row)])),
+    query: input.query,
+    now: input.now,
+    history: false,
+    pastIntent: input.pastIntent,
+    backfill: false
+  });
+  return outcome.hits;
 }
 
 function parseIds(raw: unknown): string[] {

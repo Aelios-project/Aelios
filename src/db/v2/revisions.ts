@@ -4,7 +4,7 @@ import { nowIso } from "../../utils/time";
 // 改写前留旧版。supersede 会新开一条、旧条标 superseded，旧文本本来就在；
 // 原地改写 (同 fact_key 再写一遍、后台编辑、候选合并) 是在同一行上 UPDATE，以前旧文本直接没了。
 // 这些路径在 UPDATE 之前调 saveMemoryRevision，把当时那一版存进 memory_revisions。
-// 只在正文真的变了时存；每条记忆最多留 MAX_REVISIONS_PER_MEMORY 版，再多删最老的。
+// 只在正文或有效期真的变了时存；每条记忆最多留 MAX_REVISIONS_PER_MEMORY 版，再多删最老的。
 
 export const MAX_REVISIONS_PER_MEMORY = 20;
 
@@ -49,12 +49,20 @@ interface CurrentMemoryRow {
 }
 
 /**
- * 把这条记忆现在的样子存一版。nextContent 跟现在的正文一样 (去掉首尾空白比) 就不存，返回 false。
+ * 把这条记忆现在的样子存一版。nextContent 跟现在的正文一样 (去掉首尾空白比) 就不存，返回 false；force 时照存。
  * 写入旧版失败时终止改写，下一次请求可以重试。
  */
 export async function saveMemoryRevision(
   db: D1Database,
-  input: { namespace: string; memoryId: string; nextContent?: string | null; replacedBy?: string | null; reason?: string | null }
+  input: {
+    namespace: string;
+    memoryId: string;
+    nextContent?: string | null;
+    /** 正文没变也存 (比如只改了有效期)。 */
+    force?: boolean;
+    replacedBy?: string | null;
+    reason?: string | null;
+  }
 ): Promise<boolean> {
   const current = await db
     .prepare(
@@ -68,7 +76,7 @@ export async function saveMemoryRevision(
     .bind(input.namespace, input.memoryId)
     .first<CurrentMemoryRow>();
   if (!current) return false;
-  if (typeof input.nextContent === "string" && input.nextContent.trim() === current.content.trim()) return false;
+  if (!input.force && typeof input.nextContent === "string" && input.nextContent.trim() === current.content.trim()) return false;
 
   await db
     .prepare(

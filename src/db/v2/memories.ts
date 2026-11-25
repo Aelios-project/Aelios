@@ -251,7 +251,7 @@ export async function upsertMemoryByFactKey(
   // version_status=superseded 不参与 upsert 命中（LMC-5）。
   const existing = await db
     .prepare(
-      `SELECT m.id, m.type, m.authored_by, m.response_tendency FROM memories m
+      `SELECT m.id, m.type, m.authored_by, m.response_tendency, lc.valid_as_of, lc.valid_until FROM memories m
        LEFT JOIN memory_lifecycle lc ON lc.memory_id = m.id
        WHERE m.namespace = ? AND m.status = 'active'
          AND (m.version_status IS NULL OR m.version_status IN ('current', 'under_review'))
@@ -260,14 +260,27 @@ export async function upsertMemoryByFactKey(
        LIMIT 1`
     )
     .bind(input.namespace, input.factKey, input.factKey)
-    .first<{ id: string; type: string | null; authored_by: string | null; response_tendency: string | null }>();
+    .first<{
+      id: string;
+      type: string | null;
+      authored_by: string | null;
+      response_tendency: string | null;
+      valid_as_of: string | null;
+      valid_until: string | null;
+    }>();
 
   if (existing) {
-    // 原地改写之前先把旧文本存一版，正文没变就不存。
+    // 有效期：这次没说的那一头沿用原来的；新起点落在原来的终点之后，原来的终点就不再适用。
+    const nextValidAsOf = input.validAsOf ?? existing.valid_as_of ?? null;
+    let nextValidUntil = input.validUntil ?? existing.valid_until ?? null;
+    if (!input.validUntil && input.validAsOf && nextValidUntil && nextValidUntil <= input.validAsOf) nextValidUntil = null;
+    const windowChanged = nextValidAsOf !== (existing.valid_as_of ?? null) || nextValidUntil !== (existing.valid_until ?? null);
+    // 原地改写之前先把旧的一版存下来：正文和有效期都没变就不存。
     await saveMemoryRevision(db, {
       namespace: input.namespace,
       memoryId: existing.id,
       nextContent: input.content,
+      force: windowChanged,
       replacedBy: input.source ?? null,
       reason: "fact_key_upsert"
     });
@@ -307,10 +320,12 @@ export async function upsertMemoryByFactKey(
     // 更新侧车表 v2 字段
     await db
       .prepare(
-        `UPDATE memory_lifecycle SET fact_key = ?, valid_as_of = ?, valid_until = ?, last_seen_at = ?, seen_count = seen_count + 1
+        `UPDATE memory_lifecycle SET fact_key = ?, valid_as_of = ?, valid_until = ?,
+           valid_until_closed_by = CASE WHEN valid_until IS ? THEN valid_until_closed_by ELSE NULL END,
+           last_seen_at = ?, seen_count = seen_count + 1
          WHERE memory_id = ?`
       )
-      .bind(input.factKey, input.validAsOf ?? null, input.validUntil ?? null, now, existing.id)
+      .bind(input.factKey, nextValidAsOf, nextValidUntil, nextValidUntil, now, existing.id)
       .run();
     await syncMemoryVector(env, { namespace: input.namespace, id: existing.id });
     await upsertMemoryFts(env.DB, { namespace: input.namespace, memoryId: existing.id, content: input.content });
@@ -546,8 +561,8 @@ export async function supersedeMemory(
         .bind(nextId, input.reason ?? null, old.id),
       // 新版本说了从哪天起成立，旧版本就到那天为止 (旧版本自己写过结束时间就不动)。
       ...(input.validAsOf
-        ? [db.prepare("UPDATE memory_lifecycle SET valid_until = ? WHERE memory_id = ? AND valid_until IS NULL")
-            .bind(input.validAsOf, old.id)]
+        ? [db.prepare("UPDATE memory_lifecycle SET valid_until = ?, valid_until_closed_by = ? WHERE memory_id = ? AND valid_until IS NULL")
+            .bind(input.validAsOf, nextId, old.id)]
         : [])
     );
   }
@@ -741,8 +756,14 @@ export async function restoreMemory(
     .run();
   if (input.supersededBy) {
     await db
-      .prepare("UPDATE memory_lifecycle SET superseded_by_id = NULL WHERE memory_id = ?")
-      .bind(input.id)
+      .prepare(
+        // 替换时自动补上的结束日期跟着撤回一起去掉；旧版本自己写过的结束日期不动。
+        `UPDATE memory_lifecycle SET superseded_by_id = NULL,
+           valid_until = CASE WHEN valid_until_closed_by = ? THEN NULL ELSE valid_until END,
+           valid_until_closed_by = CASE WHEN valid_until_closed_by = ? THEN NULL ELSE valid_until_closed_by END
+         WHERE memory_id = ?`
+      )
+      .bind(input.supersededBy, input.supersededBy, input.id)
       .run();
   }
   await syncMemoryVector(env, { namespace: input.namespace, id: input.id });

@@ -85,6 +85,10 @@ export async function expandRecallByRelations(
     namespace: string;
     seedHits: ExpandableHit[];
     topK: number;
+    /** 调用方只要这几类记忆：邻居也守这个筛选。 */
+    types?: string[];
+    /** 邻居排序前再调一次分 (recall 用它按有效时间调分、贴标签)。 */
+    scoreNeighbors?: (hits: ExpandableHit[]) => Promise<ExpandableHit[]>;
   }
 ): Promise<ExpandableHit[]> {
   if (!isRelationExpansionEnabled(env)) {
@@ -210,6 +214,9 @@ export async function expandRecallByRelations(
 
   const expandedHits: ExpandableHit[] = [];
 
+  const typeAllowed = (type: string | null | undefined) =>
+    !input.types || input.types.length === 0 || (typeof type === "string" && input.types.includes(type));
+
   // Seeds first (preserve score; attach contradict markers if any)
   for (const seed of input.seedHits) {
     const c = candidates.get(seed.id);
@@ -217,14 +224,15 @@ export async function expandRecallByRelations(
     expandedHits.push(contradicted_by ? { ...seed, contradicted_by } : { ...seed });
   }
 
+  let neighbors: ExpandableHit[] = [];
   for (const [id, c] of candidates) {
     if (seedById.has(id)) continue;
     if (c.score <= 0 && c.contradictedBy.size === 0) continue;
     // Pure contradict markers without score don't inject as hits
     if (c.score <= 0) continue;
     const row = rowById.get(id);
-    if (!row || !isRecallableMemory(row)) continue;
-    expandedHits.push({
+    if (!row || !isRecallableMemory(row) || !typeAllowed(row.type)) continue;
+    neighbors.push({
       id: row.id,
       content: row.content,
       type: row.type,
@@ -238,6 +246,14 @@ export async function expandRecallByRelations(
       contradicted_by: c.contradictedBy.size > 0 ? [...c.contradictedBy] : undefined
     });
   }
+  if (input.scoreNeighbors && neighbors.length > 0) {
+    try {
+      neighbors = await input.scoreNeighbors(neighbors);
+    } catch (error) {
+      console.error("relation neighbor scoring failed; using unadjusted neighbors", error);
+    }
+  }
+  expandedHits.push(...neighbors);
 
   // Merge, sort by score, cap at topK (不得增加注入体积上限)
   expandedHits.sort((a, b) => b.score - a.score);

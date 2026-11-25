@@ -280,10 +280,11 @@ function createMockD1() {
           return { meta: { changes: 1 } };
         }
         if (normalized.startsWith("UPDATE memory_lifecycle SET fact_key")) {
-          const [factKey, validAsOf, lastSeenAt, memoryId] = binds;
+          const [factKey, validAsOf, validUntil, , lastSeenAt, memoryId] = binds;
           const lc = state.lifecycle.get(memoryId) ?? { memory_id: memoryId, namespace: "default", seen_count: 0 };
           lc.fact_key = factKey;
           lc.valid_as_of = validAsOf;
+          lc.valid_until = validUntil;
           lc.last_seen_at = lastSeenAt;
           state.lifecycle.set(memoryId, lc);
           return { meta: { changes: 1 } };
@@ -438,11 +439,19 @@ function createMockD1() {
             response_tendency: row.response_tendency ?? null
           };
         }
-        if (normalized.includes("SELECT m.id, m.type, m.authored_by, m.response_tendency FROM memories m")) {
+        if (normalized.includes("SELECT m.id, m.type, m.authored_by, m.response_tendency, lc.valid_as_of, lc.valid_until FROM memories m")) {
           const [namespace, factKey] = binds;
           const row = findActiveByFactKey(namespace, factKey);
+          const lc = row ? state.lifecycle.get(row.id) : null;
           return row
-            ? { id: row.id, type: row.type ?? null, authored_by: row.authored_by ?? null, response_tendency: row.response_tendency ?? null }
+            ? {
+                id: row.id,
+                type: row.type ?? null,
+                authored_by: row.authored_by ?? null,
+                response_tendency: row.response_tendency ?? null,
+                valid_as_of: lc?.valid_as_of ?? null,
+                valid_until: lc?.valid_until ?? null
+              }
             : null;
         }
         if (normalized.includes("FROM monthly_log") && normalized.includes("month = ?")) {
