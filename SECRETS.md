@@ -24,21 +24,32 @@
 
 ### 后台一键更新
 
-对于生产 `main` 连接到 Aelios 直接 Fork 的 Workers Builds，用主钥匙登录 Worker 的 `/admin`。有更新时点「连接 GitHub」，在 GitHub 创建私有 App，再选择 **Only select repositories**，只安装到对应的 Fork。App 私钥用主钥匙派生的密钥加密后保存在 D1。Aelios 按需签发仅限该 Fork 的一小时安装令牌。撤销安装后可重新连接，更换主钥匙后需重新连接。
+对于生产 `main` 连接到自己 GitHub 仓库（Fork 或独立副本都行）的 Workers Builds，用主钥匙登录 Worker 的 `/admin`。有更新时点「连接 GitHub」，在 GitHub 创建私有 App，再选择 **Only select repositories**，只安装到对应的仓库。App 私钥用主钥匙派生的密钥加密后保存在 D1。Aelios 按需签发仅限该仓库的一小时安装令牌。撤销安装后可重新连接，更换主钥匙后需重新连接。
+
+「更新」先查上游 Forgejo 的 `main`，再在你的仓库里触发 `.github/workflows/sync-from-dan9.yml`，由工作流拉取、合并并推到 `main`。App 需要 **Actions: Read and write**，之前连接的 App 要在 GitHub 的 App 设置里补上这项权限并在安装页批准。
 
 可在 **Worker → Settings → Variables and Secrets** 配置以下选项。
 
 | 名称 | 类型 | 用途 |
 | --- | --- | --- |
-| `AELIOS_UPDATE_GITHUB_TOKEN` | **Secret** | 也可选自己的 Fork 创建 fine-grained PAT，授予 **Contents: Read and write**、**Checks: Read** 和 **Workflows: Read and write**。配置后优先使用该令牌 |
-| `AELIOS_UPDATE_DEPLOY_HOOK` | **Secret** | 可选。在同一 Worker 的 **Settings → Builds → Deploy Hooks** 创建生产 `main` 的链接，用于 Fork 已同步时重新触发构建 |
-| `AELIOS_UPDATE_REPO` | Variable | 可选。当构建拿不到 Git remote 时填写 `owner/repo`，与 Workers Builds 连接的 Fork 一致 |
+| `AELIOS_UPDATE_GITHUB_TOKEN` | **Secret** | 也可为自己的仓库创建 fine-grained PAT，授予 **Contents: Read and write**、**Checks: Read**、**Workflows: Read and write** 和 **Actions: Read and write**。配置后优先使用该令牌 |
+| `AELIOS_UPDATE_DEPLOY_HOOK` | **Secret** | 可选。在同一 Worker 的 **Settings → Builds → Deploy Hooks** 创建生产 `main` 的链接，用于仓库已同步但 Worker 还没部署时重新触发构建 |
+| `AELIOS_UPDATE_REPO` | Variable | 可选。当构建拿不到 Git remote 时填写 `owner/repo`，与 Workers Builds 连接的仓库一致 |
+| `AELIOS_UPSTREAM_URL` | Variable | 可选。上游 Forgejo 仓库地址，默认 `https://git.dan9.si/Aelios-project/Aelios`。改了的话，仓库变量里也设同名变量，让同步工作流拉同一个地址 |
 
-构建会自动记录提交 SHA 和仓库。同步 Fork 后由 Workers Builds 部署。遇到分支冲突时，在 GitHub 处理后再重试。
+构建会自动记录提交 SHA 和仓库。工作流推送到 `main` 后由 Workers Builds 部署。遇到冲突时工作流不推送，运行摘要里有冲突文件和手动处理步骤。
+
+同步工作流在 GitHub 仓库 **Settings → Secrets and variables → Actions** 读取这些选项：
+
+| 名称 | 类型 | 用途 |
+| --- | --- | --- |
+| `AELIOS_SYNC_TOKEN` | Repository secret | 可选。默认的 `GITHUB_TOKEN` 不能推送改动了 `.github/workflows/` 的提交，上游改了工作流时需要它：带 `workflow` 权限的 PAT（fine-grained 只选本仓库，**Contents** 与 **Workflows** 为 **Read and write**）。没有时工作流会停下并在摘要里说明 |
+| `AELIOS_AUTO_SYNC` | Repository variable | 可选。设为 `true` 后每周自动同步一次 |
+| `AELIOS_UPSTREAM_URL` | Repository variable | 可选。同上，默认 `https://git.dan9.si/Aelios-project/Aelios` |
 
 ## 2. 新部署配置流程
 
-1. Fork `Aelios-project/Aelios` 并在 Cloudflare Workers & Pages 中关联自己的 Fork（或本地克隆部署）。
+1. 把 `https://git.dan9.si/Aelios-project/Aelios.git` 搬到自己的 GitHub 仓库，并在 Cloudflare Workers & Pages 中关联这个仓库（或本地克隆部署）。
 2. 打开 Worker 的 **Settings → Variables and Secrets**，点击 **Add**，类型选择 **Secret**。
    - 添加 `CHATBOX_API_KEY`，填入自编的高强度随机密钥（例如 `openssl rand -base64 32` 生成的值）。
    - 需要完整聊天转发时添加 `CLOUDFLARE_API_TOKEN`（建议包含 `AI Gateway Run`、`AI Gateway Read` 与 `Workers AI Read` 权限，另可按需加上 `Vectorize Read`）。
@@ -59,7 +70,7 @@ npm run deploy
 ### 第 0 步 同步最新代码
 
 ```bash
-git remote add upstream https://github.com/Aelios-project/Aelios
+git remote add upstream https://git.dan9.si/Aelios-project/Aelios.git
 git fetch upstream
 git checkout main
 git merge upstream/main

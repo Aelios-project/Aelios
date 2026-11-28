@@ -3,7 +3,7 @@
 这份说明是写给 AI 看的。你用 Claude Code、Codex、Cursor 这类能跑命令的 AI，或者连上了 Cloudflare MCP 的 AI，把下面这段话发给它就行：
 
 ```text
-帮我装好、配好 Aelios（我的 AI 记忆网关）。先读 https://raw.githubusercontent.com/Aelios-project/Aelios/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 Aelios（我的 AI 记忆网关）。先读 https://git.dan9.si/Aelios-project/Aelios/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
 从零开始也行，已经装过的也行。配完你会拿到三样东西，填进你平时用的聊天软件就能用：
@@ -37,7 +37,7 @@ AI 连着 Cloudflare MCP 的话更省事：连 MCP 时授权一次就够，不�
 1. **以前装过 Aelios 吗？**
    - 没装过：从第 1 步往下全做。
    - 装过：要 Worker 地址（形如 `https://companion-memory-proxy.<子域>.workers.dev`），跑一下 `curl -s <Worker 地址>/health`，看到 `"ok": true` 就跳过第 2 步（部署）。
-2. **有 Cloudflare 账号吗？** 没有就请用户先去 <https://dash.cloudflare.com/sign-up> 注册，免费的就够。有 GitHub 账号更好，用来 fork，以后更新点一下就行；没有也能装。
+2. **有 Cloudflare 账号吗？** 没有就请用户先去 <https://dash.cloudflare.com/sign-up> 注册，免费的就够。有 GitHub 账号更好：把 Aelios 从 git.dan9.si 搬到用户自己的 GitHub 仓库，Cloudflare 从那里构建，以后在后台点一下就更新；没有也能装。
 3. **模型从哪儿来？** 按回答选路线：
 
    | 用户有什么 | 走哪条 |
@@ -67,7 +67,7 @@ AI 连着 Cloudflare MCP 的话更省事：连 MCP 时授权一次就够，不�
 
 **MCP 做不了的两件事：**
 
-- **部署（第 2 步）**：新装的请用户在后台导入 fork：照 README「1. 部署」的第 1、2 条做（Fork；**Workers & Pages → Create → Import a repository**，选 fork，项目名 `companion-memory-proxy`，构建命令 `npm ci`，部署命令 `npm run deploy`）。部署命令会自己建库、建索引、建队列。README 那里第 3 条（自己编 `CHATBOX_API_KEY`）不用做，钥匙由你在第 3 步设。这样部署也就连好了 fork，第 9 步不用再做。部署完请用户把 Worker 地址给你，或者你用 `GET /accounts/<账号 ID>/workers/subdomain` 拿到子域，自己拼出地址。
+- **部署（第 2 步）**：新装的请用户照 README「1. 部署」的第 1、2 条做：在 <https://github.com/new/import> 填 `https://git.dan9.si/Aelios-project/Aelios.git`，把 Aelios 搬到自己的 GitHub 仓库；再到 **Workers & Pages → Create → Import a repository** 选这个仓库，项目名 `companion-memory-proxy`，构建命令 `npm ci`，部署命令 `npm run deploy`。部署命令会自己建库、建索引、建队列。README 那里第 3 条（自己编 `CHATBOX_API_KEY`）不用做，钥匙由你在第 3 步设。这样部署也就连好了仓库，第 9 步不用再做。部署完请用户把 Worker 地址给你，或者你用 `GET /accounts/<账号 ID>/workers/subdomain` 拿到子域，自己拼出地址。
 - **访问用户的 Worker（第 3 步验钥匙、第 6 步配助手、第 7 步试一句）**：这几步是发给 Worker 地址的，不走 Cloudflare API。你能跑 curl 就照常做；连不上的（云端沙盒常见，报错里有 `CONNECT tunnel failed`、proxy 之类）就请用户自己做：打开 `<Worker 地址>/admin`，在「设置」里把上游地址填成账号 ID、照第 6 步的说明加助手，然后在聊天软件里发一句试试。
 
 **其余每一步，把 `cf` 命令换成这些接口**（`<账号 ID>` 下面简写成 `<A>`；请求体拿不准就先用 MCP 的 search 查这个接口）：
@@ -91,7 +91,7 @@ AI 连着 Cloudflare MCP 的话更省事：连 MCP 时授权一次就够，不�
 ```bash
 node -v          # 要 22 或更高
 git --version
-gh auth status   # 有 gh 就用它 fork，没有也行
+gh auth status   # 有 gh 就用它建用户自己的仓库，没有也行
 npm install --global cf
 cf auth whoami
 ```
@@ -120,15 +120,19 @@ cf auth login
 
 ## 2. 部署（没装过才做）
 
-走 MCP 的，照第 1 步请用户在后台导入 fork，下面的命令都跳过。
+走 MCP 的，照第 1 步请用户把代码搬到自己的 GitHub 仓库并在后台导入，下面的命令都跳过。
+
+代码在 git.dan9.si（Forgejo），GitHub 上没有可以 fork 的上游。先 clone 下来，再推到用户自己的 GitHub 仓库：
 
 ```bash
-gh repo fork Aelios-project/Aelios --clone --default-branch-only
+git clone https://git.dan9.si/Aelios-project/Aelios.git Aelios
 cd Aelios
+git remote rename origin dan9
+gh repo create <仓库名> --private --source=. --remote=origin --push   # 仓库名问用户
 npm ci
 ```
 
-没有 gh：请用户打开 <https://github.com/Aelios-project/Aelios> 点右上角 **Fork**，把 fork 的地址告诉你，你再 `git clone` 那个地址、`npm ci`。用户没有 GitHub 账号就直接 `git clone https://github.com/Aelios-project/Aelios`，只是以后更新要手动拉。
+没有 gh：请用户在 <https://github.com/new/import> 填 `https://git.dan9.si/Aelios-project/Aelios.git` 导入，或者先建一个空仓库把地址告诉你，你再 `git remote add origin <地址>`、`git push -u origin main`。用户没有 GitHub 账号就只 clone 不推，只是以后更新要手动 `git pull dan9 main` 再 `npm run deploy`。
 
 部署用 wrangler，它的登录跟 `cf` 是分开的，要用户再点一次允许：
 
@@ -354,13 +358,21 @@ API Key：<钥匙>
 
 ## 9. 以后点一下就更新（新装推荐）
 
-第 2 步是从这台机器部署的。让 Cloudflare 改从用户的 fork 构建，以后在 GitHub 上点 **Sync fork** 就自动更新。这一步只能用户在后台点：
+第 2 步是从这台机器部署的。让 Cloudflare 改从用户自己的 GitHub 仓库构建，以后在 `/admin` 点「更新」就会拉 git.dan9.si 的新代码、推到这个仓库并自动部署。这一步只能用户在后台点：
 
 1. **Workers & Pages** → `companion-memory-proxy` → **Settings → Build** → **Connect**。
-2. 选 GitHub 上的 fork。第一次会让装 Cloudflare 的 GitHub App，照提示装。
+2. 选第 2 步推上去的那个仓库。第一次会让装 Cloudflare 的 GitHub App，照提示装。
 3. 构建命令 `npm ci`，部署命令 `npm run deploy`，保存。
 
-连好以后，有 gh 的话可以替用户同步：`gh repo sync <用户的 fork>`。不连也能用，只是以后更新要 `git pull` 再 `npm run deploy`。
+连好以后，后台第一次更新时会让用户「连接 GitHub」，照 README「在后台一键更新」做就行，更新 App 要有 **Actions: Read and write**。也可以手动更新，在仓库目录里：
+
+```bash
+git remote add dan9 https://git.dan9.si/Aelios-project/Aelios.git   # 已经有 dan9 就跳过
+git pull --no-rebase dan9 main
+git push
+```
+
+不连 Cloudflare 构建也能用，只是以后更新要 pull 完再 `npm run deploy`。
 
 ## 导入以前的记忆和聊天记录
 

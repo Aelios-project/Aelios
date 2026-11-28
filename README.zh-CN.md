@@ -15,10 +15,10 @@ Aelios 是运行在 Cloudflare Workers 上的记忆网关。你的 Chatbox、Cla
 如果你使用 Claude Code、Codex、Cursor 等能执行命令的 AI，或已连接 Cloudflare MCP 的 AI，把下面这段话直接发给它。
 
 ```text
-帮我装好、配好 Aelios（我的 AI 记忆网关）。先读 https://raw.githubusercontent.com/Aelios-project/Aelios/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 Aelios（我的 AI 记忆网关）。先读 https://git.dan9.si/Aelios-project/Aelios/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
-从空白 Cloudflare 账号或已有部署开始都可以。AI 会帮你 Fork、部署、生成 Cloudflare 令牌、配置第一位助手并按需导入旧记忆或聊天记录，最后交给你地址（Base URL）、API Key 和模型名。你只需准备一个免费的 Cloudflare 账号和模型厂商的 Key，亲自在浏览器里授权登录并将厂商 Key 存进 Cloudflare 后台，凭证全程不经过对话。
+从空白 Cloudflare 账号或已有部署开始都可以。AI 会帮你把 Aelios 搬到自己的 GitHub 仓库并部署、生成 Cloudflare 令牌、配置第一位助手并按需导入旧记忆或聊天记录，最后交给你地址（Base URL）、API Key 和模型名。你只需准备一个免费的 Cloudflare 账号和模型厂商的 Key，亲自在浏览器里授权登录并将厂商 Key 存进 Cloudflare 后台，凭证全程不经过对话。
 
 推荐同时开启 **API 模式** 与 **MCP 连接器**。API 模式负责每句话的自动记录与自动召回，MCP 让助手能够主动检索、写入和管理笔记。若只有 Claude 订阅而没有 API，可单独接入 MCP（使用 Claude Code 时配合仓库里的 Hook）。
 
@@ -28,10 +28,18 @@ Aelios 是运行在 Cloudflare Workers 上的记忆网关。你的 Chatbox、Cla
 
 ### 1. 部署
 
-先 Fork 本仓库再部署你的 Fork，以后同步更新只需点一下（见 [更新到最新版](#更新到最新版)）。
+Aelios 的代码放在 [git.dan9.si/Aelios-project/Aelios](https://git.dan9.si/Aelios-project/Aelios)。先把它搬到你自己的 GitHub 仓库，再让 Cloudflare 从这个仓库构建。以后在 `/admin` 点「更新」或手动 pull 即可升级（见 [更新到最新版](#更新到最新版)）。
 
-1. 点击本页右上角的 **Fork**。
-2. 在 Cloudflare 控制台进入 **Workers & Pages → Create → Import a repository**，关联 GitHub 并选中你的 Fork。项目名保持 `companion-memory-proxy`，构建命令填 `npm ci`，部署命令填 `npm run deploy`。部署脚本会自动创建 D1 数据库、Vectorize 索引与 Queue 并应用全部数据库迁移。
+1. 把 Aelios 搬到你的 GitHub。最省事的是用 GitHub 的导入功能：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Aelios.git`，起个仓库名（设成私有也可以）。用命令行也一样：
+
+   ```bash
+   git clone https://git.dan9.si/Aelios-project/Aelios.git aelios && cd aelios
+   git remote rename origin dan9
+   git remote add origin https://github.com/<你>/<你的仓库>.git
+   git push -u origin main
+   ```
+
+2. 在 Cloudflare 控制台进入 **Workers & Pages → Create → Import a repository**，关联 GitHub 并选中你的仓库。项目名保持 `companion-memory-proxy`，构建命令填 `npm ci`，部署命令填 `npm run deploy`。部署脚本会自动创建 D1 数据库、Vectorize 索引与 Queue 并应用全部数据库迁移。
 3. 部署完成后，打开 Worker 的 **Settings → Variables and Secrets**，新增一个类型为 **Secret** 的 `CHATBOX_API_KEY`，填入自编的高强度随机密码（例如 `openssl rand -base64 32` 生成的值）。这是唯一的必填密钥，其余可选密钥说明见 [SECRETS.md](SECRETS.md)。
 
 部署完成后会得到类似下面的 Worker 地址。
@@ -42,9 +50,7 @@ https://companion-memory-proxy.<你的子域>.workers.dev
 
 部署请始终使用 `npm run deploy`。直接运行 `wrangler deploy` 会跳过资源初始化与迁移。
 
-**一键部署按钮** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Aelios-project/Aelios)
-
-按钮会在你的 GitHub 账号里新建一份独立仓库副本，没有 **Sync fork** 按钮，后续升级需手动拉取代码。若使用按钮部署，表单只需填 `CHATBOX_API_KEY`，Vectorize 保持 Dimensions `1024` 与 Metric `cosine`，构建命令 `npm ci`，部署命令 `npm run deploy`。已经通过按钮装好的部署可按 [用按钮装的怎么办](#用按钮装的怎么办) 切换到 Fork。
+「Deploy to Cloudflare」一键部署按钮依赖 GitHub 上的源码，暂时拿掉了。以前用按钮装好的部署照常能用，更新方式和其他仓库一样。
 
 ### 2. 加一个助手
 
@@ -93,27 +99,44 @@ Aelios 默认对所有客户端的自动收录过滤代码和工作工具。纯�
 
 ## 更新到最新版
 
-GitHub Fork 不会自动同步上游新提交。
+你的仓库会一直停在搬过来时的那个提交，直到再次拉取上游。下面几种方式都是把 git.dan9.si 的 `main` 合进你的 `main`，之后 Cloudflare 自动运行 `npm ci` 与 `npm run deploy`，应用新的 D1 迁移并完成上线。
 
-1. 在 GitHub 打开你的 Fork，点击 **Sync fork → Update branch**。
-2. Cloudflare 检测到新提交后自动运行 `npm ci` 与 `npm run deploy`，应用新的 D1 迁移并完成上线。
-
-所有记忆、设置、助手配置和密钥都保存在你的 Cloudflare 账号中。日常参数都在 `/admin` 修改，Fork 仓库保持干净即可一键同步。
+所有记忆、设置、助手配置和密钥都保存在你的 Cloudflare 账号中。日常参数都在 `/admin` 修改，仓库代码保持干净，更新就不会冲突。
 
 ### 在后台一键更新
 
-用 Workers Builds 部署 Aelios 的直接 Fork，选生产 `main` 分支。用主钥匙登录该 Worker 的 `/admin`，有更新时先点右上角「连接 GitHub」。在 GitHub 创建私有更新 App，选 **Only select repositories**，只安装到自己的 Aelios Fork。安装授权做一次即可，Aelios 会按需从 GitHub 获取有效期一小时的新令牌。
+用 Workers Builds 部署，选生产 `main` 分支。Fork 和独立副本都可以。用主钥匙登录该 Worker 的 `/admin`，有更新时先点右上角「连接 GitHub」。在 GitHub 创建私有更新 App，选 **Only select repositories**，只安装到自己的仓库。安装授权做一次即可，Aelios 会按需从 GitHub 获取有效期一小时的新令牌。
 
-点「更新」就会同步 Fork，由 Workers Builds 执行 `npm run deploy`。按钮会显示更新状态，等新 Worker 上线再消失。部署重试和已有令牌的用法见[更新设置](SECRETS.md#后台一键更新)。
+点「更新」会在你的仓库里运行 **Sync from dan9** 工作流（`.github/workflows/sync-from-dan9.yml`）：拉取上游，能快进就快进，不能就合并，然后推到 `main`。按钮会先跟着工作流、再跟着 Cloudflare 构建显示状态，等新 Worker 上线再消失。遇到冲突时什么都不推送，运行记录的摘要里会写明冲突的文件和手动处理的办法。
 
-### 用按钮装的怎么办
+- 更新 App 需要 **Actions: Read and write** 权限才能启动工作流。之前连接过的 App 没有这项：在 GitHub 打开 **Settings → Developer settings → GitHub Apps →** 你的 Aelios 更新 App **→ Permissions**，把 **Actions** 设为 **Read and write** 并保存，再到安装页批准新权限。
+- 如果仓库的 **Actions** 页显示工作流被关闭（新 Fork 默认关闭），先启用。
+- GitHub 不允许默认的 `GITHUB_TOKEN` 推送改动了 `.github/workflows/` 的提交。上游改了工作流文件时，运行会停下并提示添加仓库 secret `AELIOS_SYNC_TOKEN`：一个带 `workflow` 权限的个人访问令牌（fine-grained 令牌只选这个仓库，**Contents** 和 **Workflows** 设为 **Read and write**）。在 **Settings → Secrets and variables → Actions** 添加后重新运行即可。
+- 也可以在 **Actions** 页手动运行这个工作流。想每周自动同步，就添加仓库变量 `AELIOS_AUTO_SYNC`，值为 `true`。要换上游，把 `AELIOS_UPSTREAM_URL` 同时设成仓库变量（给工作流）和 Worker 变量（给按钮）。
 
-把按钮创建的副本切换到 Fork 不会影响已有数据和设置。
+部署重试和已有令牌的用法见[更新设置](SECRETS.md#后台一键更新)。
 
-1. 在 GitHub 上 Fork `Aelios-project/Aelios`。
-2. 如果当初用按钮部署时改过 D1 数据库或 Vectorize 索引名，先在 **Settings → Build → Build Variables and Secrets** 添加 `CMP_D1_NAME` 与 `CMP_VECTORIZE_NAME` 填回原名，让部署脚本复用旧资源。
-3. 在 **Settings → Build** 点击 **Disconnect**，再点击 **Connect** 选择你的 Fork，构建命令 `npm ci`，部署命令 `npm run deploy`。
-4. 如果 Cloudflare 自动向你的 Fork 提了对齐 Worker 名称的 PR，合并即可。
+### 手动更新
+
+在你仓库的本地克隆里运行：
+
+```bash
+git remote add dan9 https://git.dan9.si/Aelios-project/Aelios.git
+git pull --no-rebase dan9 main
+git push
+```
+
+第一行只需运行一次。推送后 Cloudflare 会自动构建。
+
+### 老部署怎么迁
+
+从 GitHub 上 Fork `Aelios-project/Aelios` 部署的，原来的上游已经不在，**Sync fork** 和旧版更新按钮都用不了了。Cloudflare 里的数据不受影响。
+
+1. 按 [手动更新](#手动更新) 运行一次那三行命令，同步工作流和新版更新按钮就一起进来了。
+2. 等 Cloudflare 部署完，按上面的说明给更新 App 加 **Actions: Read and write**（用令牌的给 `AELIOS_UPDATE_GITHUB_TOKEN` 加）。
+3. 以后在 `/admin` 点「更新」即可。
+
+当初用按钮部署时改过 D1 数据库或 Vectorize 索引名的，在 **Settings → Build → Build Variables and Secrets** 保留 `CMP_D1_NAME` 与 `CMP_VECTORIZE_NAME`，让部署脚本复用旧资源。
 
 ## 它如何工作
 
@@ -253,7 +276,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | 默认 Dream / 日记模型 | `workers-ai/@cf/zai-org/glm-4.7-flash` |
 | 筛选 / 审核模型 | `@cf/cloudflare/clef-flash` / `@cf/cloudflare/clef` |
 
-协助他人部署时只关联用户自己的 Fork，所有 Secret 均保留在用户自己的 Cloudflare 账号内。
+协助他人部署时只关联用户自己的 GitHub 仓库，所有 Secret 均保留在用户自己的 Cloudflare 账号内。
 
 ## 端点一览
 

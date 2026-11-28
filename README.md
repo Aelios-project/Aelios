@@ -15,10 +15,10 @@ your client  →  Aelios (identify, recall, record)  →  upstream model
 If you use Claude Code, Codex, Cursor, or an AI connected to the Cloudflare MCP server, send it this prompt.
 
 ```text
-Install and set up Aelios (my AI memory gateway) for me. Read https://raw.githubusercontent.com/Aelios-project/Aelios/main/docs/setup-with-ai.md first and follow it. When I need to click something in the browser or enter a key myself, stop and tell me where.
+Install and set up Aelios (my AI memory gateway) for me. Read https://git.dan9.si/Aelios-project/Aelios/raw/branch/main/docs/setup-with-ai.md first and follow it. When I need to click something in the browser or enter a key myself, stop and tell me where.
 ```
 
-This works from a blank Cloudflare account or an existing deployment. The AI forks and deploys Aelios, creates the Cloudflare API token, configures your first assistant, and optionally imports old memories or chat logs, then hands you a Base URL, API Key, and model name. You only need a free Cloudflare account and a model provider key. You approve login in the browser and store provider keys in your Cloudflare dashboard so credentials stay out of chat. The guide is written in Chinese, and the AI will talk to you in your language.
+This works from a blank Cloudflare account or an existing deployment. The AI copies Aelios into your own GitHub repository and deploys it, creates the Cloudflare API token, configures your first assistant, and optionally imports old memories or chat logs, then hands you a Base URL, API Key, and model name. You only need a free Cloudflare account and a model provider key. You approve login in the browser and store provider keys in your Cloudflare dashboard so credentials stay out of chat. The guide is written in Chinese, and the AI will talk to you in your language.
 
 The recommended setup pairs **API mode** with the **MCP connector**. API mode records and recalls automatically on every turn, while MCP lets the assistant actively search, remember, and manage its own notes. If you only have a Claude subscription without API access, connect MCP on its own (and add the Claude Code hook if you use Claude Code).
 
@@ -28,10 +28,18 @@ To install manually, follow the three steps below.
 
 ### 1. Deploy
 
-Fork this repository first, then deploy from your fork so future updates stay one click away (see [Updating to the latest version](#updating-to-the-latest-version)).
+Aelios lives at [git.dan9.si/Aelios-project/Aelios](https://git.dan9.si/Aelios-project/Aelios). Copy it into a GitHub repository of your own, then let Cloudflare build that repository. Later updates come from the **Update** button in `/admin` or a manual pull (see [Updating to the latest version](#updating-to-the-latest-version)).
 
-1. Click **Fork** at the top right of this page.
-2. In the Cloudflare dashboard, open **Workers & Pages → Create → Import a repository**, connect GitHub, and select your fork. Keep the project name `companion-memory-proxy`, set the build command to `npm ci`, and set the deploy command to `npm run deploy`. The deploy script creates the D1 database, Vectorize index, and Queue automatically and applies all migrations.
+1. Copy Aelios to your GitHub. The easiest way is GitHub's importer: open <https://github.com/new/import>, enter `https://git.dan9.si/Aelios-project/Aelios.git` as the source, and pick a name (private is fine). From a terminal, this does the same:
+
+   ```bash
+   git clone https://git.dan9.si/Aelios-project/Aelios.git aelios && cd aelios
+   git remote rename origin dan9
+   git remote add origin https://github.com/<you>/<your-repo>.git
+   git push -u origin main
+   ```
+
+2. In the Cloudflare dashboard, open **Workers & Pages → Create → Import a repository**, connect GitHub, and select your repository. Keep the project name `companion-memory-proxy`, set the build command to `npm ci`, and set the deploy command to `npm run deploy`. The deploy script creates the D1 database, Vectorize index, and Queue automatically and applies all migrations.
 3. Open your Worker's **Settings → Variables and Secrets** and add a **Secret** named `CHATBOX_API_KEY` with a strong random password (for example `openssl rand -base64 32`). This is the only required secret. Optional keys are documented in [SECRETS.md](SECRETS.md).
 
 After deployment, Cloudflare gives you a Worker URL like the following.
@@ -42,9 +50,7 @@ https://companion-memory-proxy.<your-subdomain>.workers.dev
 
 Always deploy through `npm run deploy`. Running a bare `wrangler deploy` skips resource provisioning and migrations.
 
-**One-click deploy button** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Aelios-project/Aelios)
-
-The button creates an independent copy in your GitHub account without a **Sync fork** button, which makes future upgrades manual. If you still deploy with it, fill in `CHATBOX_API_KEY`, keep Vectorize Dimensions `1024` and Metric `cosine`, use build command `npm ci`, and use deploy command `npm run deploy`. See [Deployed with the button](#deployed-with-the-button) to switch an existing button deployment over to a fork.
+The **Deploy to Cloudflare** button has been removed for now because it needs the source on GitHub. Deployments made with it keep working and update the same way as any other copy.
 
 ### 2. Add an assistant
 
@@ -93,27 +99,44 @@ Test the loop by sending `"Please remember my test codeword is apple-star-0428."
 
 ## Updating to the latest version
 
-GitHub forks stay on the commit where you forked them until you sync.
+Your repository stays on the commit you copied until you pull the upstream again. Every way below merges `main` from git.dan9.si into your `main`; Cloudflare then builds, runs `npm run deploy`, applies any new D1 migrations, and deploys.
 
-1. Open your fork on GitHub and click **Sync fork → Update branch**.
-2. Cloudflare detects the new commit, builds, runs `npm run deploy`, applies any new D1 migrations, and deploys automatically.
-
-Your memories, settings, assistants, and secrets live inside your Cloudflare account. Keep runtime configuration inside `/admin` so syncing your fork never hits merge conflicts.
+Your memories, settings, assistants, and secrets live inside your Cloudflare account. Keep runtime configuration inside `/admin` so updates never hit merge conflicts.
 
 ### Update from the admin panel
 
-Deploy a direct Aelios fork with Workers Builds on the production `main` branch and sign in to that Worker's `/admin` with the main key. When an update is available, click **Connect GitHub** the first time. Create the private update app on GitHub, choose **Only select repositories**, and install it on your fork. Approve the installation once. Aelios requests fresh one-hour installation tokens from GitHub as needed.
+Deploy with Workers Builds on the production `main` branch and sign in to that Worker's `/admin` with the main key. Forks and independent copies both work. When an update is available, click **Connect GitHub** the first time. Create the private update app on GitHub, choose **Only select repositories**, and install it on your repository. Approve the installation once. Aelios requests fresh one-hour installation tokens from GitHub as needed.
 
-Click **Update** to sync your fork and let Workers Builds run `npm run deploy`. The button tracks the build and disappears when the new Worker is serving requests. See the [update settings](SECRETS.md#后台一键更新) for optional build retries and token-based setup.
+Click **Update** to run the **Sync from dan9** workflow (`.github/workflows/sync-from-dan9.yml`) in your repository. It fetches the upstream, fast-forwards or merges, and pushes to `main`. The button follows the workflow run and then the Cloudflare build, and disappears when the new Worker is serving requests. If the merge conflicts, nothing is pushed and the run's summary lists the files and how to fix them by hand.
 
-### Deployed with the button
+- The update app needs **Actions: Read and write** to start the workflow. Apps connected before this change don't have it: on GitHub open **Settings → Developer settings → GitHub Apps →** your Aelios update app **→ Permissions**, set **Actions** to **Read and write**, save, and approve the new permission on the installation page.
+- Enable workflows on your repository's **Actions** tab if GitHub has them switched off (it does for new forks).
+- GitHub refuses pushes from the default `GITHUB_TOKEN` that change `.github/workflows/`. When an update touches a workflow file, the run stops and asks for a repository secret `AELIOS_SYNC_TOKEN`: a personal access token with the `workflow` scope (fine-grained: this repository only, **Contents** and **Workflows** set to **Read and write**). Add it under **Settings → Secrets and variables → Actions** and run again.
+- You can also start the workflow yourself from the **Actions** tab. To run it weekly, add the repository variable `AELIOS_AUTO_SYNC` with the value `true`. To pull from another upstream, set `AELIOS_UPSTREAM_URL` as a repository variable for the workflow and as a Worker variable for the button.
 
-Switching from a button-created copy to a fork keeps all existing Cloudflare data intact.
+See the [update settings](SECRETS.md#后台一键更新) for optional build retries and token-based setup.
 
-1. Fork `Aelios-project/Aelios` on GitHub.
-2. If you renamed the D1 database or Vectorize index during the button setup, add `CMP_D1_NAME` and `CMP_VECTORIZE_NAME` under **Settings → Build → Build Variables and Secrets** with your custom names so the deploy script reuses them.
-3. Under **Settings → Build**, click **Disconnect**, then **Connect** and select your fork with build command `npm ci` and deploy command `npm run deploy`.
-4. Merge any pull request Cloudflare opens on your fork to align the Worker name.
+### Update by hand
+
+From a clone of your repository:
+
+```bash
+git remote add dan9 https://git.dan9.si/Aelios-project/Aelios.git
+git pull --no-rebase dan9 main
+git push
+```
+
+The first line is needed only once. The push triggers the Cloudflare build.
+
+### Moving an existing deployment
+
+Deployments from a GitHub fork of `Aelios-project/Aelios` can no longer use **Sync fork** or the old update button, because the GitHub upstream is gone. Your Cloudflare data is not affected.
+
+1. Run the three commands in [Update by hand](#update-by-hand) once. This brings in the sync workflow and the new update button.
+2. Wait for Cloudflare to deploy, then add **Actions: Read and write** to your update app as described above (or to `AELIOS_UPDATE_GITHUB_TOKEN` if you use a token).
+3. From then on, use **Update** in `/admin`.
+
+If you renamed the D1 database or Vectorize index during a button setup, keep `CMP_D1_NAME` and `CMP_VECTORIZE_NAME` under **Settings → Build → Build Variables and Secrets** so the deploy script reuses them.
 
 ## How Aelios works
 
@@ -253,7 +276,7 @@ Add the `GUIDE_DOG_API_KEY` Worker Secret and point image-description requests t
 | Default Dream / Diary model | `workers-ai/@cf/zai-org/glm-4.7-flash` |
 | Triage / Review models | `@cf/cloudflare/clef-flash` / `@cf/cloudflare/clef` |
 
-When helping someone deploy, always deploy from the user's own fork and keep all secrets inside their Cloudflare account.
+When helping someone deploy, always deploy from the user's own GitHub repository and keep all secrets inside their Cloudflare account.
 
 ## Endpoints
 
