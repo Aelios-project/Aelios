@@ -8,6 +8,7 @@ import {
   upstreamHead
 } from "./updateGithub";
 import { handleGitHubConnect, installedGitHubApp, mintGitHubUpdateToken } from "./updateGithubApp";
+import { handleReleaseUpdate, RELEASE_CONFIG_PATH, releaseUpdatesEnabled } from "./updateRelease";
 
 const DEPLOY_BRANCH = "main";
 const START_TIMEOUT = 90_000;
@@ -296,6 +297,9 @@ async function startUpdate(env: Env, config: Settings, key: string, previous: At
 }
 
 export async function handleDeploymentUpdate(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (releaseUpdatesEnabled(env) || new URL(request.url).pathname === RELEASE_CONFIG_PATH) {
+    return handleReleaseUpdate(request, env, ctx);
+  }
   const config = settings(env);
   if (new URL(request.url).pathname !== "/api/admin/update") return handleGitHubConnect(request, env, config);
   const headers = { "cache-control": "no-store" };
