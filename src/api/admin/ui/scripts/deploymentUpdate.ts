@@ -4,22 +4,64 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
     deploymentUpdateRevision: 0,
     deploymentUpdateLoading: false,
     deploymentUpdateDeadline: 0,
+    deploymentUpdateAwaiting: '',
+    deploymentCloudflareOpen: false,
+    deploymentCloudflareBusy: false,
+    deploymentCloudflare: { accountId: '', worker: '', token: '', hasToken: false, tokenFromSecret: false },
+    deploymentCloudflareReasons: ['cloudflare_permission', 'worker_not_found', 'worker_mismatch'],
     deploymentUpdateBusy() {
       return ['starting', 'deploying', 'connecting'].includes(this.deploymentUpdate.state);
     },
     deploymentUpdateVisible() {
       return Boolean(this.savedApiKey.trim()) && this.deploymentUpdateHost === this.base() &&
-        (this.deploymentUpdateBusy() || ['available', 'failed', 'connect'].includes(this.deploymentUpdate.state));
+        (this.deploymentUpdateBusy() || ['available', 'failed', 'connect', 'setup'].includes(this.deploymentUpdate.state));
     },
     deploymentUpdateLabel() {
       if (this.deploymentUpdate.state === 'connect') return this.L('连接 GitHub', 'Connect GitHub');
       if (this.deploymentUpdate.state === 'connecting') return this.L('连接中', 'Connecting');
+      if (this.deploymentUpdate.state === 'setup') return this.L('设置更新', 'Set up updates');
       if (this.deploymentUpdate.reason === 'awaiting_live_commit') return this.L('发布中', 'Deploying');
       if (this.deploymentUpdateBusy()) return this.L('更新中', 'Updating');
       return this.deploymentUpdate.state === 'failed' ? this.L('重试', 'Retry') : this.L('更新', 'Update');
     },
+    deploymentUpdateVersions() {
+      const u = this.deploymentUpdate;
+      if (u.mode !== 'release' || !u.latestVersion) return '';
+      return this.L('当前 ' + (u.currentVersion || '未知版本') + '，最新 ' + u.latestVersion + '。',
+        'Running ' + (u.currentVersion || 'an unknown version') + ', latest ' + u.latestVersion + '. ');
+    },
+    deploymentReleaseHint() {
+      const u = this.deploymentUpdate;
+      const reason = u.reason;
+      const detail = u.detail ? ' (' + u.detail + ')' : '';
+      const v = this.deploymentUpdateVersions();
+      if (u.state === 'setup') return v + this.L('填一次 Cloudflare 账户 ID、Worker 名和 API 令牌，以后点一下就能更新。', 'Enter your Cloudflare account ID, Worker name and API token once, then update with one click.');
+      if (reason === 'release_unconfirmed') return this.L('新版本已经发布，但还没确认 Worker 换上，刷新页面看看。', 'Deployed, but the Worker hasn’t confirmed the new version yet. Reload to check.');
+      if (reason === 'awaiting_live_release') return this.L('新版本已经发布，等 Worker 换上', 'Deployed. Waiting for the Worker to serve it');
+      if (reason === 'schedules_failed') return this.L('新版本已上线，但定时任务没更新成功，请到 Cloudflare 的 Triggers 里核对。', 'The new version is live, but its cron triggers could not be updated. Check Triggers in Cloudflare.');
+      if (reason === 'cloudflare_permission') return this.L('Cloudflare 令牌权限不够：需要 Workers Scripts 和 D1 两项的 Edit 权限。', 'The Cloudflare token needs Edit on Workers Scripts and D1.') + detail;
+      if (reason === 'worker_not_found') return this.L('在这个账户里找不到这个 Worker，请检查账户 ID 和 Worker 名。', 'No Worker by that name in this account. Check the account ID and Worker name.');
+      if (reason === 'worker_mismatch') return this.L('填的 Worker 不是当前这个（数据库对不上），请检查 Worker 名。', 'That Worker is not this one (its database differs). Check the Worker name.');
+      if (reason === 'release_unavailable' || reason === 'cloudflare_unavailable') return this.L('暂时连不上发布源或 Cloudflare，请稍后重试。', 'The release source or Cloudflare can’t be reached right now. Try again later.');
+      if (reason === 'release_incomplete') return this.L('最新发布里没有可安装的包，等作者补上。', 'The latest release has no installable bundle yet.');
+      if (reason === 'signature_invalid') return this.L('下载的包签名对不上，可能被人改过，什么都没改。请告诉作者。', 'The download’s signature does not match, so it may have been tampered with. Nothing was changed. Tell the author.');
+      if (reason === 'release_key_missing') return this.L('这个版本还没有发布签名公钥，暂时不能一键更新。', 'This version has no release signing key yet, so one-click updates are off.');
+      if (reason === 'bundle_invalid') return this.L('发布包格式不对，什么都没改。', 'The release bundle is not valid. Nothing was changed.') + detail;
+      if (reason === 'bindings_missing') return this.L('新版本需要这个 Worker 还没有的资源，请按 README 手动部署一次', 'This version needs resources the Worker doesn’t have yet. Deploy it once by hand as the README describes') + detail;
+      if (reason === 'downgrade') return this.L('数据库比这个发布还新，不能降级。', 'The database is newer than this release. Downgrades are not supported.') + detail;
+      if (reason === 'migrations_unknown') return this.L('读不到数据库的迁移记录，什么都没改。', 'The database’s migration history could not be read. Nothing was changed.') + detail;
+      if (reason === 'upload_failed') return this.L('Cloudflare 没接受新版本，线上 Worker 没变。', 'Cloudflare rejected the new version. The live Worker is unchanged.') + detail;
+      if (reason === 'migration_failed') return this.L('数据库迁移失败，线上 Worker 没变，可以重试。', 'A database migration failed. The live Worker is unchanged. Retry when ready.') + detail;
+      if (reason === 'deploy_failed') return this.L('新版本上传了但没能发布，线上 Worker 没变，可以重试。', 'The new version uploaded but didn’t deploy. The live Worker is unchanged.') + detail;
+      if (reason === 'deploy_failed_migrated') return this.L('数据库已经升级，但新代码没能发布，请马上重试一次。', 'The database was upgraded but the new code didn’t deploy. Retry now.') + detail;
+      if (u.state === 'failed') return this.L('更新未完成，请重试。', 'The update didn’t finish. Try again.');
+      if (u.state === 'deploying') return this.L('正在下载、校验并换上新版本', 'Downloading, checking and installing the new version');
+      if (u.state === 'starting') return this.L('正在下载、校验并换上新版本', 'Downloading, checking and installing the new version');
+      return v + this.L('下载新版本，校验后直接换上，记忆和设置不动。', 'Downloads the new version, checks it and installs it. Memories and settings stay.');
+    },
     deploymentUpdateHint() {
       const reason = this.deploymentUpdate.reason;
+      if (this.deploymentUpdate.mode === 'release') return this.deploymentReleaseHint();
       if (['connect', 'connecting'].includes(this.deploymentUpdate.state)) {
         const repo = this.deploymentUpdate.repo;
         return this.L('在 GitHub 将更新 App 安装到 ' + repo + '，以后直接在这里更新。',
@@ -53,8 +95,48 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       if (result === 'install') this.notify(this.L('请在 GitHub 将 App 安装到当前 Worker 的仓库。', 'Install the app on this Worker’s repository.'));
       if (result === 'error') this.notify(this.L('GitHub 连接未完成，请重试。', 'GitHub connection didn’t finish. Try again.'));
     },
+    async openDeploymentCloudflare() {
+      this.deploymentCloudflareOpen = true;
+      try {
+        const result = await this.request('/api/admin/update/cloudflare', { headers: { Authorization: 'Bearer ' + this.savedApiKey }, cache: 'no-store' });
+        this.deploymentCloudflare = { ...this.deploymentCloudflare, accountId: result.accountId || '', worker: result.worker || '',
+          hasToken: Boolean(result.hasToken), tokenFromSecret: Boolean(result.tokenFromSecret), token: '' };
+      } catch { /* the form still works empty */ }
+    },
+    async saveDeploymentCloudflare() {
+      const form = this.deploymentCloudflare;
+      this.deploymentCloudflareBusy = true;
+      try {
+        await this.request('/api/admin/update/cloudflare', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + this.savedApiKey },
+          body: JSON.stringify({ accountId: form.accountId.trim(), worker: form.worker.trim(), token: form.token.trim() })
+        });
+        this.deploymentCloudflare = { ...form, token: '', hasToken: true };
+        this.deploymentCloudflareOpen = false;
+        this.notify(this.L('Cloudflare 已连接，可以更新了。', 'Cloudflare connected. Ready to update.'));
+        this.deploymentUpdate = { ...this.deploymentUpdate, state: 'available', reason: undefined };
+        await this.loadDeploymentUpdate();
+      } catch (error) {
+        const code = String(error && error.message || '');
+        const messages = {
+          account_invalid: this.L('账户 ID 是 32 位十六进制。', 'The account ID is 32 hex characters.'),
+          worker_invalid: this.L('Worker 名只能有小写字母、数字、- 和 _。', 'Worker names use lowercase letters, digits, - and _.'),
+          token_invalid: this.L('请填 API 令牌。', 'Enter an API token.'),
+          cloudflare_permission: this.L('令牌权限不够：需要 Workers Scripts 和 D1 两项的 Edit 权限。', 'The token needs Edit on Workers Scripts and D1.'),
+          worker_not_found: this.L('在这个账户里找不到这个 Worker。', 'No Worker by that name in this account.')
+        };
+        const known = Object.keys(messages).find(name => code.includes(name));
+        this.notify(known ? messages[known] : this.L('没能连上 Cloudflare，请重试。', 'Couldn’t reach Cloudflare. Try again.'));
+      } finally {
+        this.deploymentCloudflareBusy = false;
+      }
+    },
     async startDeploymentUpdate() {
       const before = this.deploymentUpdate;
+      if (before.mode === 'release' && (before.state === 'setup' ||
+        (before.state === 'failed' && this.deploymentCloudflareReasons.includes(before.reason)))) {
+        return this.openDeploymentCloudflare();
+      }
       if (before.state !== 'connect') return this.loadDeploymentUpdate(true);
       const host = this.base();
       const key = this.savedApiKey;
@@ -107,7 +189,9 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       this.deploymentUpdateRevision += 1;
       this.deploymentUpdate = { state: 'off' };
       this.deploymentUpdateDeadline = 0;
+      this.deploymentUpdateAwaiting = '';
       this.deploymentUpdateLoading = false;
+      this.deploymentCloudflareOpen = false;
     },
     async loadDeploymentUpdate(start = false) {
       const host = this.base();
@@ -117,6 +201,7 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       if (!key.trim() || this.deploymentUpdate.state === 'connecting' || (this.deploymentUpdateLoading && !start)) return;
       const before = this.deploymentUpdate;
       if (start && !['available', 'failed'].includes(before.state)) return;
+      this.deploymentCloudflareOpen = false;
       if (this.deploymentUpdateTimer !== null) window.clearTimeout(this.deploymentUpdateTimer);
       this.deploymentUpdateTimer = null;
       const revision = ++this.deploymentUpdateRevision;
@@ -129,6 +214,19 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
         if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(start ? 75_000 : 30_000);
         const result = await this.request('/api/admin/update', opts);
         if (!sameConnection()) return;
+        if (result.mode === 'release' && result.state === 'deploying' && result.reason === 'awaiting_live_release') {
+          this.deploymentUpdateAwaiting = result.latestVersion || '';
+          this.deploymentUpdateDeadline = Date.now() + 2 * 60_000;
+        }
+        // Right after a release install, the edge can still answer from the old version for a moment.
+        const stillOld = this.deploymentUpdateAwaiting && result.mode === 'release' && result.latestVersion === this.deploymentUpdateAwaiting &&
+          ['available', 'setup', 'unavailable'].includes(result.state);
+        if (stillOld) {
+          result.state = 'deploying';
+          result.reason = 'awaiting_live_release';
+        } else if (result.state !== 'deploying') {
+          this.deploymentUpdateAwaiting = '';
+        }
         if (result.state !== 'unavailable' || !wasBusy) this.deploymentUpdate = result;
         if (wasBusy && result.state === 'current') {
           this.notify(this.L('Worker 已上线最新提交', 'The Worker is up to date'));
@@ -149,7 +247,10 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
         if (Date.now() < this.deploymentUpdateDeadline) {
           this.deploymentUpdateTimer = window.setTimeout(() => this.loadDeploymentUpdate(), 8_000);
         } else {
-          this.deploymentUpdate = { state: 'failed', reason: 'build_timeout' };
+          this.deploymentUpdate = this.deploymentUpdateAwaiting
+            ? { ...this.deploymentUpdate, state: 'failed', reason: 'release_unconfirmed' }
+            : { state: 'failed', reason: 'build_timeout' };
+          this.deploymentUpdateAwaiting = '';
           this.deploymentUpdateDeadline = 0;
         }
       } else {
