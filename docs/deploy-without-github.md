@@ -28,7 +28,7 @@
 
 点「更新」时 Worker 按这个顺序做，任何一步出错都停下并在按钮上说明原因：
 
-1. 下载发布页上的 `aelios-worker.json` 和它的 `.sha256`，校验通过才继续。
+1. 下载发布页上的 `aelios-worker.json` 和它的签名 `.sig`，用代码里写死的作者公钥验签，验不过就停下，什么都不改。
 2. 检查这个 Worker 已有新版本需要的绑定（D1、Vectorize、Queue、Workers AI），并通过数据库确认填的 Worker 就是当前这个。
 3. 把新代码上传成一个**还没上线**的版本。绑定、Secret 和你在控制台加的变量都沿用，`wrangler.toml` 里的默认变量按新版本写入（和 `npm run deploy` 一样）。
 4. 应用新版本带来的 D1 迁移，已经应用过的跳过。
