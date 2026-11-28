@@ -1,0 +1,146 @@
+# Pulls the latest Aelios from its upstream on git.dan9.si into this repository's main branch.
+# Workers Builds deploys main, so a successful sync is also an update.
+#
+# - Run it from the Actions tab, or from the Update button in /admin.
+# - Weekly runs stay off until the repository variable AELIOS_AUTO_SYNC is set to true.
+# - AELIOS_UPSTREAM_URL (repository variable) overrides the upstream address.
+# - GITHUB_TOKEN cannot push commits that change .github/workflows/. When the upstream changes a
+#   workflow, the push needs the repository secret AELIOS_SYNC_TOKEN: a personal access token with
+#   the workflow scope (fine-grained: Contents and Workflows, Read and write, on this repository).
+name: Sync from dan9
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 3 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-from-dan9
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Runs only on GitHub, and on schedule only when AELIOS_AUTO_SYNC is true.
+    if: github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || vars.AELIOS_AUTO_SYNC == 'true')
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_URL: ${{ vars.AELIOS_UPSTREAM_URL || 'https://git.dan9.si/Aelios-project/Aelios' }}
+      HAS_SYNC_TOKEN: ${{ secrets.AELIOS_SYNC_TOKEN != '' }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          # The push below uses these credentials. They are scoped to github.com, not the upstream.
+          token: ${{ secrets.AELIOS_SYNC_TOKEN || github.token }}
+
+      - name: Merge the upstream
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream="${UPSTREAM_URL%/}"
+          upstream="${upstream%.git}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          before="$(git rev-parse HEAD)"
+          git fetch --no-tags "$upstream" main
+          latest="$(git rev-parse FETCH_HEAD)"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "$latest" HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 已是最新 / Already up to date"
+              echo
+              echo "main 已包含上游 \`$latest\`，没有要推送的提交。"
+              echo "main already contains upstream \`$latest\`. Nothing to push."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if git merge-base --is-ancestor HEAD "$latest"; then
+            git merge --ff-only "$latest"
+            mode="fast-forward"
+          elif git merge --no-ff --no-edit -m "Merge Aelios upstream ${latest:0:12}" "$latest"; then
+            mode="merge"
+          else
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            git merge --abort
+            {
+              echo "## 同步停下了：有冲突 / Sync stopped: merge conflict"
+              echo
+              echo "上游 \`$latest\` 和你的 main 改了同样的地方，什么都没有推送。冲突的文件："
+              echo "The upstream and your main changed the same lines. Nothing was pushed. Conflicting files:"
+              echo
+              while IFS= read -r file; do echo "- \`$file\`"; done <<< "$conflicts"
+              echo
+              echo "在本地处理 / Resolve it locally:"
+              echo
+              echo '```sh'
+              echo "git clone ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git && cd ${GITHUB_REPOSITORY#*/}"
+              echo "git remote add dan9 $upstream"
+              echo "git pull --no-rebase dan9 main"
+              echo "# 编辑上面列出的文件，留下要的内容 / edit the files above, keep what you want"
+              echo "git add -A && git commit"
+              echo "git push"
+              echo '```'
+              echo
+              echo "推送后 Workers Builds 会自动部署。改动最好放在 /admin 里，别直接改代码，以后就不会冲突。"
+              echo "Workers Builds deploys after the push. Keep settings in /admin rather than in code to avoid future conflicts."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Merge conflict with the upstream. See the job summary for the files and the fix."
+            exit 1
+          fi
+
+          workflows="$(git diff --name-only "$before" HEAD -- .github/workflows)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ -n "$workflows" ]; then echo "workflows=true" >> "$GITHUB_OUTPUT"; else echo "workflows=false" >> "$GITHUB_OUTPUT"; fi
+          {
+            echo "### 改动的工作流 / Changed workflows"
+            echo
+            if [ -n "$workflows" ]; then while IFS= read -r file; do echo "- \`$file\`"; done <<< "$workflows"; else echo "无 / none"; fi
+          } > "$RUNNER_TEMP/workflows.md"
+
+      - name: Explain the missing token
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.workflows == 'true' && env.HAS_SYNC_TOKEN != 'true'
+        shell: bash
+        run: |
+          {
+            echo "## 需要令牌才能推送 / A token is needed to push"
+            echo
+            echo "这次上游改了 \`.github/workflows/\` 里的文件。GitHub 不允许默认的 GITHUB_TOKEN 推送这种提交，所以什么都没有推送。"
+            echo "This update changes files in \`.github/workflows/\`. GitHub refuses such pushes from the default GITHUB_TOKEN, so nothing was pushed."
+            echo
+            cat "$RUNNER_TEMP/workflows.md"
+            echo
+            echo "1. 建一个个人访问令牌：classic 选 \`repo\` 和 \`workflow\`；fine-grained 只选这个仓库，给 Contents 和 Workflows 的 Read and write。"
+            echo "   Create a personal access token: classic with \`repo\` and \`workflow\`, or fine-grained for this repository only with Contents and Workflows set to Read and write."
+            echo "2. 在仓库 Settings → Secrets and variables → Actions 里新建 secret \`AELIOS_SYNC_TOKEN\`，填这个令牌。"
+            echo "   Add it as the repository secret \`AELIOS_SYNC_TOKEN\` under Settings → Secrets and variables → Actions."
+            echo "3. 重新运行这个工作流，或回 /admin 点更新。也可以在本地手动 pull 再 push。"
+            echo "   Run this workflow again, or click Update in /admin. Pulling and pushing by hand works too."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::The upstream changed workflow files. Add the AELIOS_SYNC_TOKEN secret (a PAT with the workflow permission) and run again."
+          exit 1
+
+      - name: Push to main
+        if: steps.merge.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin HEAD:main
+          {
+            echo "## 已同步 / Synced"
+            echo
+            echo "main 已更新到上游 \`${{ steps.merge.outputs.latest }}\`（${{ steps.merge.outputs.mode }}）。Workers Builds 会接着部署。"
+            echo "main now includes upstream \`${{ steps.merge.outputs.latest }}\` (${{ steps.merge.outputs.mode }}). Workers Builds deploys next."
+            echo
+            cat "$RUNNER_TEMP/workflows.md"
+          } >> "$GITHUB_STEP_SUMMARY"
