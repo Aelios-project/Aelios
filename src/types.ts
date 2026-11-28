@@ -16,6 +16,12 @@ export interface Env {
   AELIOS_UPDATE_DEPLOY_HOOK?: string;
   /** Forgejo repository the update button and sync workflow pull from. */
   AELIOS_UPSTREAM_URL?: string;
+  /** "release": update from release bundles on the upstream instead of through GitHub. */
+  AELIOS_UPDATE_SOURCE?: string;
+  /** Cloudflare API token for release updates (Workers Scripts and D1, Edit). Overrides the one saved in /admin. */
+  AELIOS_UPDATE_CLOUDFLARE_TOKEN?: string;
+  /** Name of this Worker in Cloudflare, for release updates. */
+  AELIOS_WORKER_NAME?: string;
   PUBLIC_MODEL_NAME?: string;
   CHAT_MODEL?: string;
   DEFAULT_UPSTREAM_MODEL?: string;
