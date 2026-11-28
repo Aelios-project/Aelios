@@ -4,14 +4,17 @@ import type { Env } from "../../types";
 import { b64url, fromB64url, randomToken } from "../../utils/base64";
 import { json } from "../../utils/json";
 import { sealSecret, unsealSecret } from "../../utils/sealedSecret";
-import { forkRepository, GitHubError, githubId, githubRequest } from "./updateGithub";
+import { deploymentRepository, GitHubError, githubId, githubRequest } from "./updateGithub";
 
 const GITHUB_CONNECT_PATH = "/api/admin/update/connect";
 const REGISTERED_PATH = `${GITHUB_CONNECT_PATH}/registered`;
 const INSTALLED_PATH = `${GITHUB_CONNECT_PATH}/installed`;
 const COOKIE = "__Host-aelios-update";
 const SETUP_SECONDS = 3600;
-const permissions = { contents: "write", checks: "read", workflows: "write" };
+// Actions: write lets the update button start the sync workflow and read its runs.
+const permissions = { contents: "write", checks: "read", workflows: "write", actions: "write" };
+// Apps registered before the sync workflow lack Actions. Their token still works for everything else.
+const { actions: _actions, ...legacyPermissions } = permissions;
 const noStore = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 
 type Source = { deployment: string; repo: string };
@@ -102,12 +105,21 @@ async function repoInstallation(app: App, source: Source, ownerId: number): Prom
 
 export async function mintGitHubUpdateToken(env: Env, source: Source, current: InstalledApp): Promise<string | null> {
   const jwt = await appJwt(current.app);
-  try {
+  const mint = async (requested: Record<string, string>) => {
     const data = await githubRequest(`/app/installations/${current.installation_id}/access_tokens`, jwt, {
-      body: { repository_ids: [current.repository_id], permissions }
+      body: { repository_ids: [current.repository_id], permissions: requested }
     });
     if (typeof data.token !== "string" || !data.token) throw new Error("GitHub returned no installation token");
     return data.token;
+  };
+  try {
+    try {
+      return await mint(permissions);
+    } catch (error) {
+      // 422 also means a permission the installation was never granted. The dispatch then reports Actions.
+      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+      return await mint(legacyPermissions);
+    }
   } catch (error) {
     if (!(error instanceof GitHubError) || error.rateLimited || ![401, 403, 404, 422].includes(error.status)) throw error;
     await env.DB.prepare("UPDATE admin_deployment_github SET installation_id=NULL WHERE deployment=? AND app_enc=? AND installation_id=?")
@@ -134,16 +146,16 @@ async function begin(request: Request, env: Env, key: string, source: Source): P
   if (!origin.startsWith("https://") || request.headers.get("origin") !== origin) {
     return json({ error: "Open the Worker’s HTTPS admin to connect GitHub" }, { status: 403, headers: noStore });
   }
-  const fork = await forkRepository(source.repo);
-  if (!fork) return json({ error: "An Aelios fork is required" }, { status: 409, headers: noStore });
+  const repository = await deploymentRepository(source.repo);
+  if (!repository) return json({ error: "This Worker’s GitHub repository was not found" }, { status: 409, headers: noStore });
 
   const previous = await connection(env, source);
-  const sameRepo = previous?.repository_id === fork.id && previous.owner_id === fork.ownerId;
+  const sameRepo = previous?.repository_id === repository.id && previous.owner_id === repository.ownerId;
   let app = sameRepo ? await openApp(key, source, previous) : null;
   let installationId = null;
   if (app) {
     try {
-      installationId = await repoInstallation(app, source, fork.ownerId);
+      installationId = await repoInstallation(app, source, repository.ownerId);
     } catch (error) {
       if (!(error instanceof GitHubError) || error.status !== 401) throw error;
       app = null;
@@ -160,7 +172,7 @@ async function begin(request: Request, env: Env, key: string, source: Source): P
       browser_proof=excluded.browser_proof, expires_at=excluded.expires_at, app_enc=excluded.app_enc,
       installation_id=excluded.installation_id
     WHERE admin_deployment_github.app_enc IS ? AND admin_deployment_github.installation_id IS ?`)
-    .bind(source.deployment, fork.id, fork.ownerId, installationId ? null : state, proof, installationId ? 0 : Date.now() + SETUP_SECONDS * 1000,
+    .bind(source.deployment, repository.id, repository.ownerId, installationId ? null : state, proof, installationId ? 0 : Date.now() + SETUP_SECONDS * 1000,
       app ? previous?.app_enc ?? null : null, installationId, previous?.app_enc ?? null, previous?.installation_id ?? null).run();
   if (result.meta.changes !== 1) return json({ error: "GitHub connection changed. Try again." }, { status: 409, headers: noStore });
   if (installationId) return json({ connected: true }, { headers: noStore });
@@ -168,13 +180,13 @@ async function begin(request: Request, env: Env, key: string, source: Source): P
   const headers = { ...noStore, "set-cookie": cookie(browser, SETUP_SECONDS) };
   if (app) return json({ url: installUrl(app, state) }, { headers });
   const owner = source.repo.split("/")[0];
-  const register = fork.organization ? `/organizations/${owner}/settings/apps/new` : "/settings/apps/new";
+  const register = repository.organization ? `/organizations/${owner}/settings/apps/new` : "/settings/apps/new";
   return json({
     url: `https://github.com${register}?state=${state}`,
     manifest: JSON.stringify({
       name: `Aelios Updates ${crypto.randomUUID().slice(0, 13)}`,
       url: `${origin}/admin`,
-      description: `Syncs ${source.repo} with upstream Aelios. Install on only this fork.`,
+      description: `Updates ${source.repo} from the Aelios upstream. Install on only this repository.`,
       redirect_url: origin + REGISTERED_PATH,
       setup_url: origin + INSTALLED_PATH,
       setup_on_update: true,

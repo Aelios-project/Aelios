@@ -14,6 +14,8 @@ export interface Env {
   AELIOS_UPDATE_REPO?: string;
   AELIOS_UPDATE_GITHUB_TOKEN?: string;
   AELIOS_UPDATE_DEPLOY_HOOK?: string;
+  /** Forgejo repository the update button and sync workflow pull from. */
+  AELIOS_UPSTREAM_URL?: string;
   PUBLIC_MODEL_NAME?: string;
   CHAT_MODEL?: string;
   DEFAULT_UPSTREAM_MODEL?: string;

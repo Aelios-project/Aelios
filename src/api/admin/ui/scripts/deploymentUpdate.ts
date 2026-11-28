@@ -25,18 +25,22 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
         return this.L('在 GitHub 将更新 App 安装到 ' + repo + '，以后直接在这里更新。',
           'Install the update app on ' + repo + ' to update from here.');
       }
-      if (reason === 'merge_conflict') return this.L('Fork 有合并冲突，请在 GitHub 处理后重试。', 'Resolve the fork conflict on GitHub, then retry.');
-      if (reason === 'fork_required') return this.L('请配置连接到 Workers Builds 的 Aelios fork。', 'Configure the Aelios fork connected to Workers Builds.');
+      if (reason === 'repo_required') return this.L('请配置连接到 Workers Builds 的 GitHub 仓库。', 'Configure the GitHub repository connected to Workers Builds.');
+      if (reason === 'workflow_missing') return this.L('仓库里还没有同步工作流，先用下面三行命令手动更新一次。', 'This repository has no sync workflow yet. Update once by hand with the commands below.');
+      if (reason === 'actions_permission') return this.L('请在 GitHub 的 Settings → Developer settings → GitHub Apps → Aelios 更新 App → Permissions 里把 Actions 设为 Read and write，再到安装页批准（用令牌的给令牌加同样的权限）。', 'In GitHub Settings → Developer settings → GitHub Apps, set Actions to Read and write on the Aelios update app and approve it on the installation page (or add it to your token).');
       if (reason === 'github_permission') return this.L('请检查 GitHub 的更新权限。', 'Check GitHub’s update permissions.');
-      if (reason === 'sync_rejected') return this.L('GitHub 拒绝了同步。请检查 Fork 分支和令牌权限。', 'GitHub rejected the sync. Check the fork branch and token permissions.');
+      if (reason === 'sync_rejected') return this.L('GitHub 没有启动同步工作流，请在仓库的 Actions 页启用工作流后重试。', 'GitHub didn’t start the sync workflow. Enable workflows on the repository’s Actions tab, then retry.');
+      if (reason === 'sync_failed') return this.L('同步工作流没有完成，多半是有冲突，打开运行记录看怎么处理。', 'The sync workflow didn’t finish, usually because of a conflict. Open the run to see how to resolve it.');
+      if (reason === 'sync_timeout') return this.L('同步工作流还没跑完，请在 GitHub Actions 里查看。', 'The sync workflow hasn’t finished. Check it in GitHub Actions.');
+      if (reason === 'upstream_unavailable') return this.L('暂时连不上上游代码仓库，请稍后重试。', 'The upstream repository can’t be reached right now. Try again later.');
       if (reason === 'deploy_hook_required' || reason === 'deploy_hook_failed') return this.L('请检查生产分支的 Cloudflare Deploy Hook。', 'Check the Cloudflare Deploy Hook for the production branch.');
       if (reason === 'build_failed') return this.L('Cloudflare 构建失败，可以查看日志或重试。', 'The Cloudflare build failed. View its logs or retry.');
       if (reason === 'build_timeout') return this.L('暂未确认新版本上线，请查看 Cloudflare 构建记录。', 'The new deployment hasn’t been confirmed. Check Cloudflare build history.');
       if (reason === 'awaiting_live_commit') return this.L('Cloudflare 构建已通过，等待 Worker 报出新提交。', 'Cloudflare built successfully. Waiting for the Worker to serve the new commit.');
       if (this.deploymentUpdate.state === 'failed') return this.L('更新未完成，请重试。', 'The update didn’t finish. Try again.');
-      if (this.deploymentUpdate.state === 'starting') return this.L('正在同步部署分支', 'Syncing the deployment branch');
+      if (this.deploymentUpdate.state === 'starting') return this.L('正在从上游同步代码', 'Syncing from upstream');
       if (this.deploymentUpdate.state === 'deploying') return this.L('等待 Cloudflare 构建和发布', 'Waiting for Cloudflare to build and deploy');
-      return this.L('同步新提交并更新 Worker', 'Sync the latest commits and update the Worker');
+      return this.L('从上游拉取新提交并更新 Worker', 'Pull the latest upstream commits and update the Worker');
     },
     deploymentGitHubResult() {
       if (!location.search) return;
@@ -46,7 +50,7 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       url.searchParams.delete('update-github');
       history.replaceState(null, '', url.href);
       if (result === 'connected') this.notify(this.L('GitHub 已连接，可以更新了。', 'GitHub connected. Ready to update.'));
-      if (result === 'install') this.notify(this.L('请在 GitHub 将 App 安装到当前 Worker 的 Fork。', 'Install the app on this Worker’s fork.'));
+      if (result === 'install') this.notify(this.L('请在 GitHub 将 App 安装到当前 Worker 的仓库。', 'Install the app on this Worker’s repository.'));
       if (result === 'error') this.notify(this.L('GitHub 连接未完成，请重试。', 'GitHub connection didn’t finish. Try again.'));
     },
     async startDeploymentUpdate() {

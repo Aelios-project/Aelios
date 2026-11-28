@@ -19,7 +19,7 @@ const appId = 621;
 const ownerId = 283;
 const repoId = 634;
 const installationId = 745;
-const perms = { contents: "write", checks: "read", workflows: "write" };
+const perms = { contents: "write", checks: "read", workflows: "write", actions: "write" };
 
 test("Workers Builds records the repository of a commit fetched without origin", async () => {
   const sourceModule = "../scripts/workers-build-source.mjs";
@@ -42,6 +42,7 @@ function setup(t: TestContext) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(readFileSync("migrations/0034_admin_deployment_update.sql", "utf8"));
   sqlite.exec(readFileSync("migrations/0035_admin_deployment_github.sql", "utf8"));
+  sqlite.exec(readFileSync("migrations/0037_admin_deployment_sync.sql", "utf8"));
   t.after(() => sqlite.close());
   const db = {
     prepare(sql: string) {
@@ -62,20 +63,28 @@ function setup(t: TestContext) {
   const calls: string[] = [];
   const mock = {
     upstream: latest,
-    forkHead: latest,
+    upstreamStatus: 200,
+    upstreamHost: "https://git.dan9.si",
+    // Commits the deployment repository has. The upstream head is missing until the workflow pushes it.
+    known: new Set([previous]),
     commitsAhead: 1,
-    isFork: true,
+    repoHead: previous,
+    repoStatus: 200,
     ownerType: "User",
-    mergeType: "fast-forward",
-    syncStatus: 200,
+    workflowStatus: 200,
+    dispatchStatus: 204,
+    beforeDispatch: async () => {},
+    run: null as { status: string; conclusion?: string } | null,
     build: null as { status: string; conclusion?: string; completed_at?: string } | null,
-    beforeMerge: async () => {},
     buildsStatus: 200,
     pem: "",
     publicKey: null as KeyObject | null,
     installStatus: 404,
     mintStatus: 201,
-    minted: 0
+    // Installations created before the sync workflow lack Actions and reject a token that asks for it.
+    legacyInstall: false,
+    minted: 0,
+    legacyToken: false
   };
   function validateJwt(authorization: string | null) {
     assert.ok(authorization);
@@ -88,14 +97,20 @@ function setup(t: TestContext) {
     assert.ok(mock.publicKey);
     assert.ok(verify("sha256", Buffer.from(`${header}.${claims}`), mock.publicKey, Buffer.from(signature, "base64url")));
   }
+  const runUrl = "https://github.com/owner/aelios/actions/runs/91";
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    calls.push(`${init?.method ?? "GET"} ${url.origin === "https://api.github.com" ? "" : url.origin}${url.pathname}`);
     assert.equal(init?.redirect, "manual");
     if (input === hook) {
       assert.equal(init?.method, "POST");
       assert.equal(new Headers(init?.headers).has("authorization"), false);
       return Response.json({ success: true, result: { build_uuid: "test-build", branch: "main", worker: "companion" } });
+    }
+    if (url.origin === mock.upstreamHost) {
+      assert.equal(url.pathname, "/api/v1/repos/Aelios-project/Aelios/branches/main");
+      assert.equal(new Headers(init?.headers).has("authorization"), false);
+      return Response.json({ name: "main", commit: { id: mock.upstream } }, { status: mock.upstreamStatus });
     }
     assert.equal(url.origin, "https://api.github.com");
     const authorization = new Headers(init?.headers).get("authorization");
@@ -113,34 +128,66 @@ function setup(t: TestContext) {
     if (url.pathname === `/app/installations/${installationId}/access_tokens`) {
       validateJwt(authorization);
       assert.equal(init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(init?.body)), { repository_ids: [repoId], permissions: perms });
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body.repository_ids, [repoId]);
+      const { actions, ...legacy } = perms;
+      if (body.permissions.actions) {
+        assert.deepEqual(body.permissions, perms);
+        assert.equal(actions, "write");
+        if (mock.legacyInstall) return Response.json({ message: "not granted" }, { status: 422 });
+      } else {
+        assert.deepEqual(body.permissions, legacy);
+      }
       mock.minted += 1;
+      mock.legacyToken = !body.permissions.actions;
       return Response.json({ token: `installation-grant-${mock.minted}` }, { status: mock.mintStatus });
     }
-    const usesInstallation = url.pathname.endsWith("/merge-upstream") ||
-      url.pathname === `${forkPath}/git/ref/heads/main` || url.pathname.endsWith("/check-runs");
-    assert.equal(authorization, env.AELIOS_UPDATE_GITHUB_TOKEN ? "Bearer github-test" :
-      usesInstallation ? `Bearer installation-grant-${mock.minted}` : null);
-    if (url.pathname === "/repos/Aelios-project/Aelios/git/ref/heads/main") return Response.json({ object: { sha: mock.upstream } });
-    if (url.pathname.startsWith(`${forkPath}/compare/`)) return Response.json({ ahead_by: mock.commitsAhead });
-    if (url.pathname === forkPath) return Response.json({
-      id: repoId, owner: { id: ownerId, type: mock.ownerType }, fork: mock.isFork, parent: { full_name: "Aelios-project/Aelios" }
-    });
-    if (url.pathname === `${forkPath}/merge-upstream`) {
-      assert.equal(init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(init?.body)), { branch: "main" });
-      await mock.beforeMerge();
-      return Response.json({ merge_type: mock.mergeType }, { status: mock.syncStatus });
+    const usesInstallation = url.pathname === `${forkPath}/git/ref/heads/main` || url.pathname.endsWith("/check-runs") ||
+      url.pathname.includes("/actions/") || url.pathname.includes("/contents/");
+    if (env.AELIOS_UPDATE_GITHUB_TOKEN) assert.equal(authorization, "Bearer github-test");
+    else if (usesInstallation) assert.equal(authorization, `Bearer installation-grant-${mock.minted}`);
+    else if (!url.pathname.includes("/compare/")) assert.equal(authorization, null);
+    if (url.pathname.startsWith(`${forkPath}/compare/`)) {
+      const target = url.pathname.split("...")[1];
+      if (!mock.known.has(target)) return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({ ahead_by: mock.commitsAhead });
     }
-    if (url.pathname === `${forkPath}/git/ref/heads/main`) return Response.json({ object: { sha: mock.forkHead } });
+    if (url.pathname === forkPath) {
+      // An independent copy made by the Deploy button has no parent and still updates.
+      return Response.json({ id: repoId, owner: { id: ownerId, type: mock.ownerType }, fork: false }, { status: mock.repoStatus });
+    }
+    if (url.pathname === `${forkPath}/git/ref/heads/main`) return Response.json({ object: { sha: mock.repoHead } });
+    if (url.pathname === `${forkPath}/contents/.github/workflows/sync-from-dan9.yml`) {
+      assert.equal(url.searchParams.get("ref"), "main");
+      return Response.json({ type: "file" }, { status: mock.workflowStatus });
+    }
+    if (url.pathname === `${forkPath}/actions/workflows/sync-from-dan9.yml/dispatches`) {
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), { ref: "main" });
+      await mock.beforeDispatch();
+      const status = mock.legacyToken && !env.AELIOS_UPDATE_GITHUB_TOKEN ? 403 : mock.dispatchStatus;
+      return status === 204 ? new Response(null, { status }) : Response.json({ message: "no" }, { status });
+    }
+    if (url.pathname === `${forkPath}/actions/workflows/sync-from-dan9.yml/runs`) {
+      assert.equal(url.searchParams.get("event"), "workflow_dispatch");
+      const old = { status: "completed", conclusion: "failure", created_at: new Date(Date.now() - 3_600_000).toISOString(),
+        html_url: "https://github.com/owner/aelios/actions/runs/1" };
+      const runs = mock.run ? [{ ...mock.run, created_at: new Date(Date.now()).toISOString(), html_url: runUrl }] : [];
+      return Response.json({ workflow_runs: [old, ...runs] });
+    }
     if (url.pathname === `${forkPath}/commits/${latest}/check-runs`) {
       const other = { status: "completed", conclusion: "failure", app: { slug: "github-actions" } };
       const builds = mock.build ? [{ ...mock.build, name: "Workers Builds: companion", head_sha: latest,
         app: { slug: "cloudflare-workers-and-pages" }, details_url: "https://dash.cloudflare.com/test/builds" }] : [];
       return Response.json({ check_runs: [other, ...builds] }, { status: mock.buildsStatus });
     }
-    throw new Error("unexpected fetch");
+    throw new Error(`unexpected fetch ${url.pathname}`);
   });
+  // What the sync workflow does on GitHub: push the upstream commit to main.
+  const workflowPushes = () => {
+    mock.known.add(mock.upstream);
+    mock.repoHead = mock.upstream;
+  };
   const send = (path: string, options?: RequestInit) =>
     worker.fetch(new Request(origin + path, options), env, { waitUntil() {} } as any);
   const request = async (method = "GET", key = "owner-test") => {
@@ -151,7 +198,8 @@ function setup(t: TestContext) {
   };
   const connect = (key = "owner-test", site = origin) =>
     send(connectPath, { method: "POST", headers: { authorization: `Bearer ${key}`, origin: site } });
-  return { env, mock, calls, sqlite, request, send, connect };
+  const dispatched = () => calls.filter(call => call.endsWith("/dispatches")).length;
+  return { env, mock, calls, sqlite, request, send, connect, workflowPushes, dispatched, runUrl };
 }
 
 test("update routes need the main key and a Workers Builds deployment", async t => {
@@ -165,10 +213,12 @@ test("update routes need the main key and a Workers Builds deployment", async t 
   assert.deepEqual(calls, []);
 });
 
-test("update availability uses the commit relation, including forks with custom commits", async t => {
-  const { env, mock, request } = setup(t);
+test("a new upstream commit on Forgejo is an available update; a repo that has it is current", async t => {
+  const { env, mock, calls, request } = setup(t);
   env.AELIOS_UPDATE_REPO = "other/fallback";
   assert.equal((await request()).body.state, "available");
+  assert.ok(calls.includes("GET https://git.dan9.si/api/v1/repos/Aelios-project/Aelios/branches/main"));
+  mock.known.add(latest);
   mock.commitsAhead = 0;
   assert.equal((await request()).body.state, "current");
   mock.upstream = previous;
@@ -176,39 +226,103 @@ test("update availability uses the commit relation, including forks with custom 
   assert.equal((await request()).body.state, "current");
 });
 
-test("one sync is claimed across concurrent clicks and only a running commit confirms the update", { timeout: 5_000 }, async t => {
+test("the upstream address is a setting with a safe default", async t => {
   const { env, mock, calls, request } = setup(t);
-  let entered!: () => void;
-  const inMerge = new Promise<void>(resolve => { entered = resolve; });
-  let release!: () => void;
-  const letMergeFinish = new Promise<void>(resolve => { release = resolve; });
-  mock.beforeMerge = async () => { entered(); await letMergeFinish; };
-  const first = request("POST");
-  await inMerge;
-  try {
-    assert.equal((await request("POST")).body.state, "starting");
-  } finally {
-    release();
+  env.AELIOS_UPSTREAM_URL = "https://forge.example/Aelios-project/Aelios.git";
+  mock.upstreamHost = "https://forge.example";
+  assert.equal((await request()).body.state, "available");
+  assert.ok(calls.includes("GET https://forge.example/api/v1/repos/Aelios-project/Aelios/branches/main"));
+  for (const value of ["http://forge.example/a/b", "https://user:pass@forge.example/a/b", "https://forge.example/only"]) {
+    env.AELIOS_UPSTREAM_URL = value;
+    assert.equal((await request()).body.state, "off");
   }
-  assert.equal((await first).body.target, latest);
-  assert.equal(calls.filter(call => call.endsWith("/merge-upstream")).length, 1);
-  assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
-  mock.build = { status: "completed", conclusion: "success", completed_at: new Date().toISOString() };
-  const deploying = (await request()).body;
-  assert.equal(deploying.state, "deploying");
-  assert.equal(deploying.reason, "awaiting_live_commit");
-  env.AELIOS_BUILD_COMMIT = latest;
-  assert.equal((await request()).body.state, "current");
 });
 
-test("an already synced fork reuses a running build and retries a failed build through its Deploy Hook", async t => {
+test("a Forgejo outage reports the upstream as unavailable and starts nothing", async t => {
+  const { mock, request, dispatched } = setup(t);
+  mock.upstreamStatus = 502;
+  assert.deepEqual((await request()).body, { state: "unavailable", reason: "upstream_unavailable", current: previous });
+  assert.equal((await request("POST")).body.reason, "upstream_unavailable");
+  assert.equal(dispatched(), 0);
+});
+
+test("one click dispatches the sync workflow, follows its run, and only a running commit confirms the update",
+  { timeout: 5_000 }, async t => {
+    const { env, mock, calls, request, workflowPushes, dispatched, runUrl } = setup(t);
+    let entered!: () => void;
+    const inDispatch = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const letDispatchFinish = new Promise<void>(resolve => { release = resolve; });
+    mock.beforeDispatch = async () => { entered(); await letDispatchFinish; };
+    const first = request("POST");
+    await inDispatch;
+    try {
+      assert.equal((await request("POST")).body.state, "starting");
+    } finally {
+      release();
+    }
+    assert.equal((await first).body.state, "starting");
+    assert.equal(dispatched(), 1);
+    assert.equal(calls.some(call => call.includes("merge-upstream")), false);
+    assert.deepEqual((await request()).body, { state: "starting", current: previous });
+
+    mock.run = { status: "in_progress" };
+    assert.equal((await request()).body.runUrl, runUrl);
+    mock.run = { status: "completed", conclusion: "success" };
+    workflowPushes();
+    const deploying = (await request()).body;
+    assert.equal(deploying.state, "deploying");
+    assert.equal(deploying.target, latest);
+    assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
+    mock.build = { status: "completed", conclusion: "success", completed_at: new Date().toISOString() };
+    assert.equal((await request()).body.reason, "awaiting_live_commit");
+    assert.equal((await request("POST")).body.state, "deploying");
+    assert.equal(dispatched(), 1);
+    env.AELIOS_BUILD_COMMIT = latest;
+    assert.equal((await request()).body.state, "current");
+  });
+
+test("a failed or rejected sync run does not deploy", async t => {
+  const { mock, request, calls, runUrl } = setup(t);
+  assert.equal((await request("POST")).body.state, "starting");
+  mock.run = { status: "completed", conclusion: "failure" };
+  assert.deepEqual((await request()).body, { state: "failed", reason: "sync_failed", runUrl, current: previous });
+  // A retry starts a new attempt. Workflows switched off on the Actions tab reject the dispatch.
+  mock.dispatchStatus = 422;
+  assert.equal((await request("POST")).body.reason, "sync_rejected");
+  assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
+});
+
+test("a repository without the sync workflow gets the manual update commands", async t => {
+  const { mock, request, dispatched } = setup(t);
+  mock.workflowStatus = 404;
+  const manual = ["git remote add dan9 https://git.dan9.si/Aelios-project/Aelios.git", "git pull --no-rebase dan9 main", "git push"];
+  assert.deepEqual((await request("POST")).body, { state: "failed", reason: "workflow_missing", manual, current: previous });
+  assert.deepEqual((await request()).body.manual, manual);
+  assert.equal(dispatched(), 0);
+});
+
+test("a token without Actions or Checks permission says which permission is missing", async t => {
   const { mock, request, calls } = setup(t);
+  mock.dispatchStatus = 403;
+  assert.equal((await request("POST")).body.reason, "actions_permission");
+  mock.known.add(latest);
+  mock.repoHead = latest;
+  mock.buildsStatus = 403;
+  assert.equal((await request("POST")).body.reason, "github_permission");
+  assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
+});
+
+test("an already synced repository reuses a running build and retries a failed build through its Deploy Hook", async t => {
+  const { mock, request, calls, dispatched } = setup(t);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  mock.mergeType = "none";
+  mock.known.add(latest);
+  mock.repoHead = latest;
   mock.build = { status: "in_progress" };
   assert.equal((await request("POST")).body.state, "deploying");
   assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
+  assert.equal(dispatched(), 0);
 
   now += 10_000;
   mock.build = { status: "completed", conclusion: "failure", completed_at: new Date(now - 500).toISOString() };
@@ -221,47 +335,24 @@ test("an already synced fork reuses a running build and retries a failed build t
   assert.equal(calls.filter(call => call.includes("/deploy_hooks/")).length, 1);
 });
 
-test("the updater rejects unrelated repos and a sync conflict does not deploy", async t => {
-  const { mock, request, calls } = setup(t);
-  mock.isFork = false;
-  assert.equal((await request("POST")).body.reason, "fork_required");
-  assert.equal(calls.some(call => call.endsWith("/merge-upstream")), false);
-  mock.isFork = true;
-  mock.syncStatus = 409;
-  assert.equal((await request("POST")).body.reason, "merge_conflict");
-  mock.syncStatus = 422;
-  assert.equal((await request("POST")).body.reason, "sync_rejected");
-  assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
-});
-
-test("a missing Checks permission cannot start an unverified retry", async t => {
-  const { mock, request, calls } = setup(t);
-  mock.mergeType = "none";
-  mock.buildsStatus = 403;
-  assert.equal((await request("POST")).body.reason, "github_permission");
-  assert.equal(calls.some(call => call.includes("/deploy_hooks/")), false);
-});
-
-test("an unconnected fork offers GitHub setup only when behind", async t => {
+test("an unconnected repository offers GitHub setup only when behind", async t => {
   const { env, mock, request, calls, connect } = setup(t);
   delete env.AELIOS_UPDATE_GITHUB_TOKEN;
   assert.equal((await request()).body.state, "connect");
   assert.equal((await request("POST")).body.state, "connect");
-  assert.equal(calls.some(call => call.endsWith("/merge-upstream")), false);
-  mock.isFork = false;
+  assert.equal(calls.some(call => call.endsWith("/dispatches")), false);
+  mock.repoStatus = 404;
   assert.equal((await request()).body.state, "off");
-  mock.isFork = true;
+  mock.repoStatus = 200;
   mock.upstream = previous;
   assert.equal((await request()).body.state, "current");
   mock.ownerType = "Organization";
   const result = await connect();
   assert.match((await result.json() as any).url, /^https:\/\/github\.com\/organizations\/owner\/settings\/apps\/new\?state=/);
-  env.AELIOS_BUILD_REPO = "Aelios-project/Aelios";
-  assert.equal((await request()).body.state, "off");
 });
 
-test("one browser-bound GitHub registration supports later updates with fresh fork-scoped tokens", async t => {
-  const { env, mock, request, send, connect, calls, sqlite } = setup(t);
+test("one browser-bound GitHub registration supports later updates with fresh repository-scoped tokens", async t => {
+  const { env, mock, request, send, connect, calls, sqlite, workflowPushes } = setup(t);
   delete env.AELIOS_UPDATE_GITHUB_TOKEN;
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   mock.pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
@@ -319,21 +410,29 @@ test("one browser-bound GitHub registration supports later updates with fresh fo
   now += 30 * 24 * 60 * 60_000;
   assert.equal((await request()).body.state, "available");
   assert.equal(mock.minted, 0);
-  assert.equal((await request("POST")).body.target, latest);
+  assert.equal((await request("POST")).body.state, "starting");
+  assert.equal(mock.minted, 1);
+  assert.match(String(sqlite.prepare("SELECT github_token_enc FROM admin_deployment_update").get()?.github_token_enc), /^v1\./);
+  // Status checks reuse the sealed token until the run finishes.
+  mock.run = { status: "completed", conclusion: "success" };
+  workflowPushes();
+  assert.equal((await request()).body.target, latest);
   mock.build = { status: "completed", conclusion: "success", completed_at: new Date(now).toISOString() };
   assert.equal((await request()).body.reason, "awaiting_live_commit");
   assert.equal(mock.minted, 1);
-  assert.match(String(sqlite.prepare("SELECT github_token_enc FROM admin_deployment_update").get()?.github_token_enc), /^v1\./);
   now += 61 * 60_000;
   env.AELIOS_BUILD_COMMIT = latest;
   assert.equal((await request()).body.state, "current");
-  mock.upstream = mock.forkHead = "c".repeat(40);
-  assert.equal((await request("POST")).body.target, mock.forkHead);
+
+  // An app registered before the sync workflow lacks Actions: the update says which permission to add.
+  mock.upstream = "c".repeat(40);
+  mock.run = null;
+  mock.legacyInstall = true;
+  assert.equal((await request("POST")).body.reason, "actions_permission");
   assert.equal(mock.minted, 2);
   assert.equal(calls.filter(call => call.endsWith("/conversions")).length, 1);
 
-  env.AELIOS_BUILD_COMMIT = mock.forkHead;
-  mock.upstream = mock.forkHead = "d".repeat(40);
+  mock.legacyInstall = false;
   mock.mintStatus = 404;
   mock.installStatus = 404;
   assert.equal((await request("POST")).body.state, "connect");

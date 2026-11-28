@@ -97,7 +97,7 @@ export const ADMIN_BODY_START = `<body>
       <button type="button" @click="navOpen = true" class="topbar-mobile btn btn-icon relative" :aria-label="L('打开菜单', 'Open menu')">${I.menu}<span x-show="pendingCount" class="badge" x-text="pendingCount"></span></button>
       <div class="topbar-mobile brand min-w-0 flex-1"><span class="logo" aria-hidden="true"></span><span class="topbar-brand-name truncate">Aelios</span></div>
       <button type="button" @click="reloadAll()" class="topbar-mobile btn btn-icon" :aria-label="L('刷新', 'Refresh')">${I.refresh}</button>
-      <div x-show="deploymentUpdateVisible()" class="deployment-update">
+      <div x-show="deploymentUpdateVisible()" class="deployment-update" style="position: relative">
         <button type="button" class="btn deployment-update-button" :class="{ 'is-retry': deploymentUpdate.state === 'failed' }"
           @click="startDeploymentUpdate()" :disabled="deploymentUpdateBusy()" :aria-busy="deploymentUpdateBusy()"
           :title="deploymentUpdateHint()" :aria-label="deploymentUpdateLabel() + ' · ' + deploymentUpdateHint()">
@@ -109,6 +109,14 @@ export const ADMIN_BODY_START = `<body>
         <a x-show="deploymentUpdate.state === 'failed' && deploymentUpdate.buildUrl" :href="deploymentUpdate.buildUrl"
           class="btn btn-icon deployment-build-link" target="_blank" rel="noopener noreferrer"
           :aria-label="L('查看构建记录', 'View build details')" :title="L('查看构建记录', 'View build details')">${I.ext}</a>
+        <a x-show="deploymentUpdate.runUrl && !(deploymentUpdate.state === 'failed' && deploymentUpdate.buildUrl)" :href="deploymentUpdate.runUrl"
+          class="btn btn-icon deployment-build-link" target="_blank" rel="noopener noreferrer"
+          :aria-label="L('查看同步记录', 'View sync run')" :title="L('查看同步记录', 'View sync run')">${I.ext}</a>
+        <div x-show="deploymentUpdate.manual" class="deployment-update-manual panel" role="note"
+          style="position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(440px, calc(100vw - 24px)); padding: 10px 12px; font-size: 12px">
+          <p x-text="deploymentUpdateHint()"></p>
+          <pre style="margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; user-select: all" x-text="(deploymentUpdate.manual || []).join('\\n')"></pre>
+        </div>
       </div>
     </header>
 
