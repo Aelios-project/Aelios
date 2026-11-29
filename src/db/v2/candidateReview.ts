@@ -4,34 +4,38 @@ import type { MemoryCandidateRow } from "./candidates";
 
 export interface CandidateApprovalWrite {
   guard: D1PreparedStatement;
-  complete(memoryId: string): D1PreparedStatement;
+  checks?: D1PreparedStatement[];
+  effects?: D1PreparedStatement[];
+  complete(memoryId: string, reused?: boolean): D1PreparedStatement;
 }
 
 function pendingSnapshot(candidate: MemoryCandidateRow) {
   return {
-    sql: `c.namespace=? AND c.id=? AND c.source=? AND c.status='pending' AND c.target_memory_id IS NULL
-      AND c.updated_at=? AND c.content=? AND c.source_message_ids IS ? AND c.provenance IS ?`,
-    args: [candidate.namespace, candidate.id, candidate.source, candidate.updated_at,
-      candidate.content, candidate.source_message_ids, candidate.provenance ?? null]
+    sql: `c.namespace=? AND c.id=? AND c.source=? AND c.status='pending' AND c.target_memory_id IS ?
+      AND c.updated_at=? AND c.content=? AND c.source_message_ids IS ? AND c.provenance IS ?
+      AND c.type=? AND c.fact_key IS ? AND c.tags IS ? AND c.valid_from IS ? AND c.valid_until IS ?`,
+    args: [candidate.namespace, candidate.id, candidate.source, candidate.target_memory_id, candidate.updated_at,
+      candidate.content, candidate.source_message_ids, candidate.provenance ?? null, candidate.type, candidate.fact_key,
+      candidate.tags, candidate.valid_from ?? null, candidate.valid_until ?? null]
   };
 }
 
 export function settlePendingCandidate(
   db: D1Database,
   candidate: MemoryCandidateRow,
-  decision: { status: "pending" | "approved" | "discarded"; note: string; source?: string; memoryId?: string }
+  decision: { status: "pending" | "approved" | "discarded" | "merged"; note: string; source?: string; memoryId?: string }
 ): D1PreparedStatement {
   const snapshot = pendingSnapshot(candidate);
   return db.prepare(`UPDATE memory_candidates AS c SET status=?, decision_note=?, source=?, target_memory_id=?, updated_at=?
     WHERE ${snapshot.sql}`).bind(decision.status, decision.note, decision.source ?? candidate.source,
-    decision.memoryId ?? null, nowIso(), ...snapshot.args);
+    decision.memoryId ?? candidate.target_memory_id, nowIso(), ...snapshot.args);
 }
 
 /** Check the reviewed snapshots and record the result in the same batch as the memory write. */
 export function candidateApprovalWrite(
   db: D1Database,
   candidate: MemoryCandidateRow,
-  decision: { source: string; note: string; target: MemoryRecord | null }
+  decision: { source: string; note: string; target: MemoryRecord | null; status?: "approved" | "merged" }
 ): CandidateApprovalWrite {
   const snapshot = pendingSnapshot(candidate);
   const { target } = decision;
@@ -44,15 +48,17 @@ export function candidateApprovalWrite(
     AND NOT EXISTS (SELECT 1 FROM memory_revocations r WHERE r.namespace=c.namespace AND r.ref IN (
       SELECT 'candidate:' || c.id UNION ALL SELECT value FROM json_each(c.provenance,'$.inputs')))
     AND NOT EXISTS (SELECT 1 FROM json_each(c.source_message_ids) j WHERE NOT EXISTS (
-      SELECT 1 FROM messages WHERE namespace=c.namespace AND id=j.value)))
+      SELECT 1 FROM messages WHERE namespace=c.namespace AND id=j.value) AND NOT EXISTS (
+      SELECT 1 FROM imported_messages WHERE namespace=c.namespace AND id=j.value)))
     ${targetCheck} THEN 1 ELSE json('candidate review changed') END`)
     .bind(...snapshot.args, ...(target ? [candidate.namespace, target.id, target.updated_at, target.content,
       target.source, target.authored_by ?? null, target.provenance ?? null, target.type, target.fact_key ?? null,
       target.version_status ?? null] : []));
   return {
     guard,
-    complete: (memoryId) => settlePendingCandidate(db, candidate, {
-      source: decision.source, note: decision.note, status: "approved", memoryId
+    complete: (memoryId, reused) => settlePendingCandidate(db, candidate, {
+      source: decision.source, note: reused ? `reused: ${decision.note}` : decision.note,
+      status: decision.status ?? "approved", memoryId
     })
   };
 }

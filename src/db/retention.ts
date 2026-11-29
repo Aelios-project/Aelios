@@ -111,6 +111,20 @@ export interface ExpiredMemoryRef {
   vector_id: string | null;
 }
 
+export async function archiveEndedMemories(db: D1Database, namespace: string, now = nowIso()): Promise<ExpiredMemoryRef[]> {
+  const tag = db.prepare(`UPDATE memory_lifecycle SET review_reason='valid_until_elapsed'
+    WHERE namespace=? AND julianday(valid_until) <= julianday(?) AND memory_id IN (
+      SELECT id FROM memories WHERE namespace=? AND status='active' AND COALESCE(version_status, 'current') != 'superseded'
+    )`).bind(namespace, now, namespace);
+  const archive = db.prepare(`UPDATE memories SET status='archived', updated_at=?
+    WHERE namespace=? AND status='active' AND COALESCE(version_status, 'current') != 'superseded' AND id IN (
+      SELECT memory_id FROM memory_lifecycle WHERE namespace=? AND review_reason='valid_until_elapsed'
+        AND julianday(valid_until) <= julianday(?)
+    ) RETURNING id, vector_id`).bind(now, namespace, namespace, now);
+  const [, result] = await db.batch<ExpiredMemoryRef>([tag, archive]);
+  return result.results ?? [];
+}
+
 export async function expireOldMemories(
   db: D1Database,
   namespace: string,
@@ -130,6 +144,7 @@ export async function expireOldMemories(
          AND m.status = 'active'
          AND m.pinned = 0
          AND m.type NOT IN ('identity', 'persona')
+         AND lc.valid_until IS NULL
          AND MAX(
            m.updated_at,
            COALESCE(lc.last_injected_at, m.updated_at),
@@ -212,6 +227,7 @@ export async function listStaleWorldFacts(
          AND m.status = 'active'
          AND m.pinned = 0
          AND m.type = ?
+         AND lc.valid_until IS NULL
          AND MAX(
            m.updated_at,
            COALESCE(lc.last_injected_at, m.updated_at),
@@ -307,13 +323,11 @@ export async function writeCursor(
   name: string,
   value: string
 ): Promise<void> {
-  const now = nowIso();
-  await db
-    .prepare(
-      `INSERT INTO processing_cursors (name, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-    )
-    .bind(name, value, now)
-    .run();
+  await bindWriteCursor(db, name, value).run();
+}
+
+export function bindWriteCursor(db: D1Database, name: string, value: string): D1PreparedStatement {
+  return db.prepare(`INSERT INTO processing_cursors (name, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+    .bind(name, value, nowIso());
 }

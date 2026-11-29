@@ -15,7 +15,7 @@ export async function findSimilarActiveMemory(
   input: { namespace: string; content: string; excludeIds?: string[] }
 ): Promise<SimilarHit | null> {
   try {
-    const threshold = readNumber(env.DEDUP_COSINE, 0.9);
+    const threshold = readNumber(env.DEDUP_COSINE, 0.85);
     const exclude = new Set(input.excludeIds ?? []);
     const hits = await searchVectorMemories(env, {
       namespace: input.namespace,

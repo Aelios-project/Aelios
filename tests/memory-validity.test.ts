@@ -1,11 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { createMemoryCandidate } from "../src/db/v2/candidates";
+import { bindWriteCursor } from "../src/db/retention";
 import { restoreMemory, supersedeMemory, upsertMemoryByFactKey } from "../src/db/v2/memories";
 import { insertMemoryRelation } from "../src/db/v2/relations";
 import { expandRecallByRelations, type ExpandableHit } from "../src/memory/relations";
 import { approveCandidate } from "../src/memory/candidateApproval";
 import { searchMemoriesByText } from "../src/db/memories";
+import { runMemoryRetention } from "../src/memory/retention";
 import { runRecall } from "../src/memory/v2/recall";
 import { applyValidityToNeighbors, normalizeValidityDate, parseAsOfRange, validityLabel } from "../src/memory/validity";
 import { buildLocalWorld, EVAL_NAMESPACE, loadDataset } from "../scripts/eval/recall/harness";
@@ -22,6 +24,35 @@ test("validity dates are normalized, and anything unreadable is dropped", () => 
   assert.equal(normalizeValidityDate("next month"), null);
   assert.equal(normalizeValidityDate(""), null);
   assert.equal(normalizeValidityDate(42), null);
+});
+
+test("the cutoff excludes a temporary memory immediately, and nightly archives it for history", async () => {
+  const w = await world();
+  try {
+    const validUntil = "2026-11-25T12:00:00.000Z";
+    const { id } = await upsertMemoryByFactKey(w.env, {
+      namespace: EVAL_NAMESPACE, factKey: "library:temporary-room", type: "fact",
+      content: "市图书馆整修期间，周三的绘画课在西馆。", validUntil
+    });
+    const ask = async (now: string, include_history = false) => (await runRecall(w.env, {
+      namespace: EVAL_NAMESPACE, query: "周三的绘画课", now, include_history
+    })).hits.find(hit => hit.id === id);
+    assert.ok(await ask("2026-11-25T11:59:59.999Z"));
+    assert.equal(await ask(validUntil), undefined);
+
+    await bindWriteCursor(w.env.DB, `retention:${EVAL_NAMESPACE}`, new Date().toISOString()).run();
+    await runMemoryRetention(w.env, EVAL_NAMESPACE, { nightly: true });
+    const stored = await w.env.DB.prepare(`SELECT m.status, lc.review_reason FROM memories m
+      JOIN memory_lifecycle lc ON lc.memory_id=m.id WHERE m.id=?`).bind(id).first();
+    assert.deepEqual({ ...stored }, { status: "archived", review_reason: "valid_until_elapsed" });
+    assert.equal(await ask(validUntil), undefined);
+    assert.equal((await ask(validUntil, true))?.validity?.status, "ended");
+    assert.equal(await restoreMemory(w.env, { namespace: EVAL_NAMESPACE, id }), true);
+    assert.ok(await ask("2026-11-25T11:59:59.999Z"));
+    assert.equal(await ask(validUntil), undefined);
+  } finally {
+    w.close();
+  }
 });
 
 test("the time a question asks about is read from common wordings", () => {
@@ -209,16 +240,19 @@ test("relation neighbours keep to the types asked for and carry their validity l
     const hit: ExpandableHit = {
       id: seed, content: "", type: "fact", score: 0.9, raw_score: 0.9, source_layer: "memory", source: "dream", backed: true, kind: "memory"
     };
-    const hits = await expandRecallByRelations(w.env, {
+    const expand = (includeHistory: boolean) => expandRecallByRelations(w.env, {
       namespace: EVAL_NAMESPACE,
       seedHits: [hit],
       topK: 5,
       types: ["fact"],
+      now: NOW,
+      includeHistory,
       scoreNeighbors: (neighbors) => applyValidityToNeighbors(w.env, {
         namespace: EVAL_NAMESPACE, hits: neighbors, query: "朵朵生日", now: NOW, pastIntent: false
       })
     });
-    const byId = new Map(hits.map((h) => [h.id, h as ExpandableHit & { validity?: { status: string } }]));
+    assert.ok(!(await expand(false)).some(hit => hit.id === ended));
+    const byId = new Map((await expand(true)).map((h) => [h.id, h as ExpandableHit & { validity?: { status: string } }]));
     assert.ok(!byId.has(habit));
     assert.equal(byId.get(ended)?.validity?.status, "ended");
     assert.ok(Math.abs((byId.get(ended)?.score ?? 0) - 0.9 * 0.6 * 0.5) < 1e-9);

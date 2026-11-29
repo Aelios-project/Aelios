@@ -2,6 +2,23 @@ import type { KeyProfile } from "../types";
 import type { ScopedDecision } from "./currentState/scopeKey";
 
 export const UNCLASSIFIED_DREAM_SOURCE = "dream_unclassified";
+export const DREAM_MONTHLY_REVIEW_SOURCE = "dream_monthly_review";
+export const MONTHLY_MERGE_REASON = "monthly_memory_merge";
+
+export interface MonthlyMemoryReview {
+  month: string;
+  kind: "merge" | "shorten";
+  reason: string;
+  entries: Array<{
+    id: string;
+    content: string;
+    revision: string;
+    type: string;
+    tags: string | null;
+    valid_as_of: string | null;
+    valid_until: string | null;
+  }>;
+}
 
 export interface DreamOperationProposal {
   reported_op: string;
@@ -34,6 +51,7 @@ export interface MemoryProvenance {
   rolling_window_key?: string;
   proposed_operation?: DreamOperationProposal;
   daily_decision?: DailyDecisionProposal;
+  monthly_review?: MonthlyMemoryReview;
 }
 
 export function explicitWrite(

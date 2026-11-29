@@ -13,7 +13,7 @@ import {
 import { handleIngestMemories, handleRunDigest } from "./memories/ingest";
 import { handleRecallMemories, handleSearchMemories } from "./memories/retrieval";
 
-export { type ApprovedMemoryResult, handleMemoryCandidates } from "./memories/candidates";
+export { handleMemoryCandidates } from "./memories/candidates";
 export { handleIngestMessagesApi } from "./memories/ingest";
 export { handleMemoryBoot, handleSearchMemoriesApi } from "./memories/retrieval";
 export { handleDiaryApi, handleGlossaryApi, handleLongtailApi, handlePrecious } from "./memories/views";

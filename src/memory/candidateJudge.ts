@@ -5,23 +5,23 @@
 // 关掉 clef 后候选全部留着：人工在后台批，或者让助手自己用 MCP 的 memory_candidates / memory_review 审。
 // Dream 抽完候选后由 cron / 手动入口跑一轮。
 
-import { getMemoryById } from "../db/memories";
 import { getMessagesByIds } from "../db/messages";
+import { candidateApprovalWrite, settlePendingCandidate } from "../db/v2/candidateReview";
 import {
   archiveMemory,
   checkMemoryRestorable,
   IMPORT_CANDIDATE_SOURCES,
-  getActiveMemoryByFactKey,
   getMemoryCandidateById,
   listMemoryCandidates,
   restoreMemory,
   updateMemoryCandidateStatus,
   type MemoryCandidateRow
 } from "../db/v2";
-import { isExplicitMemory, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
-import type { Env, MessageRecord } from "../types";
+import { DREAM_MONTHLY_REVIEW_SOURCE, isExplicitMemory, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
+import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
-import { approveCandidate } from "./candidateApproval";
+import { approveCandidate, loadCandidateTarget } from "./candidateApproval";
+import { isScopedDecisionRecord } from "./currentState/store";
 import { reviewDreamOperation } from "./operationReview";
 import { isDecisionDayComplete, reviewDailyDecision } from "./dream/dailyDecisionReview";
 import { withDreamModelDeadline } from "./dream/modelCall";
@@ -93,16 +93,7 @@ export function decideClef(kind: JudgeKind, result: JudgeModelResult): "approve"
 
 /** 更新和归档提案碰到的那条已有记忆；clef 审更新时附上它，MCP 列候选时也给助手看。 */
 export async function loadOldMemoryForCandidate(env: Env, namespace: string, candidate: MemoryCandidateRow): Promise<string | null> {
-  const kind = judgeKindFor(candidate.source);
-  if (kind === "add") return null;
-  const factKey = candidate.fact_key?.trim();
-  const target = candidate.target_memory_id
-    ? await env.DB.prepare("SELECT content FROM memories WHERE namespace = ? AND id = ?")
-        .bind(namespace, candidate.target_memory_id)
-        .first<{ content: string }>()
-    : kind === "update" && factKey
-      ? await getActiveMemoryByFactKey(env.DB, { namespace, factKey })
-      : null;
+  const target = await loadCandidateTarget(env, { ...candidate, namespace });
   return target?.content ?? null;
 }
 
@@ -111,10 +102,11 @@ async function callClef(
   namespace: string,
   candidate: MemoryCandidateRow,
   messages: MessageRecord[],
-  speakers: DreamSpeakers | null
+  speakers: DreamSpeakers | null,
+  target: MemoryRecord | null
 ): Promise<JudgeModelResult | null> {
   const kind = judgeKindFor(candidate.source);
-  const oldMemory = kind === "update" ? await loadOldMemoryForCandidate(env, namespace, candidate) : null;
+  const oldMemory = kind === "update" ? target?.content ?? await loadOldMemoryForCandidate(env, namespace, candidate) : null;
   try {
     const input = buildClefInput(kind, candidate, messages, speakers, oldMemory);
     return await withDreamModelDeadline((signal) => askClef(env, input, kind, signal), CLEF_REVIEW_TIMEOUT_MS);
@@ -122,13 +114,6 @@ async function callClef(
     console.error("candidate judge: clef call failed", { id: candidate.id, error });
     return null;
   }
-}
-
-async function targetsExplicitWrite(db: D1Database, namespace: string, candidate: MemoryCandidateRow): Promise<boolean> {
-  const id = candidate.target_memory_id ?? (candidate.fact_key
-    ? (await getActiveMemoryByFactKey(db, {namespace, factKey: candidate.fact_key}))?.id : null);
-  const row = id ? await getMemoryById(db, {namespace, id}) : null;
-  return row ? isExplicitMemory(row) || row.source === "scoped_decision" : false;
 }
 
 export async function runCandidateJudge(
@@ -152,7 +137,7 @@ export async function runCandidateJudge(
     status: "pending",
     limit,
     dailyDecisionsBefore: today,
-    excludeSources: IMPORT_CANDIDATE_SOURCES
+    excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE]
   });
   if (candidates.length === 0) {
     return { ran: true, judged: 0, approved: 0, discarded: 0, kept: 0, failed: 0, model, judgedBy, reason: "no_candidates" };
@@ -192,12 +177,15 @@ export async function runCandidateJudge(
           continue;
         }
       }
-      if (await targetsExplicitWrite(env.DB, namespace, candidate)) {
+      const needsTarget = judgeKindFor(candidate.source) !== "add";
+      const target = needsTarget ? await loadCandidateTarget(env, candidate) : null;
+      if (needsTarget && (!target || target.status !== "active" || target.pinned ||
+        isExplicitMemory(target) || isScopedDecisionRecord(target))) {
         kept++;
         continue;
       }
       const sourceMessageIds = parseJsonArray(candidate.source_message_ids);
-      const tags = parseJsonArray(candidate.tags);
+      const tags = candidate.tags === null ? undefined : parseJsonArray(candidate.tags);
       const messages = sourceMessageIds.length > 0
         ? await getMessagesByIds(env.DB, { namespace, ids: sourceMessageIds })
         : [];
@@ -228,7 +216,7 @@ export async function runCandidateJudge(
           reason: "没有可核对的原始消息，无法确认是否有据"
         };
       } else {
-        const modelResult = await callClef(env, namespace, candidate, messages, speakers);
+        const modelResult = await callClef(env, namespace, candidate, messages, speakers, target);
         if (!modelResult) {
           failed += 1;
           console.error("candidate judge: clef failed or returned no answers", { namespace, id: candidate.id });
@@ -242,29 +230,15 @@ export async function runCandidateJudge(
       const decisionNote = `${judgeNotePrefix(judgedBy)}${judgeResult.reason}`;
 
       if (decision === "approve") {
-        // A manual write or a forget may land while the remote judge is running.
-        const pending = await getMemoryCandidateById(env.DB, {namespace, id: candidate.id});
-        if (!pending || pending.status !== "pending" || await targetsExplicitWrite(env.DB, namespace, pending)) {
-          kept++;
-          continue;
-        }
-        const memoryId = await approveCandidate(env, namespace, candidate, tags, sourceMessageIds);
-        await updateMemoryCandidateStatus(env.DB, {
-          namespace,
-          id: candidate.id,
-          status: "approved",
-          targetMemoryId: memoryId,
-          decisionNote
+        const write = candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target });
+        await approveCandidate(env, namespace, candidate, tags, sourceMessageIds, "judge", write, {
+          evidence: messages, deadlineAt: options.deadlineAt, replaces: target?.id
         });
         approved += 1;
       } else {
-        await updateMemoryCandidateStatus(env.DB, {
-          namespace,
-          id: candidate.id,
-          status: "discarded",
-          decisionNote
-        });
-        discarded += 1;
+        const settled = await settlePendingCandidate(env.DB, candidate, { status: "discarded", note: decisionNote }).run();
+        if (settled.meta.changes) discarded += 1;
+        else kept += 1;
       }
     } catch (error) {
       failed += 1;
@@ -294,10 +268,11 @@ export interface JudgeNote {
 export function parseJudgeNote(note: string | null | undefined): JudgeNote | null {
   const text = note ?? "";
   const undone = text.startsWith("undo: ");
-  const body = undone ? text.slice("undo: ".length) : text;
+  const reused = text.startsWith("reused: ");
+  const body = undone ? text.slice("undo: ".length) : reused ? text.slice("reused: ".length) : text;
   const self = body.match(SELF_NOTE);
-  if (self) return { judgedBy: self[1], reason: body.slice(self[0].length), undone, undoable: !undone };
-  if (body.startsWith("judge: ")) return { judgedBy: null, reason: body.slice("judge: ".length), undone, undoable: !undone };
+  if (self) return { judgedBy: self[1], reason: body.slice(self[0].length), undone, undoable: !undone && !reused };
+  if (body.startsWith("judge: ")) return { judgedBy: null, reason: body.slice("judge: ".length), undone, undoable: !undone && !reused };
   return null;
 }
 
@@ -334,7 +309,7 @@ export async function undoJudgeDecision(
       env,
       namespace,
       candidate,
-      parseJsonArray(candidate.tags),
+      candidate.tags === null ? undefined : parseJsonArray(candidate.tags),
       parseJsonArray(candidate.source_message_ids),
       "review"
     );

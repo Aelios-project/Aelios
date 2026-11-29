@@ -2,6 +2,7 @@ import { readCursor, writeCursor } from "../../db/retention";
 import type { Env } from "../../types";
 import { isDreamEnabled } from "../dreamEnv";
 import { diaryAction, runDreamDiary, runDreamFollowups } from "./followups";
+import { runMonthlyMemoryReview } from "./monthlyReview";
 import { runDailyMemoryDigest, runDreamBackfill } from "./orchestrator";
 
 // Keep a minute for Worker shutdown and bookkeeping before the 15-minute wall limit.
@@ -34,6 +35,12 @@ export async function runNightlyDream(env: Env, namespace: string, dateLabel: st
   const { candidate_judge, diary_writer } = await runDreamFollowups(env, namespace, dateLabel, diary, { deadlineAt });
   results.push({ type: "candidate_judge", result: candidate_judge });
   if (diary_writer) results.push({ type: "diary_writer", result: diary_writer });
+  try {
+    const monthly = await runMonthlyMemoryReview(env, namespace, dateLabel.slice(0, 7), deadlineAt);
+    if (monthly.ran) results.push({ type: "monthly_memory_review", result: monthly });
+  } catch (error) {
+    console.error("nightly dream: monthly memory review failed", { namespace, error });
+  }
   return results;
 }
 

@@ -21,8 +21,7 @@ import {
   listRecentWeeklyLogs,
   getWeeklyLog,
   fetchLongtailByIds,
-  matchGlossary,
-  markMemoriesInjected
+  matchGlossary
 } from "../../db/v2";
 import { getIsoWeekLabelForDateLabel } from "../weeklyRollup";
 import { searchMemoriesWithProvenance } from "../search";
@@ -43,7 +42,7 @@ import { getYesterdayDateLabel } from "../dreamDates";
 import { readDreamTimeZone } from "../dreamEnv";
 import { formatDateLabel } from "../../utils/time";
 import type { Env, PerceptionCacheItem } from "../../types";
-import { applyValidity, applyValidityToNeighbors, asksAboutPast, type HitValidity, isRecallValidityEnabled } from "../validity";
+import { applyValidity, applyValidityToNeighbors, asksAboutPast, type HitValidity, isRecallValidityEnabled, parseAsOfRange } from "../validity";
 
 // --- 开关 ---
 
@@ -329,9 +328,7 @@ export interface RecallInput {
   // 同时构建 boot 和 recall 的调用方 (chatCompletions) 应当传 boot 那条 weekly 的 label；
   // 只调 recall 的调用方 (hook 走 /v1/memory/recall) 不传，否则会白丢最有用的那块。
   exclude_weeks?: string[];
-  // When set (chat hot path), injection accounting is scheduled off the response path.
-  waitUntil?: (promise: Promise<unknown>) => void;
-  // Gateway applies the unified surface budget first, then marks only those ids.
+  /** Legacy option. Recall lookups are read-only. */
   skip_inject_mark?: boolean;
   // False = nomination pool for a later reranker. Default true for explicit search.
   grounded?: boolean;
@@ -429,7 +426,11 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   // Explicit searches only; automatic grounded=false recall keeps its ranking.
   const { evolution, writes, userDecision, exact } = input.grounded !== false
     ? readRecallIntent(env, query) : EMPTY_RECALL_INTENT;
-  const history = input.include_history ?? evolution;
+  const parsedNow = input.now ? Date.parse(input.now) : Number.NaN;
+  const nowMs = Number.isNaN(parsedNow) ? Date.now() : parsedNow;
+  const asOf = parseAsOfRange(query, nowMs);
+  const pastQuery = asksAboutPast(query);
+  const history = input.include_history ?? (evolution || pastQuery || Boolean(asOf && asOf.lo < nowMs));
   const shaped = shapeRecallQuery({ query, recent: input.recent });
   const glossaryQuery = shaped.thin
     ? [query, ...(input.recent ?? [])].filter(Boolean).join("\n")
@@ -446,7 +447,7 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   //    闸一: 不查 precious。precious 归 boot 固定供给, 不进每轮 query 召回池。
   const k = Math.min(Math.max(Math.floor(input.k ?? 8), 1), 100);
   // 2~3 收一个候选池并打分。平时池子就是 k 条；有效时间动了排序时 (3.5) 放宽再来一趟。
-  const gather = async (poolK: number, widened: boolean) => {
+  const gather = async (poolK: number) => {
     const searchResult = await searchMemoriesWithProvenance(env, {
       namespace: input.namespace,
       query: shaped.embeddingQuery,
@@ -454,10 +455,8 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
       types: input.types,
       topK: poolK,
       includeHistory: history === true,
-      waitUntil: widened ? undefined : input.waitUntil,
-      grounded: input.grounded !== false,
-      // 放宽重排那一趟不再记召回：第一趟已经记过了。
-      skipRecallMark: widened || input.skip_inject_mark === true || input.grounded === false
+      now: nowMs,
+      grounded: input.grounded !== false
     });
     // 复制一份：下面触发器通道会往池子里 push，不要改到 searchResult 自己的数组。
     const rawMemories: MemoryApiRecordWithProvenance[] = [...searchResult.records];
@@ -480,7 +479,8 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
             namespace: input.namespace,
             outcome,
             existingIds: new Set(rawMemories.map((m) => m.id)),
-            includeHistory: history === true
+            includeHistory: history === true,
+            now: nowMs
           });
           extra.forEach((memory, index) => {
             rawMemories.splice(Math.min(rawMemories.length, index * 2 + 1), 0, memory);
@@ -551,13 +551,11 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
       truncated: searchResult.records.length >= poolK
     };
   };
-  let pass = await gather(k, false);
+  let pass = await gather(k);
 
   // 3.5 有效时间：偏向现在成立的事实；问题带了时间就偏向那时成立的；
   //     问历史或新版本还没生效时，把替换链上的旧版本接回来。窗口未知的记忆分数不动。
-  const parsedNow = input.now ? Date.parse(input.now) : Number.NaN;
-  const nowMs = Number.isNaN(parsedNow) ? Date.now() : parsedNow;
-  const pastIntent = asksAboutPast(query) || history === true;
+  const pastIntent = pastQuery || history === true;
   const validityOn = isRecallValidityEnabled(env);
   const validate = (current: typeof pass) =>
     applyValidity(env, {
@@ -596,7 +594,7 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
       // 有效时间动过排序、池子又是被 k 截满的，就放宽池子重排一次；没动过的召回不多花一次检索。
       const widePoolK = Math.min(Math.max(k * 3, k + 5), 100);
       if (outcome.adjusted && pass.truncated && widePoolK > k) {
-        const wider = await gather(widePoolK, true);
+        const wider = await gather(widePoolK);
         if (wider.scored.length > 0) {
           pass = wider;
           outcome = await validate(pass);
@@ -641,6 +639,8 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
         seedHits: afterDedup,
         topK: k,
         types: input.types,
+        now: nowMs,
+        includeHistory: history,
         scoreNeighbors: validityOn
           ? (neighbors) => applyValidityToNeighbors(env, { namespace: input.namespace, hits: neighbors, query, now: nowMs, pastIntent })
           : undefined
@@ -676,23 +676,6 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
     })
     .slice(0, k);
   const allHits = await annotateCurrentState(env, input.namespace, rankedHits, query, history === true, k, input.assistant_name);
-
-  // 6. 记 last_injected_at (闸三记账)。
-  //    只记实际注入的 (通过闸二没有被剔除的); 珍贵的归 boot 不在这里记。
-  const memoryIdsToMark = allHits
-    .filter((h) => h.source_layer === "memory")
-    .map((h) => h.id);
-  if (memoryIdsToMark.length > 0 && !input.skip_inject_mark) {
-    const markPromise = markMemoriesInjected(env.DB, {
-      namespace: input.namespace,
-      ids: memoryIdsToMark
-    });
-    if (input.waitUntil) {
-      input.waitUntil(markPromise);
-    } else {
-      await markPromise;
-    }
-  }
 
   // 7. #35 周块附带。失败不影响召回主体，吞掉记日志。
   let weekBlocks: RecallWeekBlock[] = [];

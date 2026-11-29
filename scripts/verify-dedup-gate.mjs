@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Contract + behavioral tests for dedup gate, approve routing, monthly rollup,
+ * Contract + behavioral tests for write routing, import nominations, monthly rollup,
  * and boot impressions ladder.
  *
  * Behavioral tests import real production modules (tsx) and mock only env bindings.
@@ -16,13 +16,10 @@ import { dirname, join, resolve } from "node:path";
 
 import { formatBootStable } from "../src/assembler/types.ts";
 import { IMPRESSION_DISCLAIMER } from "../src/memory/impression.ts";
-import { createMemory, getMemoryById } from "../src/db/memories.ts";
 import {
   getMonthlyLog,
   getWeeklyLog,
-  resolveMemoryFactKey,
-  supersedeMemory,
-  upsertMemoryByFactKey
+  resolveMemoryFactKey
 } from "../src/db/v2.ts";
 import { findSimilarActiveMemory } from "../src/memory/dedupGate.ts";
 import { getMonthLabelForWeekStart, runMonthlyRollup } from "../src/memory/monthlyRollup.ts";
@@ -50,7 +47,10 @@ function readDbV2Source() {
 // ---------------------------------------------------------------------------
 
 const dedupGateSource = readSource("src/memory/dedupGate.ts");
-const memoriesSource = ["src/api/memories.ts", "src/api/memories/crud.ts", "src/api/memories/candidates.ts"].map(readSource).join("\n");
+const memoriesSource = readSource("src/api/memories/candidates.ts");
+const rememberSource = readSource("src/api/mcp/handlers/memories.ts");
+const approvalSource = readSource("src/memory/candidateApproval.ts");
+const writePolicySource = readSource("src/memory/writePolicy.ts");
 // dailyDigest may be a thin re-export after the dream/ phase split; scan barrel + phases.
 const dreamDir = resolve(root, "src/memory/dream");
 const digestSource = [
@@ -72,22 +72,20 @@ const indexSource = readSource("src/index.ts");
 const migrationSource = readSource("migrations/0009_monthly_log.sql");
 
 assert.match(dedupGateSource, /export async function findSimilarActiveMemory/);
-assert.match(dedupGateSource, /readNumber\(env\.DEDUP_COSINE, 0\.9\)/);
+assert.match(dedupGateSource, /readNumber\(env\.DEDUP_COSINE, 0\.85\)/);
 assert.match(dedupGateSource, /searchVectorMemories\(env/);
 assert.match(dedupGateSource, /getMemoryById\(env\.DB/);
 assert.match(dedupGateSource, /d1Row\.version_status === "superseded"/);
 assert.match(dedupGateSource, /fail-open/);
 assert.doesNotMatch(dedupGateSource, /function isActiveNonSuperseded/);
 
-assert.match(memoriesSource, /findSimilarActiveMemory/);
-assert.match(memoriesSource, /action: "upserted" \| "superseded" \| "created"/);
-assert.match(memoriesSource, /reason: "dedup_gate_supersede"/);
-assert.match(memoriesSource, /reason: "approve_update"/);
-assert.match(memoriesSource, /target_gone_fallback/);
-assert.match(memoriesSource, /excludeIds: candidate\.target_memory_id/);
-
-assert.match(digestSource, /findSimilarActiveMemory/);
-assert.match(digestSource, /dedup_gate: similar to/);
+assert.match(rememberSource, /await writeMemory\(env/);
+assert.match(memoriesSource, /await approveCandidate\(env/);
+assert.match(approvalSource, /await writeMemory\(env/);
+assert.match(writePolicySource, /readNumber\(env\.DEDUP_COSINE, 0\.85\)/);
+assert.match(writePolicySource, /await withDreamModelDeadline\(signal => reviewMemoryMatches/);
+assert.doesNotMatch(memoriesSource, /findSimilarActiveMemory|upsertMemoryByFactKey/);
+assert.doesNotMatch(digestSource, /findSimilarActiveMemory|dedup_gate: similar to/);
 assert.match(digestSource, /resolveMemoryFactKey/);
 assert.doesNotMatch(digestSource, /source: "dream_update"[\s\S]{0,200}factKey: null/);
 
@@ -615,250 +613,15 @@ function seedMemory(db, input) {
   }
 }
 
-async function createApprovedMemoryFromCandidate(env, input) {
-  if (input.factKey) {
-    const result = await upsertMemoryByFactKey(env, {
-      namespace: input.namespace,
-      factKey: input.factKey,
-      type: input.type,
-      content: input.content,
-      confidence: input.confidence ?? 0.8,
-      importance: input.importance ?? 0.6,
-      tags: input.tags ?? [],
-      source: input.source ?? "review",
-      sourceMessageIds: input.sourceMessageIds ?? []
-    });
-    return { id: result.id, action: "upserted" };
-  }
-
-  const hit = await findSimilarActiveMemory(env, {
-    namespace: input.namespace,
-    content: input.content,
-    excludeIds: input.excludeIds
-  });
-  if (hit) {
-    const result = await supersedeMemory(env, {
-      namespace: input.namespace,
-      oldId: hit.memory.id,
-      newContent: input.content,
-      newType: input.type,
-      newFactKey: null,
-      reason: "dedup_gate_supersede"
-    });
-    return { id: result.newId, action: "superseded", supersededId: hit.memory.id };
-  }
-
-  const created = await createMemory(env.DB, {
-    namespace: input.namespace,
-    type: input.type,
-    content: input.content,
-    confidence: input.confidence ?? 0.8,
-    importance: input.importance ?? 0.6,
-    tags: input.tags ?? [],
-    source: input.source ?? "review",
-    sourceMessageIds: input.sourceMessageIds ?? []
-  });
-  return { id: created.id, action: "created" };
-}
-
-async function approveCandidate(env, candidate, body = {}) {
-  const content = body.content ?? candidate.content;
-  const type = body.type ?? candidate.type;
-  const factKey = body.fact_key === null ? null : body.fact_key ?? candidate.fact_key;
-
-  if (candidate.target_memory_id) {
-    const target = await getMemoryById(env.DB, {
-      namespace: candidate.namespace,
-      id: candidate.target_memory_id
-    });
-    const targetActive =
-      target && target.status === "active" && target.version_status !== "superseded";
-    if (targetActive) {
-      const result = await supersedeMemory(env, {
-        namespace: candidate.namespace,
-        oldId: candidate.target_memory_id,
-        newContent: content,
-        newType: type,
-        newFactKey: factKey,
-        reason: "approve_update"
-      });
-      return {
-        memory_id: result.newId,
-        action: "superseded",
-        superseded_id: candidate.target_memory_id
-      };
-    }
-  }
-
-  const approval = await createApprovedMemoryFromCandidate(env, {
-    namespace: candidate.namespace,
-    type,
-    content,
-    factKey,
-    source: "review",
-    excludeIds: candidate.target_memory_id ? [candidate.target_memory_id] : undefined
-  });
-
-  const targetGone =
-    candidate.target_memory_id &&
-    (() => {
-      const target = env.DB._state.memories.get(candidate.target_memory_id);
-      return !target || target.status !== "active";
-    })();
-
-  return {
-    memory_id: approval.id,
-    action: approval.action,
-    ...(approval.supersededId ? { superseded_id: approval.supersededId } : {}),
-    ...(targetGone ? { decision_note: "target_gone_fallback" } : {})
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Behavioral tests: real dedup gate + approve routing
-// ---------------------------------------------------------------------------
-
+// Import previews still nominate similar current rows without applying a write.
 {
-  const env = makeEnv({
-    vectorMatches: [
-      makeVectorMatch({
-        id: "mem_old",
-        namespace: "default",
-        content: "旧内容",
-        score: 0.95
-      })
-    ]
-  });
-  seedMemory(env.DB, {
-    id: "mem_old",
-    namespace: "default",
-    type: "fact",
-    content: "旧内容",
-    fact_key: "saki_tool_company_stance"
-  });
-
-  const result = await createApprovedMemoryFromCandidate(env, {
-    namespace: "default",
-    type: "fact",
-    content: "旧内容加一句",
-    factKey: null,
-    source: "review"
-  });
-  assert.equal(result.action, "superseded");
-  assert.equal(result.supersededId, "mem_old");
-  const old = env.DB._state.memories.get("mem_old");
-  assert.equal(old.version_status, "superseded");
-  const next = env.DB._state.memories.get(result.id);
-  assert.equal(next.fact_key, "saki_tool_company_stance");
-}
-
-{
-  const env = makeEnv();
-  const result = await createApprovedMemoryFromCandidate(env, {
-    namespace: "default",
-    type: "note",
-    content: "全新记忆",
-    factKey: null,
-    source: "review"
-  });
-  assert.equal(result.action, "created");
-  assert.ok(env.DB._state.memories.has(result.id));
-}
-
-{
-  const env = makeEnv();
-  seedMemory(env.DB, {
-    id: "mem_existing",
-    namespace: "default",
-    type: "fact",
-    content: "已有",
-    fact_key: "user_city"
-  });
-  const result = await createApprovedMemoryFromCandidate(env, {
-    namespace: "default",
-    type: "fact",
-    content: "上海",
-    factKey: "user_city",
-    source: "review"
-  });
-  assert.equal(result.action, "upserted");
-  assert.equal(result.id, "mem_existing");
-  assert.equal(env.DB._state.memories.get("mem_existing").content, "上海");
-}
-
-{
-  const env = makeEnv();
-  seedMemory(env.DB, {
-    id: "mem_target",
-    namespace: "default",
-    type: "fact",
-    content: "目标",
-    fact_key: "topic_a"
-  });
-  const response = await approveCandidate(env, {
-    namespace: "default",
-    content: "更新后",
-    type: "fact",
-    fact_key: "topic_a",
-    target_memory_id: "mem_target",
-    source: "dream_update"
-  });
-  assert.equal(response.action, "superseded");
-  assert.equal(response.superseded_id, "mem_target");
-}
-
-{
-  const env = makeEnv({
-    vectorMatches: [
-      makeVectorMatch({
-        id: "mem_similar",
-        namespace: "default",
-        content: "相似",
-        score: 0.92,
-        fact_key: "topic_b"
-      })
-    ]
-  });
-  seedMemory(env.DB, {
-    id: "mem_target",
-    namespace: "default",
-    type: "fact",
-    content: "已废弃",
-    fact_key: "topic_b",
-    status: "superseded",
-    version_status: "superseded"
-  });
-  seedMemory(env.DB, {
-    id: "mem_similar",
-    namespace: "default",
-    type: "fact",
-    content: "相似",
-    fact_key: "topic_b"
-  });
-
-  const response = await approveCandidate(env, {
-    namespace: "default",
-    content: "新候选",
-    type: "fact",
-    fact_key: null,
-    target_memory_id: "mem_target",
-    source: "dream_update"
-  });
-  assert.equal(response.action, "superseded");
-  assert.equal(response.superseded_id, "mem_similar");
-  assert.equal(response.decision_note, "target_gone_fallback");
-}
-
-{
-  const env = makeEnv({ vectorizeThrows: true });
-  const result = await createApprovedMemoryFromCandidate(env, {
-    namespace: "default",
-    type: "note",
-    content: "fail-open 写入",
-    factKey: null,
-    source: "review"
-  });
-  assert.equal(result.action, "created");
+  const env = makeEnv({ vectorMatches: [makeVectorMatch({
+    id: "mem_import_preview", namespace: "default", content: "周二陶艺课", score: 0.95
+  })] });
+  seedMemory(env.DB, { id: "mem_import_preview", namespace: "default", content: "周二陶艺课" });
+  const hit = await findSimilarActiveMemory(env, { namespace: "default", content: "周三陶艺课" });
+  assert.equal(hit?.memory.id, "mem_import_preview");
+  assert.equal(env.DB._state.memories.get("mem_import_preview").status, "active");
 }
 
 {

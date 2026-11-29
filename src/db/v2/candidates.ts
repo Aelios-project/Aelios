@@ -1,6 +1,6 @@
 import type { MemoryProvenance } from "../../memory/provenance";
 import { sha256Hex } from "../../utils/hash";
-import { clampMemoryType } from "../../memory/canonicalTypes";
+import { storedMemoryType } from "../../memory/canonicalTypes";
 import { newId } from "../../utils/ids";
 import { nowIso } from "../../utils/time";
 
@@ -41,6 +41,7 @@ export interface CreateMemoryCandidateInput {
   decisionNote?: string | null;
   validFrom?: string | null;
   validUntil?: string | null;
+  allowWorldFact?: boolean;
 }
 
 export async function createMemoryCandidate(
@@ -81,17 +82,25 @@ export async function createMemoryCandidate(
         .first<MemoryCandidateRow>();
   if (dup) return dup;
 
+  const { record, statement } = bindMemoryCandidateInsert(db, input, id);
+  if (guard) await db.batch([guard, statement]);
+  else await statement.run();
+
+  return dailyDecision ? await getMemoryCandidateById(db, { namespace: input.namespace, id }) ?? record : record;
+}
+
+export function bindMemoryCandidateInsert(db: D1Database, input: CreateMemoryCandidateInput, id = newId("cand")) {
   const now = nowIso();
   const record: MemoryCandidateRow = {
     id,
     provenance: JSON.stringify(input.provenance) ?? null,
     namespace: input.namespace,
-    type: clampMemoryType(input.type, "note"),
+    type: storedMemoryType(input.type, "note", input.allowWorldFact),
     content: input.content,
     fact_key: input.factKey ?? null,
     confidence: input.confidence ?? 0.5,
     importance: input.importance ?? 0.5,
-    tags: JSON.stringify(input.tags ?? []),
+    tags: input.tags === undefined ? null : JSON.stringify(input.tags),
     source_message_ids: JSON.stringify(input.sourceMessageIds ?? []),
     source: input.source ?? "extract",
     status: "pending",
@@ -103,7 +112,7 @@ export async function createMemoryCandidate(
     valid_until: input.validUntil ?? null
   };
 
-  const conflict = dailyDecision ? `ON CONFLICT(id) DO UPDATE SET
+  const conflict = input.provenance?.daily_decision ? `ON CONFLICT(id) DO UPDATE SET
     type=excluded.type, content=excluded.content, confidence=excluded.confidence, importance=excluded.importance,
     tags=excluded.tags, source_message_ids=excluded.source_message_ids, source=excluded.source,
     provenance=CASE WHEN json_extract(excluded.provenance,'$.daily_decision.at') =
@@ -115,7 +124,7 @@ export async function createMemoryCandidate(
       OR (json_extract(excluded.provenance,'$.daily_decision.at') = json_extract(memory_candidates.provenance,'$.daily_decision.at')
         AND json_extract(excluded.provenance,'$.daily_decision.value') <> json_extract(memory_candidates.provenance,'$.daily_decision.value'))
     )` : "ON CONFLICT(id) DO NOTHING";
-  const insert = db
+  const statement = db
     .prepare(
       `INSERT INTO memory_candidates (
         id, namespace, type, content, fact_key, confidence, importance, tags,
@@ -141,10 +150,7 @@ export async function createMemoryCandidate(
       record.updated_at, record.provenance ?? null,
       record.valid_from ?? null, record.valid_until ?? null
     );
-  if (guard) await db.batch([guard, insert]);
-  else await insert.run();
-
-  return dailyDecision ? await getMemoryCandidateById(db, { namespace: input.namespace, id }) ?? record : record;
+  return { record, statement };
 }
 
 // source 过滤：excludeSources 不要这些来源，onlySources 只要这些来源。
@@ -242,7 +248,7 @@ export async function listJudgeDecisionsSince(
       `SELECT *
        FROM memory_candidates
        WHERE namespace = ? AND status IN ('approved', 'discarded') AND updated_at >= ?
-         AND (decision_note LIKE 'judge%' OR decision_note LIKE 'undo: judge%')
+         AND (decision_note LIKE 'judge%' OR decision_note LIKE 'undo: judge%' OR decision_note LIKE 'reused: judge%')
        ORDER BY updated_at DESC
        LIMIT ?`
     )

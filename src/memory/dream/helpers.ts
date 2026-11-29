@@ -29,6 +29,7 @@ import { isV2Enabled } from "../v2/recall";
 import { cleanMessageText } from "../../utils/sanitize";
 import { formatChatMaterial } from "../chatMaterial";
 import { speakerLabel } from "../speakers";
+import { normalizeValidityDate } from "../validity";
 
 export interface DigestMemoryUpdate {
   target_id: string;
@@ -38,6 +39,8 @@ export interface DigestMemoryUpdate {
   importance?: number;
   confidence?: number;
   tags?: string[];
+  valid_from?: string;
+  valid_until?: string;
 }
 
 export interface DigestMemoryDelete {
@@ -162,9 +165,11 @@ export function normalizeExtractedMemory(value: unknown): ExtractedMemory | null
     content,
     importance: clampScore(raw.importance, 0.7),
     confidence: clampScore(raw.confidence, 0.82),
-    tags: readStringArray(raw.tags),
+    tags: Array.isArray(raw.tags) ? readStringArray(raw.tags) : undefined,
     source_message_ids: readStringArray(raw.source_message_ids),
-    fact_key: typeof raw.fact_key === "string" && raw.fact_key.trim() ? raw.fact_key.trim() : undefined
+    fact_key: typeof raw.fact_key === "string" && raw.fact_key.trim() ? raw.fact_key.trim() : undefined,
+    valid_from: normalizeValidityDate(raw.valid_from) ?? undefined,
+    valid_until: normalizeValidityDate(raw.valid_until) ?? undefined
   };
 }
 
@@ -196,7 +201,9 @@ export function normalizeDigestResult(value: unknown): DailyDigestResult {
             type: readString(record.type) ?? undefined,
             importance: typeof record.importance === "number" ? clampScore(record.importance, 0.7) : undefined,
             confidence: typeof record.confidence === "number" ? clampScore(record.confidence, 0.82) : undefined,
-            tags: Array.isArray(record.tags) ? readStringArray(record.tags) : undefined
+            tags: Array.isArray(record.tags) ? readStringArray(record.tags) : undefined,
+            valid_from: normalizeValidityDate(record.valid_from) ?? undefined,
+            valid_until: normalizeValidityDate(record.valid_until) ?? undefined
           }
         ];
       })

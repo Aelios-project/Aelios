@@ -124,7 +124,7 @@ assert.match(searchSource, /\)\.slice\(0, input\.topK\);/);
 
 assert.match(digestSource, /createMemoryCandidate\(env\.DB, \{/);
 assert.match(digestSource, /source: "dream_extract"/);
-assert.match(digestSource, /findSimilarActiveMemory/);
+assert.doesNotMatch(digestSource, /findSimilarActiveMemory/);
 assert.match(digestSource, /async function selectDreamMemoryContext/);
 assert.match(digestSource, /existingMemories = await selectDreamMemoryContext\(env, \{/);
 assert.match(digestSource, /const results = await searchMemories\(env, \{/);
@@ -149,7 +149,7 @@ assert.match(mcpSource, /min_score: \{\s*type: "number",\s*minimum: 0,\s*maximum
 assert.match(mcpSource, /min_score: typeof args\.min_score === "number" \? readNumber\(args\.min_score, 0\.15\) : undefined/);
 assert.match(wranglerSource, /crons = \["10 20 \* \* \*"\]/);
 assert.match(wranglerSource, /DREAM_MODEL = "workers-ai\/@cf\/zai-org\/glm-4\.7-flash"/);
-assert.match(wranglerSource, /DEDUP_COSINE = "0\.9"/);
+assert.match(wranglerSource, /DEDUP_COSINE = "0\.85"/);
 assert.match(indexSource, /handleDiaryApi\(request, env\)/);
 assert.doesNotMatch(indexSource, /runMemoryExtractionBatches/);
 assert.match(indexSource, /url\.pathname\.startsWith\("\/v1\/longtail\/"\)/);
@@ -203,7 +203,7 @@ assert.match(dbV2Source, /storedMemoryType\(input\.newType \?\? old\?\.type, "fa
 assert.match(source, /import \{ clampMemoryType \} from "\.\/canonicalTypes"/);
 assert.match(source, /type: clampMemoryType\(input\.type, "note"\),/);
 assert.match(memoriesApiSource, /clampMemoryType\(readString\(body\.type\), "note"\)/);
-assert.match(memoriesApiSource, /clampMemoryType\(readString\(body\.type\) \|\| candidate\.type, "note"\)/);
+assert.match(memoriesApiSource, /suppliedType !== candidate\.type \? clampMemoryType\(suppliedType, "note"\) : candidate\.type/);
 assert.match(digestSource, /memories_to_update type must be one of/);
 assert.doesNotMatch(dreamExtractSource, /type: "project"/);
 assert.doesNotMatch(dbV2Source, /input\.newType \?\? "world_fact"/);

@@ -11,6 +11,7 @@ import { anthropicClaude, catalogClaude, catalogUrl, forgetRestRefusals, nativeA
 import { callOpenAICompat } from "../src/proxy/openaiAdapter";
 import { OutputCollector, observeResponse, persistExchange, prepareExchange, dispatchExchange } from "../src/gateway/record";
 import { getOrCreateConversation } from "../src/db/conversations";
+import { listStaleWorldFacts } from "../src/db/retention";
 import { saveUserMessages } from "../src/db/messages";
 import { backfillFts } from "../src/memory/fts";
 import { formatDateLabel } from "../src/utils/time";
@@ -1452,6 +1453,48 @@ test("ordinary-memory injection accounting stays in the source space, not the wr
   const lifecycle = sqlite.prepare("SELECT namespace, last_injected_at FROM memory_lifecycle WHERE memory_id = 'shared-fact'").get();
   assert.equal(lifecycle?.namespace, "archive");
   assert.ok(lifecycle?.last_injected_at);
+});
+
+test("gateway counts only the memories in the final prompt, once for each successful turn", async () => {
+  setConfig({ ...config(), identities: [{ ...identity(), maxMemoryChars: 256 }] });
+  env.MEMORY_FILTER_MAX_OUTPUT = "3";
+  env.AI.run = async (model: string, input: { contexts: Array<{ text: string }> }) => {
+    if (!model.includes("reranker")) throw new Error("embedding unavailable in test");
+    return { response: input.contexts.map(({ text }, id) => ({ id,
+      score: text.includes("Scarlet") ? 0.98 : text.includes("Indigo") ? 0.05 : 0.5 })) };
+  };
+  const insert = sqlite.prepare(`INSERT INTO memories (id, namespace, type, content, importance, confidence, created_at, updated_at)
+    VALUES (?, 'partner-a', 'world_fact', ?, 1, 1, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')`);
+  insert.run("selected", `Scarlet aquamarine collection ${"contains specimens from the coast. ".repeat(4)}`);
+  insert.run("over-budget", "Amaranth aquamarine collection contains specimens from inland.");
+  insert.run("below-floor", "Indigo aquamarine collection contains specimens from abroad.");
+  const body = { model: "partner", messages: [{ role: "user", content: "aquamarine collection" }] };
+  const counts = () => Object.fromEntries(sqlite.prepare("SELECT id, injection_count FROM memories").all()
+    .map(record => [record.id, record.injection_count]));
+  const stale = async () => (await listStaleWorldFacts(env.DB, "partner-a", "2021-01-01T00:00:00Z")).map(record => record.id).sort();
+  const successful = globalThis.fetch;
+  globalThis.fetch = async () => new Response("unavailable", { status: 503 });
+  assert.equal((await run("/v1/chat/completions", body, { "x-aelios-request-id": "turn-1" })).response.status, 503);
+  assert.deepEqual(await stale(), ["below-floor", "over-budget", "selected"]);
+  assert.deepEqual(counts(), { selected: 0, "over-budget": 0, "below-floor": 0 });
+
+  globalThis.fetch = successful;
+  const send = (turnId: string) => run("/v1/chat/completions", body, { "x-aelios-request-id": turnId });
+  assert.equal((await send("turn-1")).response.headers.get("x-aelios-memory"), "injected");
+  assert.match(calls[0].query.messages[0].content, /Scarlet/);
+  assert.doesNotMatch(calls[0].query.messages[0].content, /Amaranth|Indigo/);
+  assert.deepEqual(counts(), { selected: 1, "over-budget": 0, "below-floor": 0 });
+  assert.deepEqual(await stale(), ["below-floor", "over-budget"]);
+
+  const recordedAt = () => sqlite.prepare("SELECT last_injected_at FROM memory_lifecycle WHERE memory_id='selected'").get()?.last_injected_at;
+  const first = recordedAt();
+  assert.ok(first);
+  await send("turn-1");
+  assert.equal(recordedAt(), first);
+  assert.deepEqual(counts(), { selected: 1, "over-budget": 0, "below-floor": 0 });
+  await send("turn-2");
+  assert.deepEqual(counts(), { selected: 2, "over-budget": 0, "below-floor": 0 });
+  assert.equal(count("memory_injection_receipts"), 2);
 });
 
 test("invalid Anthropic requests fail before HTTP, recall or human-memory writes", async () => {

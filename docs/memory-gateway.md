@@ -130,5 +130,6 @@ Aelios 单次请求只发往一个上游，不重排客户端前缀，也不主�
 
 - **`POST /v1/hook/recall`** 返回 HTTP `200` 及 `{"memory": "injected" | "empty" | "off" | "skipped" | "stateful" | "unavailable", "patch": "...", "recall_id": "...", "remember": "..."}`，调用方将 `patch` 附加到最后一条用户消息末尾。默认只做召回，仅在显式传入 `record: true` 时当场保存用户原话并处理即时记忆。调用方应在发送前自行拦截含敏感凭证的轮次。
 - **`POST /v1/hook/record`** 额外接收 `reply`（非流式完整回复，可为 `null`）、`success`、`upstream_model` 与 `http_status`，写队列或直写 D1 后返回 `{"recorded": true, "exchange_id": "gw_req_...", "completion": "complete"}`（非主模型返回 `off`，带服务端状态的 Responses 返回 `stateful`，写入失败返回 `503`）。工具回合也需上报。`exchange_id` 基于请求内容与外层 `model` 哈希生成，同一轮 `recall` 与 `record` 自动去重，写入 `messages.source = "gateway:<slug>"`。
+- 成功使用 `patch` 的回合在 `/record` 中附上 `/recall` 返回的 `recall_id`，并使用相同的身份、会话和原始请求体（附加补丁前）。调用方如提供 `x-aelios-request-id`，同一轮的两个端点和重试需沿用该值。服务端核对后按轮记录实际注入的记忆，旧客户端可继续只上报对话。
 
 过滤后无需收录的回合返回 HTTP `200` 和 `{"recorded": false, "reason": "filtered"}`。

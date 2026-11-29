@@ -122,9 +122,10 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
         "Save something worth remembering the moment it comes up, so the person never has to repeat themselves. " +
         "Great for preferences, plans, people in their life, boundaries, habits, decisions, and corrections. " +
         "Write one clear, accurate, self-contained sentence in the user's own language (based only on what the user writes, not assistant replies; if mixed, use the language the user uses most) so it still makes sense months later. " +
-        "When updating an existing memory, pass its id in replaces (from recall) so the old version stays preserved as history. " +
+        "If the result is needs_decision, inspect those memories before saving. Reuse an unchanged fact, pass replaces for an evidenced update, or save_new for an independent fact. " +
+        "Write only the current state and its important qualifiers in a replacement (up to 120 characters). The previous version stays in history. " +
         "Use keep_moment instead for deeply meaningful quotes or turning points you never want summarized away. " +
-        "Returns { data: { id, created, replaced } }.",
+        "Returns { data: { action, id, created, replaced } }, or candidates if a decision is needed.",
       annotations: {
         title: "Remember this",
         readOnlyHint: false,
@@ -153,16 +154,16 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
           valid_until: {
             type: "string",
             description:
-              "When this stops being true (YYYY-MM-DD, exclusive), only if it was said, e.g. the end of a trip or a course. Leave it out otherwise."
+              "When this stops being true (ISO date or datetime, exclusive), only when the conversation gives a cutoff."
           },
           importance: { type: "number", minimum: 0, maximum: 1, description: "0 to 1, how much this matters. Defaults to 0.6." },
           confidence: { type: "number", minimum: 0, maximum: 1, description: "0 to 1, how sure you are. Defaults to 0.8." },
-          tags: { type: "array", items: { type: "string" }, description: "Free-form labels." },
+          tags: { type: "array", items: { type: "string" }, description: "Omit to inherit labels when replacing. Pass an array to override them, including [] to clear." },
+          save_new: { type: "boolean", description: "Save an independent fact after reviewing likely matches. Exact repeats reuse the existing ID." },
           fact_key: {
             type: "string",
             description:
-              "Optional stable key such as 'user:favorite_coffee'. Usually leave it out. If a memory with this key " +
-              "exists it is replaced, keeping the old version as history."
+              "Optional stable key such as 'user:favorite_coffee'. An existing key presents a candidate for review."
           },
           source_message_ids: { type: "array", items: { type: "string" }, description: "Optional retained message IDs supporting this memory." },
           authored_by: {

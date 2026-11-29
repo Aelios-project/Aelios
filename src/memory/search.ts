@@ -1,11 +1,11 @@
 import {
   fetchMemoriesWithLifecycleByIds,
-  markMemoriesRecalled,
   searchMemoriesByText
 } from "../db/memories";
 import { revokedMemoryIds } from "../db/v2/revocation";
 import type { Env, MemoryApiRecord, MemoryLifecycleRow, MemoryRecord } from "../types";
 import { createEmbedding } from "./embedding";
+import { MONTHLY_MERGE_REASON } from "./provenance";
 import { keepGroundedHits, mergeHybridRanks, tokenizeQuery } from "./queryShape";
 
 type MetadataMap = Record<string, unknown>;
@@ -41,18 +41,22 @@ function parseJsonArray(value: string | null): string[] {
 // includeHistory 必须在 status 守卫之前放行这两种形态，否则历史永远不可达。
 export function isRecallableMemory(
   record: Pick<MemoryRecord, "status" | "version_status">,
-  options?: { includeHistory?: boolean }
+  options?: { includeHistory?: boolean; lifecycle?: MemoryLifecycleRow | null; now?: number }
 ): boolean {
   const vs = record.version_status ?? "current";
   if (options?.includeHistory) {
-    // History path: active (incl. under_review / dual-write version_status=superseded)
-    // and rows with status='superseded'. Still exclude deleted/archived/etc.
     if (record.status === "active") return true;
     if (record.status === "superseded") return true;
+    if (record.status === "archived" && (options.lifecycle?.review_reason === "valid_until_elapsed" ||
+      options.lifecycle?.review_reason === MONTHLY_MERGE_REASON)) return true;
     return false;
   }
   if (record.status !== "active") return false;
-  return vs !== "superseded";
+  return vs !== "superseded" && !hasElapsedValidity(options?.lifecycle?.valid_until, options?.now);
+}
+
+export function hasElapsedValidity(validUntil: string | null | undefined, now = Date.now()): boolean {
+  return Boolean(validUntil && Date.parse(validUntil) <= now);
 }
 
 // v2 字段从 memory_lifecycle 侧车表合并 (可选)。lc 传 undefined 时 v2 字段全 null。
@@ -79,6 +83,7 @@ export function toMemoryApiRecord(
     vector_id: record.vector_id,
     last_recalled_at: record.last_recalled_at,
     recall_count: record.recall_count,
+    injection_count: record.injection_count ?? 0,
     created_at: record.created_at,
     updated_at: record.updated_at,
     expires_at: record.expires_at,
@@ -270,7 +275,7 @@ interface VectorizeSearchOutcome {
 
 async function searchWithVectorize(
   env: Env,
-  input: { namespace: string; query: string; types?: string[]; topK: number; includeHistory?: boolean }
+  input: { namespace: string; query: string; types?: string[]; topK: number; includeHistory?: boolean; now: number }
 ): Promise<VectorizeSearchOutcome | null> {
   if (!env.VECTORIZE || !input.query.trim()) return null;
 
@@ -334,7 +339,7 @@ async function searchWithVectorize(
   // Only return recallable memories — expired/deleted/superseded (status or version_status) must not be injected
   // includeHistory: allow version_status=superseded rows when caller opts in (LMC-5 additive).
   const activeRecords = allRecords.filter((record) =>
-    isRecallableMemory(record, { includeHistory: input.includeHistory })
+    isRecallableMemory(record, { includeHistory: input.includeHistory, lifecycle: lifecycleByMemoryId.get(record.id), now: input.now })
   );
 
   // Use allRecords (not just active) so inactive D1 records block legacy fallback
@@ -387,15 +392,14 @@ export async function searchMemoriesWithProvenance(
     topK?: number;
     includeHistory?: boolean;
     lexicalTokens?: string[];
-    // When set (chat hot path), recall-count accounting is scheduled off the response path.
-    waitUntil?: (promise: Promise<unknown>) => void;
+    now?: number;
     // Explicit search defaults to true: do not pad topK with centroid leftovers.
     // Auto-inject nomination sets false so the later reranker still sees paraphrases.
     grounded?: boolean;
-    skipRecallMark?: boolean;
   }
 ): Promise<SearchMemoriesResult> {
   const topK = getTopK(env, input.topK);
+  const now = input.now ?? Date.now();
   const lexicalTokens = input.lexicalTokens ?? tokenizeQuery(input.query);
   const [vectorOutcome, textRecords] = await Promise.all([
     searchWithVectorize(env, {
@@ -403,10 +407,12 @@ export async function searchMemoriesWithProvenance(
       query: input.query,
       types: input.types,
       topK,
-      includeHistory: input.includeHistory
+      includeHistory: input.includeHistory,
+      now
     }),
     searchMemoriesByText(env.DB, {
       namespace: input.namespace,
+      now,
       query: input.query,
       tokens: lexicalTokens,
       types: input.types,
@@ -415,9 +421,7 @@ export async function searchMemoriesWithProvenance(
     })
   ]);
 
-  const lexicalRecords = textRecords
-    .filter((record) => isRecallableMemory(record, { includeHistory: input.includeHistory }))
-    .map((record) => ({ ...record, backed: true as const }));
+  const lexicalRecords = textRecords.map((record) => ({ ...record, backed: true as const }));
 
   let records: Array<MemoryRecord & { score: number; backed: boolean }>;
   let lifecycleByMemoryId = new Map<string, MemoryLifecycleRow | null>();
@@ -464,18 +468,6 @@ export async function searchMemoriesWithProvenance(
     lifecycleByMemoryId = new Map(joined.map(({ record, lifecycle }) => [record.id, lifecycle]));
   }
 
-  if (!input.skipRecallMark) {
-    const markPromise = markMemoriesRecalled(env.DB, {
-      namespace: input.namespace,
-      ids: records.map((record) => record.id)
-    });
-    if (input.waitUntil) {
-      input.waitUntil(markPromise);
-    } else {
-      await markPromise;
-    }
-  }
-
   const apiRecords: MemoryApiRecordWithProvenance[] = records.map((record) => ({
     ...toMemoryApiRecord(record, record.score, lifecycleByMemoryId.get(record.id) ?? null),
     backed: record.backed
@@ -495,9 +487,8 @@ export async function searchMemories(
     topK?: number;
     includeHistory?: boolean;
     lexicalTokens?: string[];
-    waitUntil?: (promise: Promise<unknown>) => void;
+    now?: number;
     grounded?: boolean;
-    skipRecallMark?: boolean;
   }
 ): Promise<MemoryApiRecordWithProvenance[]> {
   const result = await searchMemoriesWithProvenance(env, input);

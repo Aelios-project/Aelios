@@ -53,7 +53,7 @@ function normalizeCandidate(item: unknown): ExtractedMemory | null {
     content,
     importance: clampScore(raw.importance, 0.65),
     confidence: clampScore(raw.confidence, 0.72),
-    tags: readStringArray(raw.tags),
+    tags: Array.isArray(raw.tags) ? readStringArray(raw.tags) : undefined,
     source_message_ids: readStringArray(raw.source_message_ids),
     attributed_role: raw.attributed_role === "user" || raw.attributed_role === "assistant" ? raw.attributed_role : undefined,
     evidence_quote: readString(raw.evidence_quote) ?? undefined,

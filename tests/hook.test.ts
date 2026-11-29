@@ -355,6 +355,26 @@ test("record after recall keeps the person's words once and adds the reply", asy
   assert.equal(count("messages"), 2);
 });
 
+test("hook accounting requires confirmation from the turn that used the patch", async () => {
+  sqlite.prepare(`INSERT INTO memories (id, namespace, type, content, importance, confidence, created_at, updated_at)
+    VALUES ('brushes', 'partner-a', 'fact', 'Painting workshop provides brushes', 1, 1, '2026-09-06', '2026-09-06')`).run();
+  const turn = { protocol: "messages", model: "partner", session: "painting", body: humanBody("Painting workshop brushes") };
+  const { json: recall } = await hook("/v1/hook/recall", turn);
+  assert.match(recall.patch, /provides brushes/);
+  const recorded = { ...turn, reply: claudeReply("Brushes are provided.") };
+  const receipts = () => count("memory_injection_receipts WHERE memory_id='brushes'");
+  assert.equal(receipts(), 0);
+  await hook("/v1/hook/record", recorded);
+  await hook("/v1/hook/record", { ...recorded, session: "elsewhere", recall_id: recall.recall_id });
+  await hook("/v1/hook/record", { ...recorded, recall_id: recall.recall_id, success: false });
+  assert.equal(receipts(), 0);
+  const applied = { ...recorded, recall_id: recall.recall_id };
+  assert.equal((await hook("/v1/hook/record", applied)).json.recorded, true);
+  assert.equal((await hook("/v1/hook/record", applied)).json.recorded, true);
+  assert.equal(receipts(), 1);
+  assert.equal(sqlite.prepare("SELECT injection_count FROM memories WHERE id='brushes'").get()?.injection_count, 1);
+});
+
 test("different main models keep both replies while sharing the same user utterance", async () => {
   delete env.MEMORY_QUEUE;
   const turn = { protocol: "messages", session: "same-session", record: true,

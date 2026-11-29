@@ -3,7 +3,6 @@ import { createMemoryCandidate } from "../../db/v2";
 import type { Env, MessageRecord } from "../../types";
 import { newId } from "../../utils/ids";
 import { nowIso } from "../../utils/time";
-import { findSimilarActiveMemory } from "../dedupGate";
 import { dreamOrigin } from "../provenance";
 import type { ExtractedMemory } from "../extract";
 import { queueDailyDecision } from "./dailyDecisions";
@@ -99,17 +98,6 @@ export async function queueDreamExtractedMemories(
         queued += 1;
         continue;
       }
-      let targetMemoryId: string | null = null;
-      let decisionNote: string | null = null;
-      const hit = await findSimilarActiveMemory(env, {
-        namespace: input.namespace,
-        content: memory.content
-      });
-      if (hit?.memory.content === memory.content && hit.memory.source_message_ids.some(id => memory.source_message_ids.includes(id))) continue;
-      if (hit) {
-        targetMemoryId = hit.memory.id;
-        decisionNote = `dedup_gate: similar to ${hit.memory.id} (score=${hit.score.toFixed(2)})`;
-      }
       await createMemoryCandidate(env.DB, {
         namespace: input.namespace,
         type: memory.type,
@@ -122,8 +110,6 @@ export async function queueDreamExtractedMemories(
         provenance: { ...dreamOrigin(memory.source_message_ids, { messages: input.messageIds, dates: memory.context_dates }), attributed_actor: memory.attributed_role ?? "unknown",
           evidence_relation: memory.attributed_role ? "paraphrase" : "interpretation" },
         source: "dream_extract",
-        targetMemoryId,
-        decisionNote,
         validFrom: memory.valid_from ?? null,
         validUntil: memory.valid_until ?? null
       }, input.guard);

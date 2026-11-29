@@ -32,14 +32,27 @@ function memoryKind(source: string | null | undefined, type: string, authoredBy?
   return type;
 }
 
+type InjectedMemory = { namespace: string; id: string };
+type RecallPatch = { text: string; memories: InjectedMemory[] };
+
+export async function recordMemoryInjection(env: Env, turnId: string, memories: InjectedMemory[]): Promise<void> {
+  const byNamespace = new Map<string, string[]>();
+  for (const { namespace, id } of memories) {
+    const ids = byNamespace.get(namespace) ?? [];
+    ids.push(id);
+    byNamespace.set(namespace, ids);
+  }
+  await Promise.all([...byNamespace].map(([namespace, ids]) => markMemoriesInjected(env.DB, { namespace, ids, turnId })));
+}
+
 export async function recallPatch(
   env: Env,
   identity: Identity,
   rawQuery: string,
   ctx: ExecutionContext,
   rawRecent: string[] = [],
-  options: { excludeMessageIds?: string[]; recallId?: string; excludeVisibleIn?: string } = {}
-): Promise<string> {
+  options: { excludeMessageIds?: string[]; recallId?: string; excludeVisibleIn?: string; turnId?: string; awaitReceipt?: boolean } = {}
+): Promise<RecallPatch> {
   const namespace = identityNamespace(identity);
   const namespaces = identityReadNamespaces(identity);
   const recallId = options.recallId ?? newId("rcl");
@@ -48,7 +61,7 @@ export async function recallPatch(
   if (!query) {
     console.log("gateway recall decision", { recall_id: recallId, identity: identity.slug, injected: 0,
       reason: "no_user_speech" });
-    return "";
+    return { text: "", memories: [] };
   }
   const shaped = shapeRecallQuery({ query, recent });
   const budget = recallInjectionBudget(env);
@@ -57,7 +70,7 @@ export async function recallPatch(
   if (budget.maxItems === 0 || namespaces.length === 0) {
     console.log("gateway recall decision", { recall_id: recallId, identity: identity.slug, injected: 0,
       reason: namespaces.length ? "budget_zero" : "no_read_spaces" });
-    return "";
+    return { text: "", memories: [] };
   }
 
   const spaces = await Promise.allSettled(namespaces.map(async (namespace) => {
@@ -70,11 +83,9 @@ export async function recallPatch(
         recent,
         k: 12,
         core_fingerprint: buildCoreFingerprint([]),
-        skip_inject_mark: true,
         grounded: false,
         attach_week_blocks: temporal,
-        assistant_name: assistantNameOf(identity),
-        waitUntil: promise => ctx.waitUntil(promise.catch(() => console.error("gateway recall accounting failed")))
+        assistant_name: assistantNameOf(identity)
       }),
       evidence
         ? searchQuotes(env.DB, {
@@ -137,18 +148,10 @@ export async function recallPatch(
     maxChars: budget.maxChars
   });
 
-  for (const namespace of namespaces) {
-    const injectedMemoryIds = assembled.entries
-      .filter(entry => entry.namespace === namespace)
-      .filter((entry) => entry.id && entry.kind !== "precious" && entry.kind !== "glossary" && entry.kind !== "week" && entry.kind !== "quote" && entry.kind !== "impression")
-      .map((entry) => entry.id!);
-    if (injectedMemoryIds.length > 0) {
-      ctx.waitUntil(
-        markMemoriesInjected(env.DB, { namespace, ids: injectedMemoryIds })
-          .catch(() => console.error("gateway recall accounting failed"))
-      );
-    }
-  }
+  const backed = new Map(available.map(space => [space.namespace,
+    new Set(space.regularHits.filter(hit => hit.backed && hit.source_layer === "memory").map(hit => hit.id))]));
+  const memories = assembled.entries.flatMap(({ id, namespace }) => id && namespace && backed.get(namespace)?.has(id)
+    ? [{ namespace, id }] : []);
 
   const explain = {
     recall_id: recallId,
@@ -198,18 +201,17 @@ export async function recallPatch(
   };
   console.log("gateway recall decision", explain);
   // Keep the text that actually fit in the prompt in the owner's history.
-  const stored = { ...explain, items: explain.items.map((item, i) => ({
+  const stored = { ...explain, injection_turn: options.turnId, memories, items: explain.items.map((item, i) => ({
     ...item, excerpt: assembled.entries[i].content
   })) };
-  ctx.waitUntil(
-    env.DB.prepare(
+  const receipt = env.DB.prepare(
       `INSERT INTO memory_events (id, namespace, event_type, memory_id, payload_json, created_at)
        VALUES (?, ?, 'recall_explain', NULL, ?, ?)`
     ).bind(recallId, namespace, JSON.stringify(stored), nowIso())
-      .run()
-      .catch(() => console.error("gateway recall explain persist failed"))
-  );
-  return assembled.text;
+      .run().catch(() => console.error("gateway recall explain persist failed"));
+  if (options.awaitReceipt) await receipt;
+  else ctx.waitUntil(receipt);
+  return { text: assembled.text, memories };
 }
 /**
  * A filtered work step with nothing to keep adds no rows when complete and only
@@ -229,7 +231,7 @@ export async function recordExchange(env: Env, exchange: GatewayExchange, filter
   return true;
 }
 
-export interface RecallOutcome { memory: string; patch: string; remember: string }
+export interface RecallOutcome { memory: string; patch: string; remember: string; memories: InjectedMemory[] }
 
 /**
  * A main-model turn that a person said: optionally keep their words at once, then recall for them.
@@ -238,10 +240,11 @@ export interface RecallOutcome { memory: string; patch: string; remember: string
  */
 export async function rememberAndRecall(env: Env, ctx: ExecutionContext, identity: Identity, protocol: Protocol,
   body: Body, turn: Turn, exchange: GatewayExchange | null, coding: string | null, recallId: string,
-  persistHuman = true): Promise<RecallOutcome> {
+  persistHuman = true, awaitReceipt = false): Promise<RecallOutcome> {
   let patch = "";
   let memory = turn.kind !== "human" ? "skipped" : "empty";
   let remember = "none";
+  let memories: InjectedMemory[] = [];
   if (persistHuman && exchange && turn.kind === "human" && turn.text) {
     try {
       const captured = await persistHumanUtterance(env, exchange);
@@ -256,13 +259,15 @@ export async function rememberAndRecall(env: Env, ctx: ExecutionContext, identit
       const filterCode = identity.codingFilter !== false;
       const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
         .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
-      patch = await recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+      const recalled = await recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
         excludeMessageIds: exchange ? [exchange.userId] : [],
-        recallId,
+        recallId, turnId: exchange?.injectionTurnId, awaitReceipt,
         // A quote still present in this request's history is visible; recalling it
         // would spend budget without adding information.
         excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
       });
+      patch = recalled.text;
+      memories = recalled.memories;
       memory = patch ? "injected" : "empty";
     }
     catch (error) {
@@ -276,7 +281,7 @@ export async function rememberAndRecall(env: Env, ctx: ExecutionContext, identit
       if (memory === "empty") memory = "injected";
     }
   }
-  return { memory, patch, remember };
+  return { memory, patch, remember, memories };
 }
 
 async function meetingNote(env: Env, identity: Identity, currentMessageId?: string): Promise<string> {
@@ -336,12 +341,16 @@ export async function handleGateway(request: Request, env: Env, ctx: ExecutionCo
   if (prepared.removed.length) console.log("gateway request normalized", { protocol, removed: prepared.removed });
   const recallId = newId("rcl");
   const exchange = main && !turn.codeOnly ? await prepareExchange(request, body, identity, protocol, turn, auth.profile.source) : null;
-  const { memory: memoryStatus, patch, remember: rememberStatus } = main
+  const { memory: memoryStatus, patch, remember: rememberStatus, memories } = main
     ? await rememberAndRecall(env, ctx, identity, protocol, body, turn, exchange, coding, recallId)
-    : { memory: "off", patch: "", remember: "none" };
+    : { memory: "off", patch: "", remember: "none", memories: [] };
   if (protocol === "responses" && main) prepared.body.store = false;
   try {
     const upstream = await callGatewayUpstream(env, protocol, request, prepared, prepared.body, ctx, patch);
+    if (upstream.ok && exchange?.injectionTurnId && memories.length) {
+      ctx.waitUntil(recordMemoryInjection(env, exchange.injectionTurnId, memories)
+        .catch(() => console.error("gateway recall accounting failed")));
+    }
     const headers = new Headers(upstream.headers);
     headers.set("x-aelios-identity", identity.slug);
     headers.set("x-aelios-memory", memoryStatus);

@@ -77,14 +77,14 @@ export const SETTING_ROW = `<div class="set-row" :class="item.under ? 'set-sub' 
 
 // 待审里的一张卡，日常和导入两栏共用；导入的没有勾选框，批量走 clef 那两个按钮。
 export const CANDIDATE_CARD = `<article class="panel cand">
-              <input type="checkbox" x-show="!candidate.import_id && candidate.source !== 'dream_unclassified'" class="cand-check" :checked="!!reviewSelected[candidate.id]" @change="reviewToggle(candidate.id)" :aria-label="L('选择这条', 'Select this one')">
+              <input type="checkbox" x-show="!candidate.import_id && candidate.source !== 'dream_unclassified' && !monthlyReviewInfo(candidate)" class="cand-check" :checked="!!reviewSelected[candidate.id]" @change="reviewToggle(candidate.id)" :aria-label="L('选择这条', 'Select this one')">
               <div class="cand-body">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="chip" :class="typeChipClass(candidate.type)" x-text="typeLabel(candidate.type)"></span>
                   <span class="chip" :class="candidateKindClass(candidate)" x-text="candidateKindLabel(candidate)"></span>
                   <span x-show="candidate.import_id && candidate.day" class="chip chip-dim" x-text="candidate.day"></span>
                   <span x-show="candidate.clef_worth !== null && candidate.clef_worth !== undefined" class="chip" :class="clefLooksYes(candidate) ? 'chip-ok' : 'chip-dim'" x-text="clefOpinionLabel(candidate)"></span>
-                  <span x-show="!candidate.import_id && candidate.confidence != null" class="conf">
+                  <span x-show="!candidate.import_id && !monthlyReviewInfo(candidate) && candidate.confidence != null" class="conf">
                     <span x-text="L('把握 ', 'Confidence ') + pct(candidate.confidence)"></span>
                     <span class="meter" aria-hidden="true"><span :style="'width:' + pct(candidate.confidence)"></span></span>
                   </span>
@@ -95,7 +95,20 @@ export const CANDIDATE_CARD = `<article class="panel cand">
                     <span class="muted" x-text="L('改成', 'Now')"></span><span class="wrap-anywhere" x-text="candidate.content"></span>
                   </div>
                 </template>
-                <p x-show="!candidate.editing && !candidate.existing_content" class="cand-text" x-text="candidate.content"></p>
+                <p x-show="!monthlyReviewInfo(candidate) && !candidate.editing && !candidate.existing_content" class="cand-text" x-text="candidate.content"></p>
+                <template x-if="monthlyReviewInfo(candidate)">
+                  <div class="quotes">
+                    <p class="cand-note" x-text="monthlyReviewInfo(candidate).reason"></p>
+                    <template x-for="entry in monthlyReviewInfo(candidate).entries" :key="entry.id">
+                      <blockquote>
+                        <span class="muted mono text-xs" x-text="entry.id"></span>
+                        <span class="block whitespace-pre-wrap" x-text="entry.content"></span>
+                      </blockquote>
+                    </template>
+                    <p class="muted text-xs" x-text="L('拟改文本', 'Proposed wording')"></p>
+                    <p class="cand-text" x-text="candidate.content"></p>
+                  </div>
+                </template>
                 <p x-show="candidate.provenance && candidate.provenance.daily_decision" class="cand-note" x-text="dailyDecisionHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_unclassified' && !(candidate.provenance && candidate.provenance.daily_decision)" class="cand-note" x-text="operationReviewHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_delete'" class="cand-note">
@@ -117,7 +130,7 @@ export const CANDIDATE_CARD = `<article class="panel cand">
                   <input x-model="candidate.target_id" class="field min-w-0 flex-1" :placeholder="L('要并进去的那条记忆的 id', 'id of the memory to merge into')">
                   <button type="button" @click="mergeCandidate(candidate)" class="btn btn-sm" x-text="L('合并', 'Merge')"></button>
                 </div>
-                <button type="button" @click="toggleCandidateSources(candidate)" class="link-btn mt-2" :aria-expanded="candidate.sourcesOpen ? 'true' : 'false'">
+                <button type="button" x-show="!monthlyReviewInfo(candidate)" @click="toggleCandidateSources(candidate)" class="link-btn mt-2" :aria-expanded="candidate.sourcesOpen ? 'true' : 'false'">
                   <span x-text="candidate.sourcesOpen ? L('收起原话', 'Hide source') : L('看原话', 'Show source')"></span>
                   <span class="chev" :class="candidate.sourcesOpen ? 'is-open' : ''">${I.chevron}</span>
                 </button>
@@ -135,7 +148,7 @@ export const CANDIDATE_CARD = `<article class="panel cand">
               <div class="cand-actions">
                 <button type="button" @click="approveCandidate(candidate)" class="btn btn-primary btn-sm">${I.check}<span x-text="candidate.editing ? L('改好记住', 'Save & remember') : candidateApproveLabel(candidate)"></span></button>
                 <button type="button" @click="discardCandidate(candidate)" class="btn btn-sm" x-text="candidateDiscardLabel(candidate)"></button>
-                <div x-show="candidate.source !== 'dream_unclassified'" class="relative">
+                <div x-show="candidate.source !== 'dream_unclassified' && !monthlyReviewInfo(candidate)" class="relative">
                   <button type="button" @click="candidate.moreOpen = !candidate.moreOpen" class="btn btn-sm btn-icon-sm" :aria-expanded="candidate.moreOpen ? 'true' : 'false'" :aria-label="L('更多操作', 'More actions')">${I.more}</button>
                   <div x-show="candidate.moreOpen" @click.outside="candidate.moreOpen = false" class="menu">
                     <button type="button" @click="toggleCandidateEdit(candidate); candidate.moreOpen = false" x-text="candidate.editing ? L('取消编辑', 'Cancel editing') : L('编辑后记住', 'Edit, then remember')"></button>
