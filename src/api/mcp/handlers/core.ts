@@ -21,6 +21,7 @@ import {
   writeNotebookPage
 } from "../../../db/v2";
 import { buildBootPackage, isV2Enabled, runRecall } from "../../../memory/v2/recall";
+import { markRecallDelivered } from "../../../memory/recallAccounting";
 import { readDreamTimeZoneFromEnv } from "../../../memory/dailyDigest";
 import { withImpressionDisclaimer } from "../../../memory/impression";
 import { getIsoWeekLabelForDateLabel } from "../../../memory/weeklyRollup";
@@ -205,14 +206,16 @@ export async function handleCoreTool(
     if (!isV2Enabled(env)) return toolError(`${requested} requires MEMORY_LIFECYCLE_ENABLED=true`);
     const query = readString(args.query);
     if (!query) return toolError("query is required");
+    const namespace = resolveNamespace(profile, args.namespace);
     const result = await runRecall(env, {
-      namespace: resolveNamespace(profile, args.namespace),
+      namespace,
       query,
       k: readNumber(args.k, 20),
       min_score: typeof args.min_score === "number" ? readNumber(args.min_score, 0.15) : undefined,
       types: readStringArray(args.types),
       include_history: args.include_history === undefined ? undefined : readBoolean(args.include_history, false)
     });
+    await markRecallDelivered(env, namespace, result).catch(() => console.error("memory_recall accounting failed"));
     return textToolResult({ data: result });
   }
 
