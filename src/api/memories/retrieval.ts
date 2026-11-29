@@ -11,6 +11,7 @@ import { formatMemoryPatch } from "../../memory/inject";
 import { searchMemories } from "../../memory/search";
 import { withImpressionDisclaimer } from "../../memory/impression";
 import { isV2Enabled, runRecall } from "../../memory/v2/recall";
+import { markRecallDelivered } from "../../memory/recallAccounting";
 import type { Env, KeyProfile } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import {
@@ -96,6 +97,7 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
     types,
     include_history: includeHistory
   });
+  await markRecallDelivered(env, namespace, result).catch(() => console.error("memory recall accounting failed"));
   const data = result.hits.map((h) => ({
     id: h.id,
     content: h.content,
