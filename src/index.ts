@@ -322,7 +322,7 @@ export default {
             }
 
             const [retentionResult, githubResult] = await Promise.all([
-              runMemoryRetention(env, namespace).then(
+              runMemoryRetention(env, namespace, { nightly: true }).then(
                 (retention) => ({ ok: true as const, retention }),
                 (error) => {
                   console.error("scheduled memory retention failed", { namespace, error: String(error) });

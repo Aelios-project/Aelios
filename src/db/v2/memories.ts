@@ -218,11 +218,9 @@ export async function fetchMemoryLifecycleRows(
 // fact_key 语义：侧车表只有普通索引；应用层先查 active memories 对应的侧车行再写。
 // status 在 memories 表，跨表 partial unique SQLite 做不到，并发窗口靠 D1 单写缩小。
 // 同时写 D1 (本体) 和 Vectorize (检索镜像)，设 vector_id，否则 recall 召不到。
-export async function upsertMemoryByFactKey(
-  env: Env,
-  input: {
+export interface NewMemoryVersion {
     namespace: string;
-    factKey: string;
+    factKey?: string | null;
     content: string;
     type?: string;
     importance?: number;
@@ -241,7 +239,11 @@ export async function upsertMemoryByFactKey(
     pinned?: boolean;
     /** type=world_fact 时存成世界知识，不收进 8 类 (storedMemoryType)。 */
     allowWorldFact?: boolean;
-  }
+}
+
+export async function upsertMemoryByFactKey(
+  env: Env,
+  input: NewMemoryVersion & { factKey: string }
 ): Promise<{ id: string; created: boolean }> {
   const db = env.DB;
   const now = nowIso();
@@ -337,11 +339,21 @@ export async function upsertMemoryByFactKey(
     return { id: existing.id, created: false };
   }
 
-  // 新增：先插 memories 本体 (v1 列 + vector_id + LMC-5 版本列 + E 轴列)，再插侧车行。
-  // updated_at 永远是现在：过期按 updated_at 算，导入的旧日期只放 created_at，不然一导进来就过期。
+  return { id: await insertMemoryVersion(env, input), created: true };
+}
+
+export async function insertMemoryVersion(
+  env: Env,
+  input: NewMemoryVersion,
+  guards: D1PreparedStatement[] = [],
+  approval?: CandidateApprovalWrite
+): Promise<string> {
+  const db = env.DB;
+  const now = nowIso();
+  const eAxis = eAxisFieldsForWrite(input);
   const id = newId("mem");
   const vectorId = `mem_${id}`;
-  await db
+  const insert = db
     .prepare(
       `INSERT INTO memories (
         id, namespace, type, content, importance, confidence, status, pinned,
@@ -363,24 +375,24 @@ export async function upsertMemoryByFactKey(
       vectorId,
       input.createdAt || now,
       now,
-      input.factKey,
+      input.factKey ?? null,
       eAxis.authoredBy,
       eAxis.responseTendency, JSON.stringify(input.provenance) ?? null
-    )
-    .run();
+    );
 
-  await db
+  const lifecycle = db
     .prepare(
       `INSERT INTO memory_lifecycle (
         memory_id, namespace, fact_key, valid_as_of, valid_until, last_seen_at, seen_count, last_injected_at
       ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL)`
     )
-    .bind(id, input.namespace, input.factKey, input.validAsOf ?? null, input.validUntil ?? null, now)
-    .run();
+    .bind(id, input.namespace, input.factKey ?? null, input.validAsOf ?? null, input.validUntil ?? null, now);
 
+  await db.batch([...guards, ...(approval ? [approval.guard] : []), insert, lifecycle,
+    ...(approval ? [approval.complete(id)] : [])]);
   await syncMemoryVector(env, { namespace: input.namespace, id });
   await insertMemoryFts(env.DB, { namespace: input.namespace, memoryId: id, content: input.content });
-  return { id, created: true };
+  return id;
 }
 
 export interface ActiveFactKeyMemory {
@@ -487,12 +499,14 @@ export async function supersedeMemory(
   input: {
     namespace: string;
     oldId: string;
+    expectedVersion?: { updatedAt: string; content: string; validAsOf: string | null; validUntil: string | null };
     newContent: string;
     newType?: string;
     newFactKey?: string | null;
     validAsOf?: string | null;
     /** 新版本不再成立的时间 (不含)。 */
     validUntil?: string | null;
+    closePreviousValidity?: boolean;
     reason?: string | null;
     importance?: number;
     confidence?: number;
@@ -521,7 +535,7 @@ export async function supersedeMemory(
   });
   const old = await db
     .prepare(
-      "SELECT id, status, vector_id, fact_key, type, authored_by, response_tendency FROM memories WHERE namespace = ? AND id = ?"
+      "SELECT id, status, vector_id, fact_key, type, tags, pinned, authored_by, response_tendency FROM memories WHERE namespace = ? AND id = ?"
     )
     .bind(input.namespace, input.oldId)
     .first<{
@@ -530,6 +544,8 @@ export async function supersedeMemory(
       vector_id: string | null;
       fact_key: string | null;
       type: string;
+      tags: string | null;
+      pinned: number;
       authored_by: string | null;
       response_tendency: string | null;
     }>();
@@ -555,7 +571,17 @@ export async function supersedeMemory(
   const provenance = input.provenance;
 
   // A rejected candidate or a concurrent forget must roll back the entire transition.
-  const statements: D1PreparedStatement[] = approval ? [approval.guard] : [];
+  const statements: D1PreparedStatement[] = approval ? [approval.guard, ...(approval.checks ?? [])] : [];
+  if (input.expectedVersion) {
+    statements.push(db.prepare(`SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM memories m LEFT JOIN memory_lifecycle lc ON lc.memory_id=m.id
+      WHERE m.namespace=? AND m.id=? AND m.status='active'
+        AND COALESCE(m.version_status,'current') != 'superseded' AND m.updated_at=? AND m.content=?
+        AND lc.valid_as_of IS ? AND lc.valid_until IS ?
+    ) THEN 1 ELSE json('memory version changed') END`)
+      .bind(input.namespace, input.oldId, input.expectedVersion.updatedAt, input.expectedVersion.content,
+        input.expectedVersion.validAsOf, input.expectedVersion.validUntil));
+  }
   if (old) {
     statements.push(
       db.prepare(`UPDATE memories SET status = 'superseded', version_status = 'superseded', superseded_by = ?, updated_at = ?
@@ -565,7 +591,7 @@ export async function supersedeMemory(
       db.prepare("UPDATE memory_lifecycle SET superseded_by_id = ?, review_reason = ? WHERE memory_id = ?")
         .bind(nextId, input.reason ?? null, old.id),
       // 新版本说了从哪天起成立，旧版本就到那天为止 (旧版本自己写过结束时间就不动)。
-      ...(input.validAsOf
+      ...(input.validAsOf && input.closePreviousValidity !== false
         ? [db.prepare("UPDATE memory_lifecycle SET valid_until = ?, valid_until_closed_by = ? WHERE memory_id = ? AND valid_until IS NULL")
             .bind(input.validAsOf, nextId, old.id)]
         : [])
@@ -576,10 +602,11 @@ export async function supersedeMemory(
       id, namespace, type, content, importance, confidence, status, pinned,
       tags, source, source_message_ids, vector_id, created_at, updated_at, expires_at,
       fact_key, version_status, superseded_by, authored_by, response_tendency, provenance
-    ) VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, null, ?, 'current', null, ?, ?, ?)`)
+    ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, null, ?, 'current', null, ?, ?, ?)`)
       .bind(nextId, input.namespace,
         storedMemoryType(input.newType ?? old?.type, "fact", input.allowWorldFact || (input.newType == null && old?.type === WORLD_FACT_TYPE)),
-        input.newContent, input.importance ?? 0.6, input.confidence ?? 0.8, JSON.stringify(input.tags ?? []),
+        input.newContent, input.importance ?? 0.6, input.confidence ?? 0.8, old?.pinned ?? 0,
+        input.tags === undefined ? old?.tags ?? "[]" : JSON.stringify(input.tags),
         effectiveSource, JSON.stringify(input.sourceMessageIds ?? []), nextVectorId, input.createdAt || now, now,
         newFactKey, eAxis.authoredBy ?? old?.authored_by ?? null, eAxis.responseTendency ?? old?.response_tendency ?? null,
         JSON.stringify(provenance) ?? null),
@@ -589,7 +616,7 @@ export async function supersedeMemory(
       .bind(nextId, input.namespace, newFactKey, old?.id ?? null, input.reason ?? null, input.validAsOf ?? null,
         input.validUntil ?? null, now)
   );
-  if (approval) statements.push(approval.complete(nextId));
+  if (approval) statements.push(...(approval.effects ?? []), approval.complete(nextId));
   await db.batch(statements);
   // 3. 同步向量：新条目 upsert，旧条目下架
   await syncMemoryVector(env, { namespace: input.namespace, id: nextId });
@@ -802,38 +829,17 @@ export async function deleteMemoryWithReport(env: Env, input: { namespace: strin
 
 export async function markMemoriesInjected(
   db: D1Database,
-  input: { namespace: string; ids: string[] }
+  input: { namespace: string; ids: string[]; turnId: string }
 ): Promise<void> {
   const ids = uniqueStrings(input.ids);
   if (ids.length === 0) return;
   const injectedAt = nowIso();
-
-  // 没有侧车行的 memory_id 用 INSERT OR IGNORE 自动建一行 (只有 last_injected_at)。
-  // 这样老 v1 记忆第一次被注入也能记账。
-  // INSERT-before-UPDATE order preserved; statements batched for D1 latency.
-  const statements: D1PreparedStatement[] = ids.map((id) =>
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO memory_lifecycle (memory_id, namespace, seen_count, last_injected_at)
-         VALUES (?, ?, 0, ?)`
-      )
-      .bind(id, input.namespace, injectedAt)
-  );
-
   for (let index = 0; index < ids.length; index += SQLITE_BIND_BATCH_SIZE) {
     const batch = ids.slice(index, index + SQLITE_BIND_BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    statements.push(
-      db
-        .prepare(
-          `UPDATE memory_lifecycle SET last_injected_at = ? WHERE memory_id IN (${placeholders})`
-        )
-        .bind(injectedAt, ...batch)
-    );
-  }
-
-  for (let index = 0; index < statements.length; index += SQLITE_BIND_BATCH_SIZE) {
-    await db.batch(statements.slice(index, index + SQLITE_BIND_BATCH_SIZE));
+    await db.prepare(`INSERT INTO memory_injection_receipts (memory_id, turn_id, injected_at)
+      SELECT id, ?, ? FROM memories WHERE namespace=? AND id IN (${batch.map(() => "?").join(", ")})
+      ON CONFLICT(memory_id, turn_id) DO NOTHING`)
+      .bind(input.turnId, injectedAt, input.namespace, ...batch).run();
   }
 }
 

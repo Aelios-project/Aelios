@@ -9,7 +9,7 @@
 // 而池子后面是 reranker 和闸四，噪音要消耗它们的名额。宁可少召，不要拉稀。
 
 import { listTriggersByVectorIds } from "../../db/v2";
-import { fetchMemoriesByIds } from "../../db/memories";
+import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { createEmbedding } from "../embedding";
 import { isRecallableMemory, toMemoryApiRecord } from "../search";
 import type { MemoryApiRecordWithProvenance } from "../search";
@@ -78,25 +78,26 @@ export async function fetchTriggeredRecords(
     outcome: TriggerRecallOutcome;
     existingIds: Set<string>;
     includeHistory?: boolean;
+    now?: number;
   }
 ): Promise<MemoryApiRecordWithProvenance[]> {
   const wanted = input.outcome.memories.filter((m) => !input.existingIds.has(m.memory_id));
   if (wanted.length === 0) return [];
 
-  const rows = await fetchMemoriesByIds(env.DB, {
+  const rows = await fetchMemoriesWithLifecycleByIds(env.DB, {
     namespace: input.namespace,
     ids: wanted.map((m) => m.memory_id)
   });
   const scoreById = new Map(wanted.map((m) => [m.memory_id, m.trigger_score]));
 
   const out: MemoryApiRecordWithProvenance[] = [];
-  for (const row of rows) {
-    if (!isRecallableMemory(row, { includeHistory: input.includeHistory })) continue;
+  for (const { record: row, lifecycle } of rows) {
+    if (!isRecallableMemory(row, { includeHistory: input.includeHistory, lifecycle, now: input.now })) continue;
     const score = scoreById.get(row.id);
     if (score === undefined) continue;
     // 触发器余弦和记忆余弦不同量纲，这个分只用来把它送进 reranker；
     // 2.5 的 reranker 会重打分，闸四判的是重打之后的分。
-    out.push({ ...toMemoryApiRecord(row, score), backed: true });
+    out.push({ ...toMemoryApiRecord(row, score, lifecycle), backed: true });
   }
   return out;
 }

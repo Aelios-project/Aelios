@@ -4,6 +4,7 @@ import {
   deleteOldMemoryEvents,
   deleteOldIdempotencyKeys,
   expireOldMemories,
+  archiveEndedMemories,
   listHardDeletableMemories,
   listStaleWorldFacts,
   hardDeleteMemoriesBatched,
@@ -105,21 +106,28 @@ async function hardDeleteWithVectorSync(
 
 export async function runMemoryRetention(
   env: Env,
-  namespace: string
+  namespace: string,
+  options: { nightly?: boolean } = {}
 ): Promise<{ ran: boolean; stats?: Record<string, number> }> {
   // --- Throttle: only run once per 24h per namespace ---
   const cursorName = `retention:${namespace}`;
   const lastRun = await readCursor(env.DB, cursorName);
-
-  if (lastRun) {
-    const lastRunMs = new Date(lastRun).getTime();
-    if (lastRunMs > hoursAgoMs(THROTTLE_HOURS)) {
-      return { ran: false };
-    }
-  }
+  const throttled = Boolean(lastRun && Date.parse(lastRun) > hoursAgoMs(THROTTLE_HOURS));
+  if (throttled && !options.nightly) return { ran: false };
 
   const now = new Date().toISOString();
   const stats: Record<string, number> = {};
+  const ended = await archiveEndedMemories(env.DB, namespace, now);
+  stats.archivedEndedMemories = ended.length;
+  const endedVectors = ended.flatMap(memory => memory.vector_id ?? []);
+  if (env.VECTORIZE && endedVectors.length) {
+    try {
+      await deleteVectorizeBatched(env.VECTORIZE, endedVectors);
+    } catch (error) {
+      console.error("retention: failed to remove ended memory vectors", error);
+    }
+  }
+  if (throttled) return { ran: false, stats };
 
   // 1. Delete old messages
   stats.messages = await deleteOldMessages(env.DB, namespace, daysAgo(messagesRetentionDays(env)));

@@ -3,7 +3,7 @@ import type { Env } from "../types";
 import { newId } from "../utils/ids";
 import { codingAgent } from "./coding";
 import { allowedIdentities, findIdentity, isMainModel, loadConfig, object, PROTOCOLS, type GatewayConfig, type Identity, type Protocol } from "./config";
-import { recordExchange, rememberAndRecall, settleOutput } from "./handler";
+import { recordExchange, recordMemoryInjection, rememberAndRecall, settleOutput } from "./handler";
 import { classifyTurn, hasServerState, validateBody, type Body, type Turn } from "./protocol";
 import { OutputCollector, prepareExchange, type GatewayExchange } from "./record";
 
@@ -129,7 +129,7 @@ export async function handleHookRecall(request: Request, env: Env, ctx: Executio
   const recallId = newId("rcl");
   const exchange = await exchangeFor(request, hook);
   const outcome = await rememberAndRecall(env, ctx, hook.identity, hook.input.protocol, hook.input.body, hook.turn,
-    exchange, hook.coding, recallId, hook.input.raw.record === true);
+    exchange, hook.coding, recallId, hook.input.raw.record === true, true);
   return hookJson({ memory: outcome.memory, patch: outcome.patch, recall_id: recallId, remember: outcome.remember,
     ...(hook.coding ? { coding: hook.coding } : {}) });
 }
@@ -156,6 +156,17 @@ export async function handleHookRecord(request: Request, env: Env): Promise<Resp
     const recorded = await recordExchange(env, exchange, hook.filterCode);
     if (!recorded) {
       return hookJson({ recorded: false, reason: "filtered" });
+    }
+    const recallId = optionalText(raw.recall_id);
+    if (ok && exchange.httpStatus >= 200 && exchange.httpStatus < 300 && recallId && exchange.injectionTurnId) {
+      const turnId = exchange.injectionTurnId;
+      const receipt = await env.DB.prepare(`SELECT payload_json FROM memory_events WHERE namespace=? AND id=?
+        AND event_type='recall_explain' AND json_extract(payload_json,'$.injection_turn')=?`)
+        .bind(exchange.namespace, recallId, turnId).first<{ payload_json: string }>();
+      if (receipt) {
+        const { memories } = JSON.parse(receipt.payload_json) as { memories: Array<{ id: string; namespace: string }> };
+        await recordMemoryInjection(env, turnId, memories);
+      }
     }
   } catch {
     console.error("hook exchange recording failed", { identity: hook.identity.slug, id: exchange.id });

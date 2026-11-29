@@ -10,7 +10,8 @@ import {
   markMemoriesUnderReview,
   listDuplicateFactKeyGroups
 } from "../db/v2";
-import { fetchMemoriesByIds } from "../db/memories";
+import { fetchMemoriesByIds, fetchMemoriesWithLifecycleByIds } from "../db/memories";
+import { hasElapsedValidity } from "./search";
 import { callOpenAICompat } from "../proxy/openaiAdapter";
 import type { Env, MemoryRelType, MemoryRelationRow, OpenAIChatRequest, OpenAIChatResponse } from "../types";
 import { createEmbedding } from "./embedding";
@@ -87,6 +88,8 @@ export async function expandRecallByRelations(
     topK: number;
     /** 调用方只要这几类记忆：邻居也守这个筛选。 */
     types?: string[];
+    now?: number;
+    includeHistory?: boolean;
     /** 邻居排序前再调一次分 (recall 用它按有效时间调分、贴标签)。 */
     scoreNeighbors?: (hits: ExpandableHit[]) => Promise<ExpandableHit[]>;
   }
@@ -208,9 +211,10 @@ export async function expandRecallByRelations(
   const needFetch = [...candidates.keys()].filter((id) => !seedById.has(id));
   const fetched =
     needFetch.length > 0
-      ? await fetchMemoriesByIds(env.DB, { namespace: input.namespace, ids: needFetch })
+      ? await fetchMemoriesWithLifecycleByIds(env.DB, { namespace: input.namespace, ids: needFetch })
       : [];
-  const rowById = new Map(fetched.map((r) => [r.id, r]));
+  const rowById = new Map(fetched.filter(({ lifecycle }) => input.includeHistory || !hasElapsedValidity(lifecycle?.valid_until, input.now))
+    .map(({ record }) => [record.id, record]));
 
   const expandedHits: ExpandableHit[] = [];
 

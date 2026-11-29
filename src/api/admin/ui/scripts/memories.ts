@@ -123,7 +123,12 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
     candidateIsUpdate(candidate) {
       return candidate.source === 'dream_update' || Boolean(candidate.existing_content);
     },
+    monthlyReviewInfo(candidate) {
+      return candidate.source === 'dream_monthly_review' && candidate.provenance && candidate.provenance.monthly_review;
+    },
     candidateKindLabel(candidate) {
+      const monthly = this.monthlyReviewInfo(candidate);
+      if (monthly) return monthly.kind === 'merge' ? this.L('月度合并建议', 'Monthly merge suggestion') : this.L('月度精简建议', 'Monthly shortening suggestion');
       if (candidate.provenance && candidate.provenance.daily_decision) return this.L('当日决定', 'Daily decision');
       if (candidate.source === 'dream_unclassified') return this.L('操作待判定', 'Action needs review');
       if (candidate.source === 'dream_delete') return this.L('建议移除', 'Suggested removal');
@@ -132,6 +137,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       return this.L('新记忆', 'New');
     },
     candidateKindClass(candidate) {
+      if (this.monthlyReviewInfo(candidate)) return 'chip-warn';
       if (candidate.provenance && candidate.provenance.daily_decision) return 'chip-warn';
       if (candidate.source === 'dream_unclassified') return 'chip-warn';
       if (candidate.source === 'dream_delete') return 'chip-err';
@@ -139,12 +145,14 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       return 'chip-violet';
     },
     candidateApproveLabel(candidate) {
+      if (this.monthlyReviewInfo(candidate)) return this.L('批准并应用', 'Approve and apply');
       if (candidate.source === 'dream_unclassified') return this.L('记成新记忆', 'Keep as new memory');
       if (candidate.source === 'dream_delete') return this.L('移除', 'Remove');
       if (this.candidateIsUpdate(candidate)) return this.L('改成新的', 'Use new');
       return this.L('记住', 'Remember');
     },
     candidateDiscardLabel(candidate) {
+      if (this.monthlyReviewInfo(candidate)) return this.L('保持原样', 'Keep original');
       if (candidate.source === 'dream_delete') return this.L('保留', 'Keep');
       if (this.candidateIsUpdate(candidate)) return this.L('保持原样', 'Keep old');
       return this.L('丢弃', 'Discard');
@@ -200,7 +208,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       this.reviewSelected = next;
     },
     reviewSelectable() {
-      return this.reviewList().filter(function(item) { return item.source !== 'dream_unclassified'; });
+      return this.reviewList().filter(item => item.source !== 'dream_unclassified' && !this.monthlyReviewInfo(item));
     },
     reviewSelectedItems() {
       const selected = this.reviewSelected;
@@ -447,7 +455,6 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         fact_key: draft.fact_key || candidate.fact_key || null,
         confidence: candidate.confidence,
         importance: candidate.importance,
-        tags: candidate.tags || [],
         source_message_ids: candidate.source_message_ids || []
       };
     },

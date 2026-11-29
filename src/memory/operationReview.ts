@@ -25,19 +25,19 @@ function isWritableTarget(memory: MemoryRecord, revision: string): boolean {
 export async function keepOperationAsNewMemory(
   env: Env,
   candidate: MemoryCandidateRow,
-  input: { tags: string[]; sourceIds: string[]; reviewer: string; note: string }
+  input: { tags?: string[]; sourceIds: string[]; reviewer: string; note: string }
 ): Promise<string> {
   const source = ACTION_SOURCES.add;
   const write = candidateApprovalWrite(env.DB, candidate, { source, target: null, note: input.note });
   return approveCandidate(env, candidate.namespace, {
     ...candidate, source, fact_key: null, target_memory_id: null
-  }, input.tags, input.sourceIds, input.reviewer, write);
+  }, input.tags, input.sourceIds, input.reviewer, write, { mode: "save_new" });
 }
 
 export async function reviewDreamOperation(
   env: Env,
   candidate: MemoryCandidateRow,
-  input: { messages: MessageRecord[]; sourceIds: string[]; tags: string[]; speakers: DreamSpeakers | null; judgePrefix: string }
+  input: { messages: MessageRecord[]; sourceIds: string[]; tags?: string[]; speakers: DreamSpeakers | null; judgePrefix: string }
 ): Promise<"approved" | "discarded" | "kept" | "failed"> {
   const { DB: db } = env;
   const { namespace, id } = candidate;
@@ -81,7 +81,7 @@ export async function reviewDreamOperation(
   try {
     await approveCandidate(env, namespace, {
       ...candidate, source, fact_key: null, target_memory_id: target?.id ?? null
-    }, tags, sourceIds, "judge", write);
+    }, tags, sourceIds, "judge", write, { evidence: messages });
     return "approved";
   } catch (error) {
     console.warn("candidate judge: classified operation write failed", { namespace, id, error });

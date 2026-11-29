@@ -110,7 +110,11 @@ test("remember saves without a fact_key and replaces with history, never in plac
   assert.equal(row("memories", moved.id).status, "active");
 
   memory("m-coffee", "她早上喝拿铁。", { factKey: "user:coffee" });
-  const keyed = (await call("remember", { content: "她改喝美式了。", fact_key: "user:coffee" })).structuredContent.data;
+  const plan = (await call("remember", { content: "她改喝美式了。", fact_key: "user:coffee" })).structuredContent.data;
+  assert.equal(plan.action, "needs_decision");
+  assert.deepEqual(plan.candidates.map((candidate: { id: string }) => candidate.id), ["m-coffee"]);
+  assert.equal(row("memories", "m-coffee").status, "active");
+  const keyed = (await call("remember", { content: "她改喝美式了。", replaces: "m-coffee" })).structuredContent.data;
   assert.equal(keyed.replaced, "m-coffee");
   assert.equal(row("memories", "m-coffee").content, "她早上喝拿铁。");
   assert.equal(row("memories", "m-coffee").version_status, "superseded");
@@ -120,8 +124,7 @@ test("remember saves without a fact_key and replaces with history, never in plac
 test("remember keeps world_fact as world knowledge; other free-form types still become one of the eight", async () => {
   const world = (await call("remember", { content: "抹茶是碾茶磨成的粉。", type: "world_fact", fact_key: "world:matcha" })).structuredContent.data;
   assert.equal(row("memories", world.id).type, "world_fact");
-  // Looked up again under the same key: the new version replaces it and is still world knowledge.
-  const again = (await call("remember", { content: "抹茶是用碾茶磨成的粉，产自日本。", fact_key: "world:matcha" })).structuredContent.data;
+  const again = (await call("remember", { content: "抹茶是用碾茶磨成的粉，产自日本。", replaces: world.id })).structuredContent.data;
   assert.equal(again.replaced, world.id);
   assert.equal(row("memories", again.id).type, "world_fact");
   // The old upsert rewrites in place and always carries a type (fact by default); a world fact stays one.

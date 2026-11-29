@@ -4,11 +4,12 @@ import {
   getMemoryCandidateById,
   IMPORT_CANDIDATE_SOURCES,
   isImportCandidateSource,
-  listMemoryCandidates,
-  updateMemoryCandidateStatus
+  listMemoryCandidates
 } from "../../../db/v2";
-import { settlePendingCandidate } from "../../../db/v2/candidateReview";
+import { getMemoryById } from "../../../db/memories";
+import { candidateApprovalWrite, settlePendingCandidate } from "../../../db/v2/candidateReview";
 import { approveCandidate } from "../../../memory/candidateApproval";
+import { isClefReviewOn } from "../../../memory/clefJudge";
 import { keepOperationAsNewMemory } from "../../../memory/operationReview";
 import { reviewDailyDecisionByHand } from "../../../memory/dream/dailyDecisionReview";
 import {
@@ -17,7 +18,7 @@ import {
   loadOldMemoryForCandidate,
   parseJsonArray
 } from "../../../memory/candidateJudge";
-import { parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "../../../memory/provenance";
+import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "../../../memory/provenance";
 import { formatSpeakerTranscript, loadSpeakersForNamespace } from "../../../memory/speakers";
 import type { Env, KeyProfile } from "../../../types";
 import { readPositiveInt, readString, resolveNamespace } from "../../../utils/request";
@@ -38,7 +39,7 @@ export async function handleReviewTool(
       namespace,
       status: "pending",
       limit: 200,
-      excludeSources: ["zone_full", ...IMPORT_CANDIDATE_SOURCES]
+      excludeSources: ["zone_full", DREAM_MONTHLY_REVIEW_SOURCE, ...IMPORT_CANDIDATE_SOURCES]
     });
     const speakers = await loadSpeakersForNamespace(env, namespace);
     const data = [];
@@ -70,6 +71,13 @@ export async function handleReviewTool(
     if (decision !== "approve" && decision !== "discard") return toolError("decision must be approve or discard");
     const candidate = await getMemoryCandidateById(env.DB, { namespace, id });
     if (!candidate) return toolError("Candidate not found");
+    if (candidate.source === DREAM_MONTHLY_REVIEW_SOURCE) return toolError("Open the review page to decide this monthly suggestion.");
+    if (candidate.status === "approved" && decision === "approve") {
+      return textToolResult({ data: { id, status: "approved", memory_id: candidate.target_memory_id } });
+    }
+    if (candidate.status === "discarded" && decision === "discard") {
+      return textToolResult({ data: { id, status: "discarded", memory_id: null } });
+    }
     if (candidate.status !== "pending") return toolError(`Candidate was already decided (${candidate.status})`);
     if (decision === "approve" && candidate.source === "zone_full") {
       return toolError("This candidate is held back because its memory zone is full; leave it for the person");
@@ -109,18 +117,24 @@ export async function handleReviewTool(
     }
     try {
       if (decision === "discard") {
-        await updateMemoryCandidateStatus(env.DB, { namespace, id, status: "discarded", decisionNote });
+        const result = await settlePendingCandidate(env.DB, candidate, { status: "discarded", note: decisionNote }).run();
+        if (!result.meta.changes) return toolError("Candidate changed during review. List candidates again.");
         return textToolResult({ data: { id, status: "discarded", memory_id: null } });
       }
+      const kind = judgeKindFor(candidate.source);
+      const target = kind !== "add" && candidate.target_memory_id
+        ? await getMemoryById(env.DB, { namespace, id: candidate.target_memory_id }) : null;
+      if (kind === "delete" && target?.status !== "active") return toolError("Archive target is no longer active.");
       const memoryId = await approveCandidate(
         env,
         namespace,
         candidate,
-        parseJsonArray(candidate.tags),
+        candidate.tags === null ? undefined : parseJsonArray(candidate.tags),
         parseJsonArray(candidate.source_message_ids),
-        "mcp_review"
+        "mcp_review",
+        candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target: kind === "delete" ? target : null }),
+        { mode: isClefReviewOn(env) ? "review" : "save_new" }
       );
-      await updateMemoryCandidateStatus(env.DB, { namespace, id, status: "approved", targetMemoryId: memoryId, decisionNote });
       return textToolResult({ data: { id, status: "approved", memory_id: memoryId } });
     } catch (error) {
       return toolError(error instanceof Error ? error.message : "memory_review failed");

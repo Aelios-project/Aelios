@@ -9,7 +9,7 @@ export interface ExtractedMemory {
   content: string;
   importance: number;
   confidence: number;
-  tags: string[];
+  tags?: string[];
   source_message_ids: string[];
   context_dates?: string[];
   attributed_role?: "user" | "assistant";

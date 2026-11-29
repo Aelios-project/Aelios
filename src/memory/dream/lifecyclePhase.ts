@@ -1,7 +1,6 @@
 import {
   createMemoryCandidate,
   resolveMemoryFactKey,
-  supersedeMemory,
   upsertDailyLog
 } from "../../db/v2";
 import { getMemoryById } from "../../db/memories";
@@ -11,10 +10,7 @@ import type { Env, MessageRecord } from "../../types";
 import { readString } from "../../utils/parse";
 import type { ExtractedMemory } from "../extract";
 import { getVectorMemory } from "../vectorStore";
-import {
-  type DailyDigestResult,
-  resolveWorldFactTarget
-} from "./helpers";
+import type { DailyDigestResult } from "./helpers";
 import {
   queueDreamExtractedMemories,
   recordDreamReviewProposal,
@@ -48,7 +44,7 @@ export async function applyDreamV2(
   const origin = (refs?: string[], target?: string) => dreamOrigin(evidence(refs), { messages: messageIds, memories: input.contextMemoryIds, target });
   const evidence = (refs?: string[]) => [...new Set(refs)].filter(id => messageIds.includes(id));
   const isReview = strategy === "review";
-  let updated = 0;
+  const updated = 0;
   const deleted = 0;
   let queuedCandidates = 0;
   const errors: Array<{ target_id: string; reason: string }> = [];
@@ -81,6 +77,8 @@ export async function applyDreamV2(
         confidence: item.confidence ?? 0.72,
         importance: item.importance ?? 0.72,
         tags: item.tags,
+        validFrom: item.valid_from,
+        validUntil: item.valid_until,
         sourceMessageIds: evidence(item.source_message_ids),
         provenance: origin(item.source_message_ids),
         source: "dream_add"
@@ -100,31 +98,7 @@ export async function applyDreamV2(
 
   for (const item of memoriesToUpdate) {
     try {
-      const worldFactTarget = await resolveWorldFactTarget(env, { namespace, targetId: item.target_id });
-      if (worldFactTarget && item.content && evidence(item.source_message_ids).length) {
-        await supersedeMemory(env, {
-          namespace,
-          oldId: item.target_id,
-          newContent: item.content,
-          // 世界知识被 dream 更新后还是世界知识 (dream 只会给 8 类里的 type)。
-          newType: worldFactTarget.type === WORLD_FACT_TYPE ? WORLD_FACT_TYPE : item.type ?? worldFactTarget.type,
-          allowWorldFact: true,
-          newFactKey: worldFactTarget.factKey,
-          importance: item.importance,
-          confidence: item.confidence,
-          tags: item.tags,
-          source: "dream",
-          sourceMessageIds: evidence(item.source_message_ids),
-          provenance: origin(item.source_message_ids, item.target_id),
-          reason: "dream_world_fact"
-        });
-        updated++;
-        continue;
-      }
-
       if (!item.content) continue;
-      // 删除路径早就先确认目标还在 (getVectorMemory + requireD1Backing)，更新路径没有。
-      // 目标不存在还照样排队，人工 approve 时 target 找不到就退化成新建一条重复记忆。
       const target = await getMemoryById(env.DB, { namespace, id: item.target_id });
       if (!target || target.status !== "active") {
         console.warn("dream: update target missing", { namespace, target_id: item.target_id });
@@ -135,12 +109,15 @@ export async function applyDreamV2(
       const inheritedFactKey = await resolveMemoryFactKey(env, item.target_id, namespace);
       await createMemoryCandidate(env.DB, {
         namespace,
-        type: item.type ?? "note",
+        type: target.type === WORLD_FACT_TYPE ? WORLD_FACT_TYPE : item.type ?? target.type,
+        allowWorldFact: target.type === WORLD_FACT_TYPE,
         content: item.content,
         factKey: inheritedFactKey,
         confidence: item.confidence ?? 0.72,
         importance: item.importance ?? 0.72,
         tags: item.tags,
+        validFrom: item.valid_from,
+        validUntil: item.valid_until,
         sourceMessageIds: evidence(item.source_message_ids),
         provenance: origin(item.source_message_ids, item.target_id),
         source: "dream_update",

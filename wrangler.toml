@@ -48,7 +48,7 @@ MEMORY_FILTER_MAX_CONTENT_CHARS = "240"
 # Precision is handled by the reranker downstream.
 MEMORY_FILTER_MIN_SCORE = "0.1"
 DREAM_MODEL = "workers-ai/@cf/zai-org/glm-4.7-flash"
-DEDUP_COSINE = "0.9"
+DEDUP_COSINE = "0.85"
 VISION_MODEL = "workers-ai/@cf/google/gemma-4-26b-a4b-it"
 # Vector recall floor (see MEMORY_FILTER_MIN_SCORE note above). Precision is
 # handled by the reranker + compressor, so keep this as a garbage gate only.

@@ -275,6 +275,7 @@ export interface MemoryRecord {
   vector_id: string | null;
   last_recalled_at: string | null;
   recall_count: number;
+  injection_count?: number;
   created_at: string;
   updated_at: string;
   expires_at: string | null;
@@ -321,6 +322,7 @@ export interface MemoryApiRecord {
   vector_id: string | null;
   last_recalled_at: string | null;
   recall_count: number;
+  injection_count?: number;
   created_at: string;
   updated_at: string;
   expires_at: string | null;

@@ -19,6 +19,7 @@ export interface GatewayExchange {
   type: "gateway_exchange";
   id: string;
   userId: string;
+  injectionTurnId?: string;
   namespace: string;
   profile: string;
   conversationId: string;
@@ -47,7 +48,9 @@ export async function prepareExchange(request: Request, body: Body, identity: Id
   const userId = `gw_user_${await sha256Hex(canonical([scope, protocol, prefix]))}`;
   const id = `gw_req_${await sha256Hex(canonical([scope, protocol, turn.kind, body,
     request.headers.get("x-aelios-request-id") || ""]))}`;
-  return { type: "gateway_exchange", id, userId, namespace, profile: identity.slug,
+  const turnHint = request.headers.get("x-aelios-request-id")?.trim();
+  const injectionTurnId = turnHint ? `gw_turn_${await sha256Hex(canonical([scope, protocol, turnHint]))}` : userId;
+  return { type: "gateway_exchange", id, userId, injectionTurnId, namespace, profile: identity.slug,
     conversationId, protocol, kind: turn.kind, userText: turn.text.slice(0, TEXT_LIMIT), assistantText: "",
     model: "", requestedModel: body.model, provider: "", httpStatus: 0, completion: turn.text.length > TEXT_LIMIT ? "truncated" : "incomplete",
     createdAt: new Date().toISOString(), stream: body.stream === true };

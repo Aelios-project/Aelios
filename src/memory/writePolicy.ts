@@ -1,0 +1,208 @@
+import { fetchMemoriesWithLifecycleByIds, type MemoryWithLifecycle } from "../db/memories";
+import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
+import { getActiveMemoryByFactKey, insertMemoryVersion, isHandAuthorSource, supersedeMemory, type NewMemoryVersion } from "../db/v2/memories";
+import type { Env, MessageRecord } from "../types";
+import { readNumber } from "../utils/request";
+import { reviewMemoryMatches } from "./clefJudge";
+import { isScopedDecisionRecord } from "./currentState/store";
+import { withDreamModelDeadline } from "./dream/modelCall";
+import { isExplicitMemory } from "./provenance";
+import { compareValidityTimes, normalizeValidityDate, sameValidityTime } from "./validity";
+import { searchVectorMemories } from "./vectorStore";
+
+export const MEMORY_REWRITE_LIMIT = 120;
+
+export type MemoryWriteResult =
+  | { action: "created" | "reused" | "replaced"; id: string; replaced: string | null }
+  | { action: "needs_decision"; candidates: Array<{
+      id: string; content: string; fact_key: string | null; score: number | null;
+      valid_as_of: string | null; valid_until: string | null;
+    }> };
+
+type WriteInput = NewMemoryVersion & {
+  mode: "confirm" | "save_new" | "review";
+  replaces?: string | null;
+  reason?: string | null;
+  evidence?: MessageRecord[];
+  approval?: CandidateApprovalWrite;
+  deadlineAt?: number;
+};
+
+function isCurrent({ record }: MemoryWithLifecycle): boolean {
+  return record.status === "active" && record.version_status !== "superseded";
+}
+
+function sameWindow(input: NewMemoryVersion, row: MemoryWithLifecycle): boolean {
+  return sameValidityTime(input.validAsOf, row.lifecycle?.valid_as_of) &&
+    sameValidityTime(input.validUntil, row.lifecycle?.valid_until);
+}
+
+function sameState(input: NewMemoryVersion, row: MemoryWithLifecycle): boolean {
+  return row.record.content.trim() === input.content && sameWindow(input, row);
+}
+
+function canRewriteAutomatically(row: MemoryWithLifecycle): boolean {
+  return !row.record.pinned && !isExplicitMemory(row.record) && !isHandAuthorSource(row.record.source) &&
+    !isScopedDecisionRecord(row.record);
+}
+
+function isLive(row: MemoryWithLifecycle, now: string): boolean {
+  const end = row.lifecycle?.valid_until;
+  return !end || compareValidityTimes(end, now) > 0;
+}
+
+async function latestRowId(db: D1Database, namespace: string): Promise<number> {
+  const row = await db.prepare("SELECT COALESCE(MAX(rowid), 0) AS row_id FROM memories WHERE namespace=?")
+    .bind(namespace).first<{ row_id: number }>();
+  return row?.row_id ?? 0;
+}
+
+async function findWriteMatches(env: Env, input: WriteInput, afterRowId: number | null) {
+  const threshold = Math.min(1, Math.max(0, readNumber(env.DEDUP_COSINE, 0.85)));
+  const { namespace, content } = input;
+  const [exact, keyed, vectors, concurrent] = await Promise.all([
+    env.DB.prepare(`SELECT m.id FROM memories m LEFT JOIN memory_lifecycle lc ON lc.memory_id=m.id
+      WHERE m.namespace=? AND m.content=? AND (m.status='active'
+        OR (m.status='archived' AND lc.review_reason='valid_until_elapsed' AND ? IS NOT NULL))
+      ORDER BY m.status='active' DESC, m.created_at, m.id LIMIT 20`)
+      .bind(namespace, content, input.validUntil ?? null).all<{ id: string }>(),
+    input.factKey ? getActiveMemoryByFactKey(env.DB, { namespace, factKey: input.factKey }) : null,
+    input.mode !== "save_new" && env.AI && env.VECTORIZE
+      ? searchVectorMemories(env, { namespace, query: content, topK: 6 }).catch(() => {
+          console.warn("memory write: vector nominations unavailable");
+          return [];
+        })
+      : [],
+    afterRowId === null ? null : env.DB.prepare(`SELECT id FROM memories WHERE namespace=? AND rowid>?
+      AND status='active' ORDER BY rowid DESC LIMIT 6`).bind(namespace, afterRowId).all<{ id: string }>()
+  ]);
+  const scores = new Map(vectors.filter(hit => (hit.score ?? 0) >= threshold).map(hit => [hit.id, hit.score ?? null]));
+  const ids = [...new Set([
+    ...exact.results.map(row => row.id), ...(keyed ? [keyed.id] : []), ...scores.keys(),
+    ...(concurrent?.results.map(row => row.id) ?? [])
+  ])];
+  const rows = await fetchMemoriesWithLifecycleByIds(env.DB, { namespace, ids });
+  const byId = new Map(rows.filter(row => isCurrent(row) || (
+    row.record.status === "archived" && row.lifecycle?.review_reason === "valid_until_elapsed" &&
+    Boolean(input.validUntil) && sameState(input, row)
+  )).map(row => [row.record.id, row]));
+  return {
+    keyedId: keyed?.id,
+    candidates: ids.flatMap(id => {
+      const row = byId.get(id);
+      return row ? [{ row, score: scores.get(id) ?? null }] : [];
+    })
+  };
+}
+
+async function reuse(env: Env, input: WriteInput, row: MemoryWithLifecycle): Promise<MemoryWriteResult> {
+  if (input.approval) {
+    const guard = env.DB.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM memories
+      WHERE namespace=? AND id=? AND content=? AND updated_at=? AND status=?)
+      THEN 1 ELSE json('memory reuse changed') END`)
+      .bind(input.namespace, row.record.id, row.record.content, row.record.updated_at, row.record.status);
+    await env.DB.batch([input.approval.guard, guard, input.approval.complete(row.record.id, true)]);
+  }
+  return { action: "reused", id: row.record.id, replaced: null };
+}
+
+async function replace(env: Env, input: WriteInput, target: MemoryWithLifecycle): Promise<MemoryWriteResult> {
+  if (isScopedDecisionRecord(target.record)) throw new Error("Record a new scoped decision to change its current state.");
+  if (sameState(input, target) && input.tags === undefined && !input.authoredBy && !input.responseTendency &&
+    (!input.type || input.type === target.record.type)) return reuse(env, input, target);
+  if ([...input.content].length > MEMORY_REWRITE_LIMIT) {
+    throw new Error(`Keep the current state and its qualifiers within ${MEMORY_REWRITE_LIMIT} characters.`);
+  }
+  const { record, lifecycle } = target;
+  const validUntil = input.validUntil ?? lifecycle?.valid_until ?? null;
+  const keepEnd = validUntil && compareValidityTimes(validUntil, input.validAsOf ?? new Date().toISOString()) > 0;
+  const written = await supersedeMemory(env, {
+    ...input,
+    oldId: record.id,
+    expectedVersion: { updatedAt: record.updated_at, content: record.content,
+      validAsOf: lifecycle?.valid_as_of ?? null, validUntil: lifecycle?.valid_until ?? null },
+    newContent: input.content,
+    newType: input.type,
+    newFactKey: input.factKey ?? record.fact_key ?? lifecycle?.fact_key,
+    validUntil: input.validUntil ?? (keepEnd ? validUntil : null)
+  }, input.approval);
+  return { action: "replaced", id: written.newId, replaced: record.id };
+}
+
+async function replaceById(env: Env, input: WriteInput, id: string, judgedTarget?: MemoryWithLifecycle): Promise<MemoryWriteResult> {
+  const load = async (memoryId: string) => (await fetchMemoriesWithLifecycleByIds(env.DB, {
+    namespace: input.namespace, ids: [memoryId]
+  }))[0];
+  const replay = async (target: MemoryWithLifecycle) => {
+    const successorId = target.record.superseded_by ?? target.lifecycle?.superseded_by_id;
+    const successor = successorId ? await load(successorId) : undefined;
+    if (successor?.record.content.trim() === input.content &&
+      sameValidityTime(input.validAsOf, successor.lifecycle?.valid_as_of) &&
+      (!input.validUntil || sameValidityTime(input.validUntil, successor.lifecycle?.valid_until)) &&
+      (input.tags === undefined || JSON.stringify(input.tags) === successor.record.tags)) {
+      return reuse(env, input, successor);
+    }
+    throw new Error("Replacement target has changed. Read the current memory before replacing it.");
+  };
+  const target = judgedTarget ?? await load(id);
+  if (!target) throw new Error("Replacement target not found in this namespace.");
+  if (!isCurrent(target)) return replay(target);
+  try {
+    return await replace(env, input, target);
+  } catch (error) {
+    const latest = await load(id);
+    if (latest?.record.status === "superseded") return replay(latest);
+    throw error;
+  }
+}
+
+export async function writeMemory(env: Env, proposed: WriteInput): Promise<MemoryWriteResult> {
+  const input = { ...proposed, content: proposed.content.trim(),
+    validAsOf: normalizeValidityDate(proposed.validAsOf), validUntil: normalizeValidityDate(proposed.validUntil) };
+  if (!input.content) throw new Error("content is required");
+  if (input.replaces) return replaceById(env, input, input.replaces);
+
+  const { namespace } = input;
+  let afterRowId: number | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const snapshot = await latestRowId(env.DB, namespace);
+    const { candidates, keyedId } = await findWriteMatches(env, input, afterRowId);
+    const exact = candidates.find(({ row }) => sameState(input, row));
+    if (exact) return reuse(env, input, exact.row);
+
+    const now = new Date().toISOString();
+    const plausible = candidates.filter(({ row }) => isCurrent(row) && isLive(row, now));
+    if (input.mode === "confirm" && plausible.length > 0) {
+      return { action: "needs_decision", candidates: plausible.map(({ row, score }) => ({
+        id: row.record.id, content: row.record.content, fact_key: row.record.fact_key ?? row.lifecycle?.fact_key ?? null,
+        valid_as_of: row.lifecycle?.valid_as_of ?? null, valid_until: row.lifecycle?.valid_until ?? null, score
+      })) };
+    }
+
+    if (input.mode === "review" && plausible.length > 0 && env.AI) {
+      const timeout = Math.min(12_000, input.deadlineAt === undefined ? Infinity : input.deadlineAt - Date.now());
+      const decisions = await withDreamModelDeadline(signal => reviewMemoryMatches(env, input, plausible.map(({ row }) => ({
+        content: row.record.content,
+        valid_as_of: row.lifecycle?.valid_as_of,
+        valid_until: row.lifecycle?.valid_until,
+        can_update: canRewriteAutomatically(row) && Boolean(input.evidence?.length)
+      })), signal), timeout);
+      const duplicate = plausible.find(({ row }, index) => decisions[index] === "same" && sameWindow(input, row));
+      if (duplicate) return reuse(env, input, duplicate.row);
+      const updates = plausible.filter(({ row }, index) => decisions[index] === "update" &&
+        canRewriteAutomatically(row) && Boolean(input.evidence?.length));
+      if (updates.length === 1) return replaceById(env, { ...input, factKey: undefined }, updates[0].row.record.id, updates[0].row);
+    }
+
+    const guard = env.DB.prepare(`SELECT CASE WHEN COALESCE(MAX(rowid),0)=? THEN 1 ELSE json('memory write changed') END
+      FROM memories WHERE namespace=?`).bind(snapshot, namespace);
+    try {
+      const id = await insertMemoryVersion(env, { ...input, factKey: keyedId ? null : input.factKey }, [guard], input.approval);
+      return { action: "created", id, replaced: null };
+    } catch (error) {
+      if (!String(error).includes("malformed JSON") || await latestRowId(env.DB, namespace) === snapshot) throw error;
+      afterRowId = snapshot;
+    }
+  }
+  throw new Error("Concurrent memory writes changed the candidate set. Retry the write.");
+}

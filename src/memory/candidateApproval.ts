@@ -1,97 +1,70 @@
-import { archiveMemory, getActiveMemoryByFactKey, supersedeMemory, upsertMemoryByFactKey } from "../db/v2/memories";
-import { approvedCandidateMemory, type MemoryCandidateRow } from "../db/v2/candidates";
+import { getMemoryById } from "../db/memories";
+import { archiveMemory, getActiveMemoryByFactKey } from "../db/v2/memories";
+import { approvedCandidateMemory, getMemoryCandidateById, type MemoryCandidateRow } from "../db/v2/candidates";
 import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
-import type { Env } from "../types";
-import { reviewedOrigin } from "./provenance";
-import { createVectorMemory } from "./vectorStore";
+import type { Env, MessageRecord } from "../types";
+import { reviewedOrigin, type MemoryProvenance } from "./provenance";
+import { writeMemory } from "./writePolicy";
 
-// approve 保留 supersede 历史：有明确 target 就更新该记忆；否则有 fact_key 先查 active 同 key，
-// 有就 supersede，没有就 upsert；两者都没有才直接建条目。自动批量决策与人工审核使用同一目标语义。
+export async function loadCandidateTarget(env: Env, candidate: MemoryCandidateRow) {
+  const { namespace, target_memory_id: id, fact_key: factKey, source } = candidate;
+  if (source !== "dream_update" && source !== "dream_delete") return null;
+  if (id) return getMemoryById(env.DB, { namespace, id });
+  if (!factKey || source !== "dream_update") return null;
+  const keyed = await getActiveMemoryByFactKey(env.DB, { namespace, factKey });
+  return keyed ? getMemoryById(env.DB, { namespace, id: keyed.id }) : null;
+}
+
 export async function approveCandidate(
   env: Env,
   namespace: string,
   candidate: MemoryCandidateRow,
-  tags: string[],
+  tags: string[] | undefined,
   sourceMessageIds: string[],
   source = "judge",
-  write?: CandidateApprovalWrite
+  write?: CandidateApprovalWrite,
+  options: {
+    evidence?: MessageRecord[]; deadlineAt?: number; mode?: "review" | "save_new";
+    createdAt?: string | null; replaces?: string | null; provenance?: MemoryProvenance;
+  } = {}
 ): Promise<string> {
-  if (candidate.source === "dream_delete" && candidate.target_memory_id) {
-    const archived = await archiveMemory(env, { namespace, id: candidate.target_memory_id }, write);
-    if (!archived) throw new Error("target memory not found");
-    return candidate.target_memory_id;
+  const committed = async () => {
+    const row = await getMemoryCandidateById(env.DB, { namespace, id: candidate.id });
+    return row?.status === "approved" || row?.status === "merged" ? row.target_memory_id : null;
+  };
+  const persisted = await committed();
+  if (persisted) return persisted;
+  const saved = await approvedCandidateMemory(env.DB, namespace, candidate.id);
+  if (saved) {
+    if (write) await env.DB.batch([write.guard, write.complete(saved)]);
+    return saved;
   }
 
-  const saved = write ? null : await approvedCandidateMemory(env.DB, namespace, candidate.id);
-  if (saved) return saved;
-  const provenance = reviewedOrigin(candidate, source);
-  const factKey = candidate.fact_key?.trim() || null;
-  const validAsOf = candidate.valid_from ?? null;
-  const validUntil = candidate.valid_until ?? null;
-
-  if (candidate.target_memory_id) {
-    const result = await supersedeMemory(env, {
-      namespace,
-      oldId: candidate.target_memory_id,
-      newContent: candidate.content,
-      newType: candidate.type,
-      newFactKey: factKey,
-      importance: candidate.importance,
-      confidence: candidate.confidence,
-      tags,
-      source,
-      sourceMessageIds, provenance,
-      reason: "candidate_judge_approve",
-      validAsOf, validUntil
-    }, write);
-    return result.newId;
-  }
-
-  if (factKey) {
-    const existing = await getActiveMemoryByFactKey(env.DB, { namespace, factKey });
-    if (existing) {
-      const result = await supersedeMemory(env, {
-        namespace,
-        oldId: existing.id,
-        newContent: candidate.content,
-        newType: candidate.type,
-        newFactKey: factKey,
-        importance: candidate.importance,
-        confidence: candidate.confidence,
-        tags,
-        source,
-        sourceMessageIds, provenance,
-        reason: "candidate_judge_approve",
-      validAsOf, validUntil
-      });
-      return result.newId;
+  try {
+    if (candidate.source === "dream_delete" && candidate.target_memory_id) {
+      const archived = await archiveMemory(env, { namespace, id: candidate.target_memory_id }, write);
+      if (!archived) throw new Error("target memory not found");
+      return candidate.target_memory_id;
     }
-
-    const result = await upsertMemoryByFactKey(env, {
-      namespace,
-      factKey,
-      content: candidate.content,
-      type: candidate.type,
-      importance: candidate.importance,
-      confidence: candidate.confidence,
-      tags,
-      source,
-      sourceMessageIds, provenance,
-      validAsOf, validUntil
+    const replaces = options.replaces === undefined && candidate.source === "dream_update"
+      ? (await loadCandidateTarget(env, candidate))?.id ?? candidate.target_memory_id : options.replaces;
+    if (!replaces && candidate.source === "dream_update" && options.replaces !== null) {
+      throw new Error("The update target is unavailable.");
+    }
+    const result = await writeMemory(env, {
+      ...options, namespace, content: candidate.content, factKey: candidate.fact_key,
+      replaces,
+      type: candidate.type, importance: candidate.importance, confidence: candidate.confidence,
+      tags, source, sourceMessageIds, provenance: options.provenance ?? reviewedOrigin(candidate, source),
+      validAsOf: candidate.valid_from, validUntil: candidate.valid_until,
+      allowWorldFact: candidate.type === "world_fact",
+      reason: "candidate_approval", mode: options.mode ?? "review", approval: write
     });
+    if (result.action === "needs_decision") throw new Error("Candidate still needs a memory write decision.");
     return result.id;
+  } catch (error) {
+    const done = await committed();
+    if (done) return done;
+    throw error;
   }
-
-  const created = await createVectorMemory(env, {
-    namespace,
-    type: candidate.type,
-    content: candidate.content,
-    importance: candidate.importance,
-    confidence: candidate.confidence,
-    tags,
-    source,
-    sourceMessageIds, provenance,
-    validAsOf, validUntil
-  }, write);
-  return created.id;
 }

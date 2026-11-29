@@ -1,4 +1,4 @@
-import type { MemoryProvenance } from "../memory/provenance";
+import { MONTHLY_MERGE_REASON, type MemoryProvenance } from "../memory/provenance";
 import type { MemoryLifecycleRow, MemoryRecord } from "../types";
 import { deleteFtsRow, insertMemoryFts, searchFtsIds, upsertMemoryFts } from "../memory/fts";
 import { lexicalHitScore } from "../memory/queryShape";
@@ -438,6 +438,7 @@ export async function searchMemoriesByText(
     limit: number;
     includeHistory?: boolean;
     tokens?: string[];
+    now?: number;
   }
 ): Promise<Array<MemoryRecord & { score: number }>> {
   const query = input.query.trim().replace(/\s+/g, " ").slice(0, 500);
@@ -447,12 +448,19 @@ export async function searchMemoriesByText(
   let sql: string;
   if (input.includeHistory) {
     sql =
-      "SELECT * FROM memories WHERE namespace = ? AND (status = 'active' OR status = 'superseded')";
+      `SELECT * FROM memories WHERE namespace = ? AND (status IN ('active', 'superseded') OR
+        (status='archived' AND EXISTS (SELECT 1 FROM memory_lifecycle WHERE memory_id=memories.id
+          AND review_reason IN ('valid_until_elapsed', '${MONTHLY_MERGE_REASON}')))) `;
   } else {
     sql =
       "SELECT * FROM memories WHERE namespace = ? AND status = 'active' AND (version_status IS NULL OR version_status != 'superseded')";
   }
   const binds: unknown[] = [input.namespace];
+  if (!input.includeHistory && input.now !== undefined) {
+    sql += ` AND NOT EXISTS (SELECT 1 FROM memory_lifecycle WHERE memory_id=memories.id
+      AND julianday(valid_until) <= julianday(?))`;
+    binds.push(new Date(input.now).toISOString());
+  }
 
   const likeClauses: string[] = [];
   const likeBinds: unknown[] = [];
@@ -514,24 +522,4 @@ export async function searchMemoriesByText(
     ...record,
     score: lexicalHitScore(`${record.content}\n${record.summary ?? ""}`, query, tokens)
   }));
-}
-
-export async function markMemoriesRecalled(
-  db: D1Database,
-  input: { namespace: string; ids: string[] }
-): Promise<void> {
-  if (input.ids.length === 0) return;
-
-  const now = nowIso();
-  for (let index = 0; index < input.ids.length; index += FETCH_BY_IDS_BATCH_SIZE) {
-    const batch = input.ids.slice(index, index + FETCH_BY_IDS_BATCH_SIZE);
-    await db
-      .prepare(
-        `UPDATE memories
-         SET last_recalled_at = ?, recall_count = recall_count + 1
-         WHERE namespace = ? AND id IN (${batch.map(() => "?").join(", ")})`
-      )
-      .bind(now, input.namespace, ...batch)
-      .run();
-  }
 }

@@ -1,11 +1,14 @@
 import { strict as assert } from "node:assert";
-import { test, beforeEach } from "node:test";
-import { DatabaseSync } from "node:sqlite";
-import { readFileSync, readdirSync } from "node:fs";
+import { test, beforeEach, type TestContext } from "node:test";
+import type { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import worker from "../src/index";
 import { invalidateSettingsCache, validateConfig } from "../src/gateway/config";
 import { parseJudgeNote, runCandidateJudge } from "../src/memory/candidateJudge";
+import { runNightlyDream } from "../src/memory/dream/nightly";
+import { DREAM_MONTHLY_REVIEW_SOURCE } from "../src/memory/provenance";
+import { sqliteFixture } from "./support/sqlite";
 
 // Candidate review: clef decides overnight by default; with clef off the assistant can review over MCP.
 // Every automatic decision can be undone from the review page.
@@ -21,27 +24,12 @@ function setConfig(identities: any[] = [danjiu()], address = "https://upstream.t
   env.GATEWAY_CONFIG = JSON.stringify({ version: 3, upstream: { address }, identities });
 }
 
-beforeEach(() => {
-  sqlite?.close(); sqlite = new DatabaseSync(":memory:");
-  for (const file of readdirSync("migrations").filter((f: string) => f.endsWith(".sql")).sort()) {
-    try { sqlite.exec(readFileSync(`migrations/${file}`, "utf8")); }
-    catch (error) {
-      if (!String(error).includes("fts5")) throw error;
-    }
-  }
-  const db = { prepare(sql: string) {
-    const statement = sqlite.prepare(sql); let args: any[] = [];
-    const api = { bind(...values: any[]) { args = values; return api; },
-      async first() { return statement.get(...args) || null; },
-      async all() { return { results: statement.all(...args) }; },
-      async run() { const r = statement.run(...args); return { meta: { changes: r.changes } }; }
-    }; return api;
-  }, async batch(statements: any[]) {
-    const results = []; for (const statement of statements) results.push(await statement.run()); return results;
-  } };
+beforeEach(t => {
+  const fixture = sqliteFixture(t as TestContext);
+  sqlite = fixture.sqlite;
   invalidateSettingsCache();
   calls = []; clefAnswers = [];
-  env = { DB: db, CHATBOX_API_KEY: "owner-key", CLOUDFLARE_API_TOKEN: "cf-token",
+  env = { DB: fixture.db, CHATBOX_API_KEY: "owner-key", MEMORY_MCP_API_KEY: "mcp-key", CLOUDFLARE_API_TOKEN: "cf-token",
     DREAM_MODEL: "workers-ai/@cf/openai/gpt-oss-120b",
     AI: { async run(model: string, input: any) {
       if (model.includes("bge")) return { data: [[0.1, 0.2, 0.3]] };
@@ -85,10 +73,10 @@ async function mcp(name: string, args: any) {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, { waitUntil() {} } as any);
   return (await response.json() as any).result;
 }
-async function api(path: string, method = "GET") {
+async function api(path: string, method = "GET", body = {}, key = "owner-key") {
   const response = await worker.fetch(new Request(`https://aelios.test${path}`, { method,
-    headers: { authorization: "Bearer owner-key", "content-type": "application/json" },
-    ...(method === "POST" ? { body: "{}" } : {}) }), env, { waitUntil() {} } as any);
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    ...(method === "POST" ? { body: JSON.stringify(body) } : {}) }), env, { waitUntil() {} } as any);
   return { status: response.status, body: await response.json() as any };
 }
 
@@ -276,11 +264,12 @@ test("manual review preserves the signature and revisions; automated conflicts s
   sqlite.prepare("UPDATE memories SET authored_by = '旦九', response_tendency = '接住' WHERE id = 'hand'").run();
   message("m1", "user", "场内叫先生，平时叫老公。");
 
-  // Approving from the review page used to answer 409 (E-axis protection).
   candidate("c-review", "咲咲平时叫我老公，场内叫先生。", { fact_key: "boundary:naming" });
-  const approved = await api("/v1/candidates/c-review/approve?namespace=default", "POST");
+  const approved = await api("/v1/candidates/c-review/approve?namespace=default", "POST", { target_id: "hand" });
   assert.equal(approved.status, 200);
-  const rewritten = row("memories", "hand");
+  const newId = approved.body.data.memory_id;
+  const rewritten = row("memories", newId);
+  assert.equal(row("memories", "hand").status, "superseded");
   assert.equal(rewritten.content, "咲咲平时叫我老公，场内叫先生。");
   assert.deepEqual([rewritten.authored_by, rewritten.response_tendency], ["旦九", "接住"]);
 
@@ -288,7 +277,7 @@ test("manual review preserves the signature and revisions; automated conflicts s
   candidate("c-judge", "咲咲场内叫我先生，平时叫老公。", { source: "dream_update", fact_key: "boundary:naming" });
   clefAnswers.push({ grounded: 0.9, worth: 0.7 });
   assert.equal((await runCandidateJudge(env, "default")).kept, 1);
-  assert.equal(row("memories", "hand").status, "active");
+  assert.equal(row("memories", newId).status, "active");
   assert.equal(row("memory_candidates", "c-judge").status, "pending");
 });
 
@@ -417,14 +406,14 @@ test("a replayed Dream extraction does not re-enqueue an approved utterance, or 
   assert.deepEqual(origin.context_refs, ["message:m2"]);
 });
 
-test("approving an independent extract against a similar target keeps a version link without cascading through it", async () => {
+test("an evidenced state change keeps a version link without cascading through it", async () => {
   const { dreamOrigin } = await import("../src/memory/provenance");
   const { invalidateKnownInputs } = await import("../src/db/v2/revocation");
   message("m1", "user", "现在明确叫小九。");
   memory("similar", "先前讨论称呼", "nickname");
   candidate("new-name", "现在明确叫小九。", { source: "dream_extract", target: "similar", fact_key: "nickname" });
   sqlite.prepare("UPDATE memory_candidates SET provenance=? WHERE id='new-name'").run(JSON.stringify(dreamOrigin(["m1"])));
-  clefAnswers.push(yes());
+  clefAnswers.push(yes(), { same_0: 0.02, update_0: 0.98 });
   assert.equal((await runCandidateJudge(env, "default")).approved, 1);
   const id = row("memory_candidates","new-name").target_memory_id;
   assert.deepEqual(JSON.parse(row("memories",id).provenance).inputs, ["message:m1"]);
@@ -436,4 +425,125 @@ test("approving an independent extract against a similar target keeps a version 
   assert.equal(row("memories",id).status,"active");
   assert.ok(await invalidateKnownInputs(env,{namespace:"default",id:"m1"},"message"));
   assert.equal(row("memories",id).status,"archived");
+});
+
+test("remember, candidate judge and the review endpoint reuse a fact across different wording and keys", async () => {
+  const content = "小林工作日早上喝无糖豆浆。";
+  const remembered = await mcp("remember", { content, fact_key: "breakfast-drink" });
+  const id = JSON.parse(remembered.content[0].text).data.id;
+  env.VECTORIZE.query = async () => ({ matches: [{ id: `mem_${id}`, score: 0.86,
+    metadata: { ref_id: id, content, namespace: "default" } }] });
+
+  message("m1", "user", "我上班日的早饭会喝一杯不加糖的豆浆。周末早上我喝甜豆浆。");
+  candidate("extracted", "小林上班日早餐喝不加糖的豆浆。", { source: "dream_extract", fact_key: "weekday-soy" });
+  clefAnswers.push(yes(), { same_0: 0.98 });
+  assert.equal((await runCandidateJudge(env, "default")).approved, 1);
+  assert.equal(row("memory_candidates", "extracted").target_memory_id, id);
+
+  candidate("night-review", "工作日上午，小林喝不加糖的豆浆。", { fact_key: "morning-soy" });
+  clefAnswers.push({ same_0: 0.97 });
+  const approved = await api("/v1/candidates/night-review/approve", "POST");
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.data.memory_id, id);
+  assert.equal(approved.body.data.action, "reused");
+  assert.equal((await api("/v1/candidates/night-review/approve", "POST")).body.data.memory_id, id);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM memories").get()?.n, 1);
+  assert.equal(row("memories", id).injection_count, 0);
+  assert.equal(row("memory_lifecycle", id, "memory_id").last_injected_at, null);
+
+  candidate("weekend", "小林周末早上喝甜豆浆。", { source: "dream_extract", fact_key: "breakfast-drink" });
+  clefAnswers.push(yes(), { same_0: 0.02 });
+  assert.equal((await runCandidateJudge(env, "default")).approved, 1);
+  const other = row("memory_candidates", "weekend").target_memory_id;
+  assert.notEqual(other, id);
+  assert.equal(row("memories", id).status, "active");
+  assert.equal(row("memories", other).status, "active");
+});
+
+test("remember offers nearby records before saving and serializes retries of a replacement", async () => {
+  const content = "阿源周一在东馆练琴。";
+  const remember = async (args: object) => JSON.parse((await mcp("remember", args)).content[0].text).data;
+  const initial = { content, tags: ["练琴", "东馆"] };
+  const [first, retry] = await Promise.all([remember(initial), remember(initial)]);
+  assert.equal(first.id, retry.id);
+  env.VECTORIZE.query = async () => ({ matches: [{ id: `mem_${first.id}`, score: 0.98,
+    metadata: { ref_id: first.id, content, namespace: "default" } }] });
+  const other = { content: "阿源周五在东馆练琴。" };
+  const nomination = await remember(other);
+  assert.equal(nomination.action, "needs_decision");
+  assert.deepEqual(nomination.candidates.map((entry: { id: string }) => entry.id), [first.id]);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM memories").get()?.n, 1);
+  const separate = await remember({ ...other, save_new: true });
+  assert.notEqual(separate.id, first.id);
+  const elsewhere = await remember({ ...initial, namespace: "other" });
+  assert.notEqual(elsewhere.id, first.id);
+
+  const change = { content: "阿源周一改在西馆练琴。", replaces: first.id };
+  const [changed, replayed] = await Promise.all([remember(change), remember(change)]);
+  assert.equal(changed.id, replayed.id);
+  assert.deepEqual(JSON.parse(row("memories", changed.id).tags), initial.tags);
+  assert.equal(row("memories", first.id).superseded_by, changed.id);
+  const cleared = await remember({ content: "阿源周一在北馆练琴。", replaces: changed.id, tags: [] });
+  assert.deepEqual(JSON.parse(row("memories", cleared.id).tags), []);
+  assert.equal(row("memory_lifecycle", cleared.id, "memory_id").supersedes_id, changed.id);
+  const historical = await remember(change);
+  assert.equal(historical.id, changed.id);
+  assert.equal(row("memories", cleared.id).status, "active");
+});
+
+test("nightly Dream proposes monthly merges and rewrites for an administrator to approve", async () => {
+  memory("keep", "小林周六上午在开馆后到市图书馆借书。", "library");
+  memory("overlap", "周六早上，只要开门，小林会去市图书馆借书。", "library-borrow");
+  memory("trim", "小林在每个有课程安排的周日下午都会去学校上钢琴课。", "lesson");
+  memory("changed", "阿源在每一个星期六都会去池塘边的绿道上骑自行车。", "cycling");
+  sqlite.prepare("UPDATE memories SET tags=? WHERE id=?").run('["借书"]', "keep");
+  sqlite.prepare("UPDATE memories SET tags=? WHERE id=?").run('["周末"]', "overlap");
+  const merge = { kind: "merge", ids: ["keep", "overlap"], reason: "同一借书习惯，条件一致。", content: "周六上午开馆后，小林去市图书馆借书。" };
+  const shorten = { kind: "shorten", ids: ["trim"], reason: "缩短重复措辞，保留有课的限定。", content: "有课的周日下午，小林去学校上钢琴课。" };
+  const stale = { kind: "shorten", ids: ["changed"], reason: "精简星期六的表述。", content: "阿源每周六在池塘边的绿道骑车。" };
+  const runAi = env.AI.run;
+  let monthlyCalls = 0;
+  env.AI.run = async (model: string, input: { messages: Array<{ content: string }> }) => {
+    if (input.messages?.[0].content.startsWith("Review these current memories")) {
+      monthlyCalls += 1;
+      return { response: { proposals: [merge, shorten, stale] } };
+    }
+    return runAi(model, input);
+  };
+  const nightly = () => runNightlyDream(env, "default", "2026-11-29", Date.now() + 6 * 60_000);
+  await nightly();
+  await nightly();
+  assert.equal(monthlyCalls, 1);
+  const list = await api("/v1/candidates?scope=daily");
+  const proposals = list.body.data.filter((item: { source: string }) => item.source === DREAM_MONTHLY_REVIEW_SOURCE);
+  const [rewriteProposal, mergeProposal, staleProposal] = [shorten, merge, stale].map(plan =>
+    proposals.find((item: { content: string }) => item.content === plan.content));
+  assert.equal(proposals.length, 3);
+  assert.equal(mergeProposal.provenance.monthly_review.reason, merge.reason);
+  assert.deepEqual(mergeProposal.provenance.monthly_review.entries.map((item: { id: string }) => item.id), merge.ids);
+  assert.equal(row("memories", "overlap").status, "active");
+  assert.equal(row("memories", "trim").status, "active");
+
+  const approve = (id: string, key?: string) => api(`/v1/candidates/${id}/approve`, "POST", {}, key);
+  assert.equal((await mcp("memory_review", { id: mergeProposal.id, decision: "approve" })).isError, true);
+  assert.equal((await approve(mergeProposal.id, "mcp-key")).status, 403);
+  sqlite.prepare("UPDATE memories SET content=? WHERE id='changed'").run("阿源从星期六改到星期日骑车。");
+  assert.equal((await approve(staleProposal.id)).status, 409);
+  assert.equal(row("memory_candidates", staleProposal.id).status, "pending");
+  assert.equal(row("memories", "changed").status, "active");
+  const [applied, repeated] = await Promise.all([approve(mergeProposal.id), approve(mergeProposal.id)]);
+  assert.equal(applied.status, 200);
+  assert.equal(repeated.status, 200);
+  const mergedId = applied.body.data.memory_id;
+  assert.equal(repeated.body.data.memory_id, mergedId);
+  assert.equal(row("memories", "keep").superseded_by, mergedId);
+  assert.equal(row("memories", "overlap").status, "archived");
+  assert.deepEqual(JSON.parse(row("memories", mergedId).tags), ["借书", "周末"]);
+
+  const shortened = await approve(rewriteProposal.id);
+  assert.equal(shortened.status, 200);
+  const shortenedId = shortened.body.data.memory_id;
+  assert.equal(row("memories", shortenedId).content, shorten.content);
+  assert.equal(row("memories", "trim").superseded_by, shortenedId);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM memories WHERE status='active'").get()?.n, 3);
 });

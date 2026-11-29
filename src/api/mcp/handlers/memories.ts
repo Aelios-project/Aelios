@@ -9,15 +9,15 @@ import {
   createPrecious,
   deleteMemoryWithReport,
   fetchMemoryLifecycleRows,
-  getActiveMemoryByFactKey,
   supersedeMemory,
   upsertGlossary,
   upsertMemoryByFactKey
 } from "../../../db/v2";
 import { exportMemories } from "../../../memory/export";
-import { explicitWrite, } from "../../../memory/provenance";
+import { explicitWrite } from "../../../memory/provenance";
 import { isV2Enabled } from "../../../memory/v2/recall";
 import { searchMemories, toMemoryApiRecord } from "../../../memory/search";
+import { writeMemory } from "../../../memory/writePolicy";
 import {
   createVectorMemory,
   deleteVectorMemory,
@@ -53,46 +53,23 @@ export async function handleMemoryTool(
     const content = readString(args.content);
     if (!content) return toolError("content is required");
     const namespace = resolveNamespace(profile, args.namespace);
-    const factKey = readString(args.fact_key);
-    let replaces = readString(args.replaces);
+    const replaces = readString(args.replaces);
+    const saveNew = readBoolean(args.save_new);
+    if (replaces && saveNew) return toolError("Choose replaces or save_new.");
     try {
       const sourceMessageIds = await retainedMessageIds(env.DB, namespace, readStringArray(args.source_message_ids));
-      // 传了已有的 fact_key 也走替换，旧版本留作历史；remember 从不原地覆盖。
-      if (!replaces && factKey) replaces = (await getActiveMemoryByFactKey(env.DB, { namespace, factKey }))?.id;
-      if (replaces) {
-        const result = await supersedeMemory(env, {
-          namespace,
-          oldId: replaces,
-          newContent: content,
-          newType: readString(args.type),
-          newFactKey: factKey,
-          allowWorldFact: true,
-          validAsOf: readString(args.valid_as_of),
-        validUntil: normalizeValidityDate(args.valid_until),
-          reason: readString(args.reason),
-          importance: readNumber(args.importance, 0.6),
-          confidence: readNumber(args.confidence, 0.8),
-          tags: readStringArray(args.tags),
-          source: "mcp",
-          provenance: explicitWrite(profile, "mcp", readString(args.authored_by)),
-          sourceMessageIds,
-          authoredBy: readString(args.authored_by) || null,
-          responseTendency: readString(args.response_tendency) || null
-        });
-        return textToolResult({
-          data: { id: result.newId, created: true, replaced: result.oldStatus === "missing" ? null : replaces }
-        });
-      }
-      const result = await upsertMemoryByFactKey(env, {
+      const result = await writeMemory(env, {
         namespace,
-        // 没给 key 就现编一个，模型不用先想名字才能记。
-        factKey: factKey ?? `remember:${newId("k").slice(2)}`,
+        factKey: readString(args.fact_key) ?? (replaces ? undefined : `remember:${newId("k").slice(2)}`),
         content,
-        type: readString(args.type) || "fact",
+        mode: saveNew ? "save_new" : "confirm",
+        replaces,
+        type: readString(args.type),
         allowWorldFact: true,
+        reason: readString(args.reason),
         importance: readNumber(args.importance, 0.6),
         confidence: readNumber(args.confidence, 0.8),
-        tags: readStringArray(args.tags),
+        tags: Array.isArray(args.tags) ? readStringArray(args.tags) : undefined,
         source: "mcp",
         provenance: explicitWrite(profile, "mcp", readString(args.authored_by)),
         sourceMessageIds,
@@ -101,7 +78,12 @@ export async function handleMemoryTool(
         authoredBy: readString(args.authored_by) || null,
         responseTendency: readString(args.response_tendency) || null
       });
-      return textToolResult({ data: { id: result.id, created: result.created, replaced: null } });
+      if (result.action === "needs_decision") {
+        return textToolResult({ data: { id: null, created: false, replaced: null, action: result.action,
+          candidates: result.candidates,
+          next: "Reuse the existing ID if the state is unchanged. Use replaces for an evidenced change, or save_new for a separate fact." } });
+      }
+      return textToolResult({ data: { id: result.id, created: result.action !== "reused", replaced: result.replaced, action: result.action } });
     } catch (error) {
       return toolError(error instanceof Error ? error.message : "remember failed");
     }
