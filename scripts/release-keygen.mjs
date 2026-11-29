@@ -1,6 +1,6 @@
 // Creates the Ed25519 key pair that release bundles are signed with.
 //
-//   npm run release:keygen                      # private key in ~/.aelios/release-signing-key.pem
+//   npm run release:keygen                      # private key in ~/.config/aelios-release/ed25519-private.pem
 //   npm run release:keygen -- --out <path>      # somewhere else
 //
 // The private key stays on this computer and must never be committed. The public key is added to
@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname, "..");
 export const PUBLIC_KEY_FILE = resolve(root, "src", "release", "publicKey.ts");
-export const DEFAULT_KEY_PATH = resolve(homedir(), ".aelios", "release-signing-key.pem");
+// Shared with Aelios-resident's releases (its scripts/release.mjs), so one key signs both.
+export const DEFAULT_KEY_PATH = resolve(homedir(), ".config", "aelios-release", "ed25519-private.pem");
 
 /** Raw 32-byte Ed25519 public key, base64, from a key object. */
 export function rawPublicKey(key) {

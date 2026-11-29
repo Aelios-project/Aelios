@@ -8,12 +8,13 @@
 // default to https://git.dan9.si and Aelios-project/Aelios.
 //
 // The bundle is signed with the private key from `npm run release:keygen`: --key <path>, else
-// AELIOS_RELEASE_KEY, else ~/.aelios/release-signing-key.pem. Its public key must already be in the
+// AELIOS_RELEASE_KEY, else ~/.config/aelios-release/ed25519-private.pem. Its public key must already be in the
 // committed src/release/publicKey.ts, or no Worker would accept the release.
 //
-// The release gets two files:
-//   aelios-worker.json      the built modules, D1 migrations and the Worker config they need
+// The release gets:
+//   aelios-worker.json      the manifest: D1 migrations, the Worker config, and each module's SHA-256
 //   aelios-worker.json.sig  its Ed25519 signature, which the Worker checks before installing anything
+//   aelios-<module>         each built module as a file of its own, checked against the manifest
 import { spawnSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ import { DEFAULT_KEY_PATH, listedKeys, rawPublicKey } from "./release-keygen.mjs
 
 export const BUNDLE_NAME = "aelios-worker.json";
 export const BUNDLE_FORMAT = "aelios-worker-bundle";
-export const BUNDLE_VERSION = 1;
+export const BUNDLE_VERSION = 2;
 export const SIGNATURE_NAME = `${BUNDLE_NAME}.sig`;
 
 const root = resolve(import.meta.dirname, "..");
@@ -76,8 +77,7 @@ export function collectModules(dir) {
       const type = MODULE_TYPES.find(([pattern]) => pattern.test(name))?.[1];
       if (!type) throw new Error(`Don't know how to upload ${name}`);
       const bytes = readFileSync(join(dir, name));
-      const text = type === "esm" || type === "commonjs" || type === "text";
-      return { name, type, ...(text ? { content: bytes.toString("utf8") } : { content: bytes.toString("base64"), encoding: "base64" }) };
+      return { name, type, bytes, asset: `aelios-${name.replaceAll("/", "_")}`, sha256: sha256(bytes), size: bytes.length };
     });
 }
 
@@ -129,6 +129,20 @@ export function signBundle(bytes, key) {
 /** Vars that `npm run deploy` writes for one deployment. A bundle must never carry another deploy's values. */
 export const DEPLOY_VARS = ["AELIOS_BUILD_COMMIT", "AELIOS_BUILD_REPO", "AELIOS_BUILD_WORKER", "AELIOS_UPDATE_SOURCE",
   "CLOUDFLARE_ACCOUNT_ID"];
+
+/** Script settings wrangler sends with every upload, under the names its upload metadata uses. */
+export function scriptSettings(config) {
+  const settings = {
+    observability: config.observability,
+    cache_options: config.cache,
+    limits: config.limits,
+    placement: config.placement,
+    logpush: config.logpush,
+    tail_consumers: config.tail_consumers
+  };
+  return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined && value !== null &&
+    !(typeof value === "object" && !Array.isArray(value) && !Object.keys(value).length)));
+}
 
 export function bundleVars(vars) {
   return Object.fromEntries(Object.entries(vars ?? {}).filter(([name]) => !DEPLOY_VARS.includes(name)));
@@ -215,17 +229,20 @@ async function main() {
       compatibility_flags: config.compatibility_flags ?? [],
       crons: config.triggers?.crons ?? [],
       vars: bundleVars(config.vars),
-      bindings: requiredBindings(config)
+      bindings: requiredBindings(config),
+      settings: scriptSettings(config),
+      version_metadata: config.version_metadata?.binding ?? null
     },
     migrations: statSync(migrationsDir, { throwIfNoEntry: false }) ? migrationFiles(migrationsDir) : [],
-    modules
+    modules: modules.map(({ bytes: _bytes, ...entry }) => entry)
   };
   const bytes = Buffer.from(JSON.stringify(bundle));
   const digest = sha256(bytes);
   mkdirSync(options.out, { recursive: true });
-  const files = [[BUNDLE_NAME, bytes], [SIGNATURE_NAME, signBundle(bytes, key)]];
+  const files = [[BUNDLE_NAME, bytes], [SIGNATURE_NAME, signBundle(bytes, key)], ...modules.map(m => [m.asset, m.bytes])];
   for (const [name, content] of files) writeFileSync(join(options.out, name), content);
-  console.log(`${BUNDLE_NAME}: ${release.tag} ${commit.slice(0, 12)}, ${(bytes.length / 1024 / 1024).toFixed(2)} MB, sha256 ${digest}, signed`);
+  const total = modules.reduce((sum, m) => sum + m.size, 0);
+  console.log(`${BUNDLE_NAME}: ${release.tag} ${commit.slice(0, 12)}, manifest ${(bytes.length / 1024).toFixed(0)} KB (sha256 ${digest.slice(0, 16)}), ${modules.length} module(s) ${(total / 1024 / 1024).toFixed(2)} MB, signed`);
   console.log(`Written to ${relative(root, options.out) || "."}`);
   if (options.publish) await publish(release, files);
 }

@@ -121,11 +121,8 @@ export const ADMIN_BODY_START = `<body>
           @keydown.escape="deploymentCloudflareOpen = false" role="dialog" :aria-label="L('设置一键更新', 'Set up one-click updates')"
           style="position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(400px, calc(100vw - 24px)); padding: 12px; font-size: 13px; display: grid; gap: 8px">
           <p x-text="deploymentUpdateHint()"></p>
-          <label class="block"><span class="label" x-text="L('Cloudflare 账户 ID', 'Cloudflare account ID')"></span>
-            <input x-model="deploymentCloudflare.accountId" class="field" autocomplete="off" spellcheck="false" placeholder="0123…cdef"></label>
-          <label class="block"><span class="label" x-text="L('Worker 名', 'Worker name')"></span>
-            <input x-model="deploymentCloudflare.worker" class="field" autocomplete="off" spellcheck="false" placeholder="companion-memory-proxy"></label>
-          <label class="block"><span class="label" x-text="L('API 令牌（Workers Scripts 和 D1：Edit）', 'API token (Workers Scripts and D1: Edit)')"></span>
+          <a class="btn" :href="deploymentCloudflare.tokenPage" target="_blank" rel="noopener noreferrer" x-text="L('去 Cloudflare 拿钥匙', 'Get a token from Cloudflare')"></a>
+          <label class="block"><span class="label" x-text="L('粘贴钥匙', 'Paste the token')"></span>
             <input x-model="deploymentCloudflare.token" type="password" class="field" autocomplete="off" spellcheck="false"
               :placeholder="deploymentCloudflare.tokenFromSecret ? L('已用 Worker Secret 里的令牌', 'Using the token from Worker secrets') : (deploymentCloudflare.hasToken ? L('已保存，留空不改', 'Saved. Leave empty to keep it') : '')"></label>
           <div class="flex gap-2">

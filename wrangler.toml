@@ -29,6 +29,10 @@ crons = ["10 20 * * *"]
 [ai]
 binding = "AI"
 
+# Which version is running: the /admin one-click update finds this Worker by it (src/release/install.ts).
+[version_metadata]
+binding = "CF_VERSION"
+
 [vars]
 # Deployment defaults. Everything here can be overridden from /admin/gateway
 # without touching Cloudflare Variables; the page shows these values as hints.

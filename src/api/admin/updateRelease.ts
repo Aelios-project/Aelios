@@ -6,10 +6,10 @@
 import { authenticate } from "../../auth/apiKey";
 import { object } from "../../gateway/config";
 import {
-  type Bundle, compareTags, embeddedRelease, fetchBundle, type LatestRelease, latestRelease, ReleaseFailure,
+  type Installable, compareTags, embeddedRelease, fetchBundle, type LatestRelease, latestRelease, ReleaseFailure,
   releasePublicKeys
 } from "../../release/bundle";
-import { type CloudflareTarget, installBundle, validAccount, validWorker, workerBindings } from "../../release/install";
+import { type CloudflareTarget, findWorker, installBundle, validAccount, validWorker } from "../../release/install";
 import type { Env } from "../../types";
 import { json } from "../../utils/json";
 import { sealSecret, unsealSecret } from "../../utils/sealedSecret";
@@ -19,6 +19,10 @@ export const RELEASE_CONFIG_PATH = "/api/admin/update/cloudflare";
 const LOCK_MS = 5 * 60_000;
 const VERSION_CACHE_SECONDS = 180;
 const ROW = "default";
+/** Cloudflare's token page with only Workers Scripts and D1 (Edit) ticked; the user picks the account and clicks Create. */
+export const TOKEN_PAGE = "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=" +
+  encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }, { key: "d1", type: "edit" }])) +
+  "&name=" + encodeURIComponent("Aelios update");
 
 type Saved = {
   account_id: string | null; worker: string | null; token_enc: string | null;
@@ -54,20 +58,34 @@ async function savedRow(env: Env): Promise<Saved | null> {
   return env.DB.prepare("SELECT * FROM admin_release_update WHERE id=?").bind(ROW).first<Saved>();
 }
 
-async function target(request: Request, env: Env, key: string, saved: Saved | null): Promise<CloudflareTarget | null> {
-  const accountId = saved?.account_id || env.CLOUDFLARE_ACCOUNT_ID?.trim();
-  const worker = saved?.worker || env.AELIOS_WORKER_NAME?.trim() || workerFromHost(request);
-  if (!validAccount(accountId) || !validWorker(worker)) return null;
-  const token = env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() ||
-    (saved?.token_enc ? await unsealSecret(key, sealContext(accountId, worker), saved.token_enc) : null);
-  return token ? { accountId: accountId.toLowerCase(), worker, token } : null;
+/** Where to install and with which token: what was saved, or the token in AELIOS_UPDATE_CLOUDFLARE_TOKEN. */
+async function target(env: Env, key: string, saved: Saved | null): Promise<CloudflareTarget | null> {
+  const secret = env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim();
+  if (validAccount(saved?.account_id) && validWorker(saved?.worker)) {
+    const token = secret || (saved.token_enc ? await unsealSecret(key, sealContext(saved.account_id, saved.worker), saved.token_enc) : null);
+    if (token) return { accountId: saved.account_id.toLowerCase(), worker: saved.worker, token };
+  }
+  return secret ? { accountId: "", worker: "", token: secret } : null;
 }
 
-/** A newer release than the one running, or any release when this build does not know its own. */
+/** The target with its account and Worker found from the token, checked against the version running here. */
+async function located(request: Request, env: Env, t: CloudflareTarget): Promise<CloudflareTarget> {
+  const versionId = env.CF_VERSION?.id;
+  if (!versionId) throw new ReleaseFailure("version_unknown");
+  const found = await findWorker(t.token, versionId, [t.worker, ...likelyNames(request, env)].filter(Boolean));
+  if (!found) throw new ReleaseFailure("worker_not_found");
+  return { ...t, ...found };
+}
+
+/** A newer release than the one running, or any plain version when this build does not know its own. */
 function isNewer(latest: string, current: string | undefined): boolean {
-  if (!current) return true;
-  if (latest === current) return false;
-  return compareTags(latest, current) !== -1;
+  if (!current) return compareTags(latest, latest) === 0;
+  return compareTags(latest, current) === 1;
+}
+
+/** The names this Worker most likely has, tried first when looking for it with a token. */
+function likelyNames(request: Request, env: Env): string[] {
+  return [env.AELIOS_WORKER_NAME?.trim(), workerFromHost(request), "companion-memory-proxy"].filter((name): name is string => Boolean(name));
 }
 
 async function lock(env: Env, attempt: string): Promise<boolean> {
@@ -85,7 +103,7 @@ async function finish(env: Env, attempt: string, reason: string | null, targetTa
 }
 
 /** Installs on this Worker only after its own D1 shows the attempt id that was just written to it. */
-function installHere(t: CloudflareTarget, bundle: Bundle, attempt: string): Promise<string | null> {
+function installHere(t: CloudflareTarget, bundle: Installable, attempt: string): Promise<string | null> {
   return installBundle(t, bundle, {
     // The attempt id was just written through this Worker's own D1 binding. Reading it back through the
     // API proves the account, Worker name and database all belong to the Worker answering this request.
@@ -127,7 +145,7 @@ async function status(request: Request, env: Env, ctx: ExecutionContext, key: st
   if (saved?.last_reason && saved.last_target === latest && saved.last_reason !== "schedules_failed") {
     return { ...withLatest, state: "failed", reason: saved.last_reason, ...(saved.last_detail ? { detail: saved.last_detail } : {}) };
   }
-  if (!await target(request, env, key, saved)) return { ...withLatest, state: "setup" };
+  if (!await target(env, key, saved)) return { ...withLatest, state: "setup" };
   return { ...withLatest, state: "available" };
 }
 
@@ -135,7 +153,7 @@ async function update(request: Request, env: Env, key: string, upstream: Upstrea
   const current = embeddedRelease();
   const base = { mode: "release", currentVersion: current?.tag ?? null };
   const saved = await savedRow(env);
-  const t = await target(request, env, key, saved);
+  const t = await target(env, key, saved);
   if (!t) return { ...base, state: "setup" };
   const attempt = crypto.randomUUID();
   if (!await lock(env, attempt)) return { ...base, state: "deploying" };
@@ -147,7 +165,7 @@ async function update(request: Request, env: Env, key: string, upstream: Upstrea
       return { ...base, state: "current", latestVersion: latest.tag };
     }
     const bundle = await fetchBundle(latest);
-    const warning = await installHere(t, bundle, attempt);
+    const warning = await installHere(await located(request, env, t), bundle, attempt);
     await finish(env, attempt, warning, bundle.tag);
     return { ...base, state: "deploying", reason: warning ?? "awaiting_live_release", latestVersion: bundle.tag };
   } catch (error) {
@@ -167,15 +185,19 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
+/**
+ * The one-click update's setup: a token, nothing else. GET says whether one is kept, POST keeps a
+ * token once it finds this very Worker (its live version is the one running here), DELETE drops it.
+ */
 async function config(request: Request, env: Env, key: string): Promise<Response> {
   const headers = { "cache-control": "no-store" };
   const saved = await savedRow(env);
   if (request.method === "GET") {
     return json({
-      accountId: saved?.account_id || (validAccount(env.CLOUDFLARE_ACCOUNT_ID?.trim()) ? env.CLOUDFLARE_ACCOUNT_ID?.trim() : ""),
-      worker: saved?.worker || env.AELIOS_WORKER_NAME?.trim() || workerFromHost(request) || "",
+      worker: saved?.worker || "",
       hasToken: Boolean(env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() || saved?.token_enc),
-      tokenFromSecret: Boolean(env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim())
+      tokenFromSecret: Boolean(env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim()),
+      tokenPage: TOKEN_PAGE
     }, { headers });
   }
   if (request.method === "DELETE") {
@@ -186,29 +208,20 @@ async function config(request: Request, env: Env, key: string): Promise<Response
     return json({ error: "Use GET, POST or DELETE" }, { status: 405, headers: { ...headers, allow: "GET, POST, DELETE" } });
   }
   const body = await readBody(request);
-  const accountId = typeof body.accountId === "string" ? body.accountId.trim().toLowerCase() : "";
-  const worker = typeof body.worker === "string" ? body.worker.trim() : "";
-  const given = typeof body.token === "string" ? body.token.trim() : "";
-  if (!validAccount(accountId)) return json({ error: "account_invalid" }, { status: 400, headers });
-  if (!validWorker(worker)) return json({ error: "worker_invalid" }, { status: 400, headers });
-  // Keep the saved token when only the account or Worker name changes.
-  const previous = saved?.token_enc && saved.account_id && saved.worker
-    ? await unsealSecret(key, sealContext(saved.account_id, saved.worker), saved.token_enc) : null;
-  const token = given || env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() || previous;
-  if (!token || /\s/.test(token) || token.length > 200) return json({ error: "token_invalid" }, { status: 400, headers });
+  const token = (typeof body.token === "string" ? body.token.trim() : "") || env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() || "";
+  if (!/^[\w-]{30,200}$/.test(token)) return json({ error: "token_invalid" }, { status: 400, headers });
+  let found: CloudflareTarget;
   try {
-    await workerBindings({ accountId, worker, token });
+    found = await located(request, env, { accountId: "", worker: "", token });
   } catch (error) {
-    const reason = error instanceof ReleaseFailure ? error.message : "cloudflare_unavailable";
-    return json({ error: reason }, { status: 400, headers });
+    return json({ error: error instanceof ReleaseFailure ? error.message : "cloudflare_unavailable" }, { status: 400, headers });
   }
-  const sealed = given || (!env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() && previous)
-    ? await sealSecret(key, sealContext(accountId, worker), token) : null;
+  const sealed = env.AELIOS_UPDATE_CLOUDFLARE_TOKEN?.trim() ? null : await sealSecret(key, sealContext(found.accountId, found.worker), token);
   await env.DB.prepare(`INSERT INTO admin_release_update (id, account_id, worker, token_enc, updated_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id, worker=excluded.worker, token_enc=excluded.token_enc,
     updated_at=excluded.updated_at, last_reason=NULL, last_target=NULL, last_detail=NULL`)
-    .bind(ROW, accountId, worker, sealed, Date.now()).run();
-  return json({ saved: true, accountId, worker }, { headers });
+    .bind(ROW, found.accountId, found.worker, sealed, Date.now()).run();
+  return json({ saved: true, worker: found.worker }, { headers });
 }
 
 export async function handleReleaseUpdate(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

@@ -393,7 +393,7 @@ upsertVarFromEnvironment("AELIOS_BUILD_COMMIT", build.commit);
 upsertVarFromEnvironment("AELIOS_BUILD_REPO", build.repo);
 upsertVarFromEnvironment("AELIOS_BUILD_WORKER", build.workerName);
 // Deploys that Workers Builds did not make have no GitHub repository to update from. They update
-// from release bundles on the upstream instead (see docs/deploy-without-github.md).
+// from release bundles on the upstream instead (src/api/admin/updateRelease.ts).
 upsertVarFromEnvironment("AELIOS_UPDATE_SOURCE", workersBuild ? "" : "release");
 if (workersBuild) {
   console.log(`Aelios update source: ${build.repo || "GitHub repository unavailable"} at ${build.commit.slice(0, 12) || "production main commit unavailable"}.`);

@@ -7,7 +7,7 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
     deploymentUpdateAwaiting: '',
     deploymentCloudflareOpen: false,
     deploymentCloudflareBusy: false,
-    deploymentCloudflare: { accountId: '', worker: '', token: '', hasToken: false, tokenFromSecret: false },
+    deploymentCloudflare: { token: '', hasToken: false, tokenFromSecret: false, tokenPage: '' },
     deploymentCloudflareReasons: ['cloudflare_permission', 'worker_not_found', 'worker_mismatch'],
     deploymentUpdateBusy() {
       return ['starting', 'deploying', 'connecting'].includes(this.deploymentUpdate.state);
@@ -35,13 +35,14 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       const reason = u.reason;
       const detail = u.detail ? ' (' + u.detail + ')' : '';
       const v = this.deploymentUpdateVersions();
-      if (u.state === 'setup') return v + this.L('填一次 Cloudflare 账户 ID、Worker 名和 API 令牌，以后点一下就能更新。', 'Enter your Cloudflare account ID, Worker name and API token once, then update with one click.');
+      if (u.state === 'setup') return v + this.L('第一次要一把 Cloudflare 钥匙：点按钮去 Cloudflare，选账号，点「创建」，复制粘回来。', 'The first time it needs a Cloudflare token: open Cloudflare with the button, pick the account, click Create, paste it back.');
       if (reason === 'release_unconfirmed') return this.L('新版本已经发布，但还没确认 Worker 换上，刷新页面看看。', 'Deployed, but the Worker hasn’t confirmed the new version yet. Reload to check.');
       if (reason === 'awaiting_live_release') return this.L('新版本已经发布，等 Worker 换上', 'Deployed. Waiting for the Worker to serve it');
       if (reason === 'schedules_failed') return this.L('新版本已上线，但定时任务没更新成功，请到 Cloudflare 的 Triggers 里核对。', 'The new version is live, but its cron triggers could not be updated. Check Triggers in Cloudflare.');
       if (reason === 'cloudflare_permission') return this.L('Cloudflare 令牌权限不够：需要 Workers Scripts 和 D1 两项的 Edit 权限。', 'The Cloudflare token needs Edit on Workers Scripts and D1.') + detail;
-      if (reason === 'worker_not_found') return this.L('在这个账户里找不到这个 Worker，请检查账户 ID 和 Worker 名。', 'No Worker by that name in this account. Check the account ID and Worker name.');
-      if (reason === 'worker_mismatch') return this.L('填的 Worker 不是当前这个（数据库对不上），请检查 Worker 名。', 'That Worker is not this one (its database differs). Check the Worker name.');
+      if (reason === 'worker_not_found') return this.L('这把钥匙看不到这个 Aelios：建钥匙时选它所在的账号。', 'This token cannot see this Aelios. Create it on the account it runs in.');
+      if (reason === 'version_unknown') return this.L('这一版还不能一键更新，先按 README 手动部署一次。', 'This version cannot update itself yet. Deploy once by hand as the README describes.');
+      if (reason === 'worker_mismatch') return this.L('找到的 Worker 和这个的数据库对不上，什么都没改。', 'The Worker found does not use this database. Nothing was changed.');
       if (reason === 'release_unavailable' || reason === 'cloudflare_unavailable') return this.L('暂时连不上发布源或 Cloudflare，请稍后重试。', 'The release source or Cloudflare can’t be reached right now. Try again later.');
       if (reason === 'release_incomplete') return this.L('最新发布里没有可安装的包，等作者补上。', 'The latest release has no installable bundle yet.');
       if (reason === 'signature_invalid') return this.L('下载的包签名对不上，可能被人改过，什么都没改。请告诉作者。', 'The download’s signature does not match, so it may have been tampered with. Nothing was changed. Tell the author.');
@@ -99,7 +100,7 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       this.deploymentCloudflareOpen = true;
       try {
         const result = await this.request('/api/admin/update/cloudflare', { headers: { Authorization: 'Bearer ' + this.savedApiKey }, cache: 'no-store' });
-        this.deploymentCloudflare = { ...this.deploymentCloudflare, accountId: result.accountId || '', worker: result.worker || '',
+        this.deploymentCloudflare = { ...this.deploymentCloudflare, tokenPage: result.tokenPage || '',
           hasToken: Boolean(result.hasToken), tokenFromSecret: Boolean(result.tokenFromSecret), token: '' };
       } catch { /* the form still works empty */ }
     },
@@ -109,7 +110,7 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       try {
         await this.request('/api/admin/update/cloudflare', {
           method: 'POST', headers: { Authorization: 'Bearer ' + this.savedApiKey },
-          body: JSON.stringify({ accountId: form.accountId.trim(), worker: form.worker.trim(), token: form.token.trim() })
+          body: JSON.stringify({ token: form.token.trim() })
         });
         this.deploymentCloudflare = { ...form, token: '', hasToken: true };
         this.deploymentCloudflareOpen = false;
@@ -119,11 +120,10 @@ export const ADMIN_SCRIPT_DEPLOYMENT_UPDATE = `    deploymentUpdate: { state: 'o
       } catch (error) {
         const code = String(error && error.message || '');
         const messages = {
-          account_invalid: this.L('账户 ID 是 32 位十六进制。', 'The account ID is 32 hex characters.'),
-          worker_invalid: this.L('Worker 名只能有小写字母、数字、- 和 _。', 'Worker names use lowercase letters, digits, - and _.'),
-          token_invalid: this.L('请填 API 令牌。', 'Enter an API token.'),
+          token_invalid: this.L('这不像 Cloudflare 的钥匙：建好后点「复制」，整串粘进来。', 'That does not look like a Cloudflare token. Copy it whole and paste it.'),
+          version_unknown: this.L('这一版还不能一键更新，先按 README 手动部署一次。', 'This version cannot update itself yet. Deploy once by hand as the README describes.'),
           cloudflare_permission: this.L('令牌权限不够：需要 Workers Scripts 和 D1 两项的 Edit 权限。', 'The token needs Edit on Workers Scripts and D1.'),
-          worker_not_found: this.L('在这个账户里找不到这个 Worker。', 'No Worker by that name in this account.')
+          worker_not_found: this.L('这把钥匙看不到这个 Aelios：建钥匙时选它所在的账号。', 'This token cannot see this Aelios. Create it on the account it runs in.')
         };
         const known = Object.keys(messages).find(name => code.includes(name));
         this.notify(known ? messages[known] : this.L('没能连上 Cloudflare，请重试。', 'Couldn’t reach Cloudflare. Try again.'));

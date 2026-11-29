@@ -4,4 +4,5 @@
 // that someone else changed cannot install anything. To move to a new key, ship a release that lists
 // both keys and is signed with the old one, then sign later releases with the new one.
 export const RELEASE_PUBLIC_KEYS: readonly string[] = [
+  "4/zGMQBS1afDbn0tKwesjs5LRcJYQdqMntqpUYkscEY="
 ];

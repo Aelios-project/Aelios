@@ -18,10 +18,12 @@ export interface Env {
   AELIOS_UPSTREAM_URL?: string;
   /** "release": update from release bundles on the upstream instead of through GitHub. */
   AELIOS_UPDATE_SOURCE?: string;
-  /** Cloudflare API token for release updates (Workers Scripts and D1, Edit). Overrides the one saved in /admin. */
+  /** Cloudflare API token for release updates (Workers Scripts and D1, Edit), instead of pasting one in /admin. */
   AELIOS_UPDATE_CLOUDFLARE_TOKEN?: string;
-  /** Name of this Worker in Cloudflare, for release updates. */
+  /** Name to try first when the one-click update looks for this Worker with a token. */
   AELIOS_WORKER_NAME?: string;
+  /** Which version is running (wrangler.toml [version_metadata]); the one-click update finds this Worker by it. */
+  CF_VERSION?: WorkerVersionMetadata;
   PUBLIC_MODEL_NAME?: string;
   CHAT_MODEL?: string;
   DEFAULT_UPSTREAM_MODEL?: string;

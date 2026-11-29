@@ -1,13 +1,14 @@
 import { strict as assert } from "node:assert";
-import { generateKeyPairSync, type KeyObject, sign, timingSafeEqual } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject, sign, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { compareTags, parseBundle, ReleaseFailure, verifySignature } from "../src/release/bundle";
+import { compareTags, type Installable, parseBundle, ReleaseFailure, verifySignature } from "../src/release/bundle";
 import { versionForm } from "../src/release/install";
 import { RELEASE_PUBLIC_KEYS } from "../src/release/publicKey";
+import { TOKEN_PAGE } from "../src/api/admin/updateRelease";
 import worker from "../src/index";
 
 Object.assign(crypto.subtle, { timingSafeEqual });
@@ -21,10 +22,17 @@ const download = "https://git.dan9.si/Aelios-project/Aelios/releases/download/v0
 const oldCommit = "a".repeat(40);
 const newCommit = "b".repeat(40);
 
+const moduleCode = "export default { fetch() { return new Response('v0.2.0'); } };";
+const entry = (name: string, code: string, type = "esm") => ({
+  name, type, asset: `aelios-${name.replaceAll("/", "_")}`, size: Buffer.byteLength(code),
+  sha256: createHash("sha256").update(code).digest("hex")
+});
+const settings = { observability: { enabled: true, logs: { enabled: true, invocation_logs: true } }, cache_options: { enabled: true } };
+
 function makeBundle(overrides: Record<string, unknown> = {}) {
   return {
     format: "aelios-worker-bundle",
-    version: 1,
+    version: 2,
     tag: "v0.2.0",
     commit: newCommit,
     built_at: "2026-11-28T00:00:00.000Z",
@@ -36,13 +44,15 @@ function makeBundle(overrides: Record<string, unknown> = {}) {
       crons: ["10 20 * * *"],
       vars: { CHAT_MODEL: "deepseek/deepseek-v4-pro", MEMORY_TOP_K: "50" },
       bindings: [{ type: "d1", name: "DB" }, { type: "vectorize", name: "VECTORIZE" }, { type: "queue", name: "MEMORY_QUEUE" },
-        { type: "ai", name: "AI" }]
+        { type: "ai", name: "AI" }],
+      settings,
+      version_metadata: "CF_VERSION"
     },
     migrations: [
       { name: "0001_first.sql", sql: "CREATE TABLE first_table (id INTEGER);" },
       { name: "0002_second.sql", sql: "CREATE TABLE second_table (id INTEGER);\nCREATE INDEX second_idx ON second_table(id)" }
     ],
-    modules: [{ name: "index.js", type: "esm", content: "export default { fetch() { return new Response('v0.2.0'); } };" }],
+    modules: [entry("index.js", moduleCode)],
     ...overrides
   };
 }
@@ -51,10 +61,11 @@ const releaseKey = generateKeyPairSync("ed25519");
 const releasePublic = releaseKey.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
 
 function setup(t: TestContext, options: { release?: string | null; keys?: boolean } = {}) {
-  if (options.keys !== false) {
-    (RELEASE_PUBLIC_KEYS as string[]).push(releasePublic);
-    t.after(() => { (RELEASE_PUBLIC_KEYS as string[]).splice(0); });
-  }
+  // Trust only the test key here (or no key at all), and give the real list back afterwards.
+  const trusted = RELEASE_PUBLIC_KEYS as string[];
+  const original = [...trusted];
+  trusted.splice(0, trusted.length, ...(options.keys === false ? [] : [releasePublic]));
+  t.after(() => { trusted.splice(0, trusted.length, ...original); });
   const sqlite = new DatabaseSync(":memory:");
   for (const file of ["0034_admin_deployment_update.sql", "0035_admin_deployment_github.sql",
     "0037_admin_deployment_sync.sql", "0038_admin_release_update.sql"]) {
@@ -81,11 +92,14 @@ function setup(t: TestContext, options: { release?: string | null; keys?: boolea
   if (release) Object.assign(globalThis, { __AELIOS_RELEASE__: { tag: release, commit: oldCommit } });
   t.after(() => { delete (globalThis as Record<string, unknown>).__AELIOS_RELEASE__; });
 
-  const env: any = { DB: db, CHATBOX_API_KEY: "owner-test", DEBUG_API_KEY: "debug-test" };
+  const env: any = { DB: db, CHATBOX_API_KEY: "owner-test", DEBUG_API_KEY: "debug-test", CF_VERSION: { id: "version-1", tag: "" } };
   const calls: string[] = [];
   const mock = {
     latest: "v0.2.0",
     bundleText: JSON.stringify(makeBundle()),
+    moduleText: moduleCode,
+    liveVersion: "version-1",
+    accountsStatus: 200,
     signature: "",
     signer: releaseKey.privateKey as KeyObject,
     releaseStatus: 200,
@@ -97,7 +111,8 @@ function setup(t: TestContext, options: { release?: string | null; keys?: boolea
       { type: "ai", name: "AI" },
       { type: "secret_text", name: "CHATBOX_API_KEY" },
       { type: "plain_text", name: "CHAT_MODEL", text: "custom/model" },
-      { type: "plain_text", name: "CLOUDFLARE_ACCOUNT_ID", text: account }
+      { type: "plain_text", name: "CLOUDFLARE_ACCOUNT_ID", text: account },
+      { type: "version_metadata", name: "CF_VERSION" }
     ] as Record<string, unknown>[],
     marker: null as string | null,
     uploadStatus: 200,
@@ -118,16 +133,28 @@ function setup(t: TestContext, options: { release?: string | null; keys?: boolea
       if (mock.releaseStatus !== 200) return new Response("down", { status: mock.releaseStatus });
       return Response.json({ tag_name: mock.latest, assets: [
         { name: "aelios-worker.json", browser_download_url: `${download}/aelios-worker.json` },
-        { name: "aelios-worker.json.sig", browser_download_url: `${download}/aelios-worker.json.sig` }
+        { name: "aelios-worker.json.sig", browser_download_url: `${download}/aelios-worker.json.sig` },
+        { name: "aelios-index.js", browser_download_url: `${download}/aelios-index.js` }
       ] });
     }
+    if (url === `${download}/aelios-index.js`) return new Response(mock.moduleText);
     if (url === `${download}/aelios-worker.json`) return new Response(mock.bundleText);
     if (url === `${download}/aelios-worker.json.sig`) {
       return new Response(mock.signature || sign(null, Buffer.from(mock.bundleText), mock.signer).toString("base64"));
     }
+    if (url === "https://api.cloudflare.com/client/v4/accounts?per_page=50") {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer cf-token-0123456789abcdefghijklmnopqrstuv");
+      return reply([{ id: account }], mock.accountsStatus);
+    }
     if (!url.startsWith(cf)) throw new Error(`unexpected fetch ${url}`);
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer cf-token");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer cf-token-0123456789abcdefghijklmnopqrstuv");
     const path = url.slice(cf.length);
+    if (path === "/workers/scripts") return reply([{ id: "other-worker" }, { id: "companion" }]);
+    if (path === "/workers/scripts/other-worker/deployments") return reply({ deployments: [{ versions: [{ version_id: "someone", percentage: 100 }] }] });
+    if (path === "/workers/scripts/companion-memory-proxy/deployments") return reply(null, 404);
+    if (path === "/workers/scripts/companion/deployments" && method === "GET") {
+      return reply({ deployments: [{ versions: [{ version_id: mock.liveVersion, percentage: 100 }] }] });
+    }
     if (path === "/workers/scripts/companion/settings") return reply({ bindings: mock.bindings }, mock.settingsStatus);
     if (path === `/d1/database/${databaseId}/query`) {
       const sql = String(JSON.parse(String(init?.body)).sql);
@@ -161,7 +188,7 @@ function setup(t: TestContext, options: { release?: string | null; keys?: boolea
     return { status: response.status, body: await response.json() as any };
   };
   const request = (method = "GET", key?: string) => send("/api/admin/update", { method }, key);
-  const configure = (body: Record<string, unknown> = { accountId: account, worker: "companion", token: "cf-token" }) =>
+  const configure = (body: Record<string, unknown> = { token: "cf-token-0123456789abcdefghijklmnopqrstuv" }) =>
     send("/api/admin/update/cloudflare", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
   const tables = () => (sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map(row => row.name);
   const migrations = () => (sqlite.prepare("SELECT name FROM d1_migrations ORDER BY id").all() as { name: string }[]).map(row => row.name);
@@ -175,7 +202,9 @@ test("a release build asks for Cloudflare details before it can update itself", 
   const status = (await request()).body;
   assert.deepEqual(status, { mode: "release", state: "setup", currentVersion: "v0.1.0", latestVersion: "v0.2.0" });
   const form = (await send("/api/admin/update/cloudflare")).body;
-  assert.deepEqual(form, { accountId: "", worker: "companion", hasToken: false, tokenFromSecret: false });
+  assert.deepEqual(form, { worker: "", hasToken: false, tokenFromSecret: false, tokenPage: TOKEN_PAGE });
+  const page = new URL(form.tokenPage);
+  assert.deepEqual(JSON.parse(page.searchParams.get("permissionGroupKeys") ?? ""), [{ key: "workers_scripts", type: "edit" }, { key: "d1", type: "edit" }]);
   assert.equal((await request("POST")).body.state, "setup");
 });
 
@@ -187,24 +216,29 @@ test("deploys without a release fall back to the GitHub flow unless they ask for
   assert.deepEqual((await request()).body, { mode: "release", state: "setup", currentVersion: null, latestVersion: "v0.2.0" });
 });
 
-test("saving Cloudflare details checks them and never returns or stores the token in the clear", async t => {
-  const { mock, sqlite, send, configure, request } = setup(t);
-  assert.equal((await configure({ accountId: "nope", worker: "companion", token: "cf-token" })).body.error, "account_invalid");
-  assert.equal((await configure({ accountId: account, worker: "Bad Name", token: "cf-token" })).body.error, "worker_invalid");
-  mock.settingsStatus = 403;
+test("a pasted token is kept only once it finds this very Worker, and never in the clear", async t => {
+  const { env, mock, sqlite, send, configure, request } = setup(t);
+  assert.equal((await configure({ token: "short" })).body.error, "token_invalid");
+  mock.accountsStatus = 403;
   assert.equal((await configure()).body.error, "cloudflare_permission");
-  mock.settingsStatus = 404;
+  mock.accountsStatus = 200;
+  // No script in the account runs this version: another Worker is never picked.
+  mock.liveVersion = "version-elsewhere";
   assert.equal((await configure()).body.error, "worker_not_found");
-  mock.settingsStatus = 200;
-  assert.deepEqual((await configure()).body, { saved: true, accountId: account, worker: "companion" });
-  const row = sqlite.prepare("SELECT token_enc FROM admin_release_update").get() as { token_enc: string };
+  mock.liveVersion = "version-1";
+  const version = env.CF_VERSION;
+  delete env.CF_VERSION;
+  assert.equal((await configure()).body.error, "version_unknown");
+  env.CF_VERSION = version;
+  assert.deepEqual((await configure()).body, { saved: true, worker: "companion" });
+  const row = sqlite.prepare("SELECT account_id, worker, token_enc FROM admin_release_update").get() as { account_id: string; worker: string; token_enc: string };
+  assert.equal(row.account_id, account);
+  assert.equal(row.worker, "companion");
   assert.match(row.token_enc, /^v1\./);
-  assert.ok(!row.token_enc.includes("cf-token"));
+  assert.ok(!row.token_enc.includes("cf-token-0123456789"));
   const form = (await send("/api/admin/update/cloudflare")).body;
-  assert.deepEqual(form, { accountId: account, worker: "companion", hasToken: true, tokenFromSecret: false });
-  assert.ok(!JSON.stringify(form).includes("cf-token"));
-  // Changing only the Worker name keeps the saved token.
-  assert.equal((await configure({ accountId: account, worker: "companion", token: "" })).body.saved, true);
+  assert.deepEqual(form, { worker: "companion", hasToken: true, tokenFromSecret: false, tokenPage: TOKEN_PAGE });
+  assert.ok(!JSON.stringify(form).includes("cf-token-0123456789"));
   assert.equal((await request()).body.state, "available");
 });
 
@@ -218,6 +252,8 @@ test("an update uploads the version, migrates, deploys and fixes the crons, in t
     reason: "awaiting_live_release", latestVersion: "v0.2.0" });
   const steps = cloudflareCalls().slice(before).map(call => call.replace(`/d1/database/${databaseId}`, "/d1"));
   assert.deepEqual(steps, [
+    `GET cf/workers/scripts`,
+    `GET cf/workers/scripts/companion/deployments`,
     `GET cf/workers/scripts/companion/settings`,
     `POST cf/d1/query`,
     `POST cf/d1/query`,
@@ -238,9 +274,12 @@ test("an update uploads the version, migrates, deploys and fixes the crons, in t
   assert.equal(metadata.main_module, "index.js");
   assert.equal(metadata.compatibility_date, "2026-04-01");
   assert.deepEqual(metadata.keep_bindings, ["plain_text", "json", "secret_text", "secret_key"]);
+  assert.deepEqual(metadata.observability, settings.observability);
+  assert.deepEqual(metadata.cache_options, settings.cache_options);
   assert.deepEqual(metadata.bindings, [
     { type: "plain_text", name: "CHAT_MODEL", text: "deepseek/deepseek-v4-pro" },
     { type: "plain_text", name: "MEMORY_TOP_K", text: "50" },
+    { type: "version_metadata", name: "CF_VERSION" },
     { type: "inherit", name: "DB" },
     { type: "inherit", name: "VECTORIZE" },
     { type: "inherit", name: "MEMORY_QUEUE" },
@@ -286,6 +325,17 @@ test("a bundle changed after it was signed is refused", async t => {
   assert.equal(cloudflareCalls().length, before);
 });
 
+test("a module changed after the manifest was signed is refused before Cloudflare is touched", async t => {
+  const { mock, request, configure, cloudflareCalls } = setup(t);
+  await configure();
+  const before = cloudflareCalls().length;
+  mock.moduleText = moduleCode.replace("v0.2.0", "evil!!");
+  const result = (await request("POST")).body;
+  assert.equal(result.reason, "signature_invalid");
+  assert.equal(result.detail, "aelios-index.js");
+  assert.equal(cloudflareCalls().length, before);
+});
+
 test("without a release key nothing is offered or installed", async t => {
   const { request, configure, cloudflareCalls } = setup(t, { keys: false });
   await configure();
@@ -325,7 +375,8 @@ test("a release that needs a binding the Worker lacks changes nothing", async t 
   const result = (await request("POST")).body;
   assert.equal(result.reason, "bindings_missing");
   assert.equal(result.detail, "VECTORIZE (vectorize)");
-  assert.deepEqual(cloudflareCalls().slice(before), ["GET cf/workers/scripts/companion/settings"]);
+  assert.deepEqual(cloudflareCalls().slice(before), ["GET cf/workers/scripts", "GET cf/workers/scripts/companion/deployments",
+    "GET cf/workers/scripts/companion/settings"]);
   assert.deepEqual(migrations(), ["0001_first.sql"]);
 });
 
@@ -338,7 +389,7 @@ test("a rejected upload leaves the database and the live Worker as they were", a
   assert.equal(result.detail, "10000 denied");
   assert.deepEqual(migrations(), ["0001_first.sql"]);
   assert.ok(!tables().includes("second_table"));
-  assert.ok(!cloudflareCalls().some(call => call.includes("/deployments")));
+  assert.ok(!cloudflareCalls().some(call => call.startsWith("POST") && call.includes("/deployments")));
 });
 
 test("a Worker name that points at another database is caught before the upload", async t => {
@@ -399,21 +450,28 @@ test("bundles that would write outside their modules or lack an entry are reject
       (error: unknown) => error instanceof ReleaseFailure && error.message === "bundle_invalid" && error.detail === why);
   };
   check(makeBundle({ tag: "v9" }), "tag does not match the release");
-  check(makeBundle({ modules: [{ name: "../index.js", type: "esm", content: "" }] }), "modules");
-  check(makeBundle({ modules: [{ name: "other.js", type: "esm", content: "" }] }), "main module");
+  check(makeBundle({ modules: [entry("../index.js", "")] }), "modules");
+  check(makeBundle({ modules: [{ ...entry("index.js", ""), asset: "../../etc/passwd" }] }), "modules");
+  check(makeBundle({ modules: [{ ...entry("index.js", ""), sha256: "nope" }] }), "modules");
+  check(makeBundle({ modules: [entry("other.js", "")] }), "main module");
   check(makeBundle({ migrations: [{ name: "x'); DROP TABLE y; --.sql", sql: "" }] }), "migrations");
-  check(makeBundle({ version: 2 }), "bundle version 2");
-  const bundle = parseBundle(JSON.stringify(makeBundle({ modules: [
-    { name: "index.js", type: "esm", content: "export default {}" },
-    { name: "lib/q.wasm", type: "compiled_wasm", content: Buffer.from([0, 97, 115, 109]).toString("base64"), encoding: "base64" }
-  ] })), "v0.2.0");
+  check(makeBundle({ version: 1 }), "bundle version 1");
+  check({ ...makeBundle(), worker: { ...makeBundle().worker, settings: { unsafe: true } } }, "settings");
+  const parsed = parseBundle(JSON.stringify(makeBundle({ modules: [entry("index.js", "export default {}"),
+    entry("lib/q.wasm", "\0asm", "compiled_wasm")] })), "v0.2.0");
+  const bundle: Installable = { ...parsed, modules: [
+    { name: "index.js", type: "esm", bytes: new TextEncoder().encode("export default {}") },
+    { name: "lib/q.wasm", type: "compiled_wasm", bytes: new Uint8Array([0, 97, 115, 109]) }
+  ] };
   const form = versionForm(bundle, []);
   assert.equal((form.get("lib/q.wasm") as File).type, "application/wasm");
 });
 
 test("release bundles never carry one deployment's account or build vars", async () => {
   const scriptModule = "../scripts/release-bundle.mjs";
-  const { bundleVars, requiredBindings } = await import(scriptModule);
+  const { bundleVars, requiredBindings, scriptSettings } = await import(scriptModule);
+  assert.deepEqual(scriptSettings({ observability: { enabled: true }, cache: { enabled: true }, limits: undefined, placement: {} }),
+    { observability: { enabled: true }, cache_options: { enabled: true } });
   assert.deepEqual(bundleVars({ CHAT_MODEL: "x", CLOUDFLARE_ACCOUNT_ID: account, AELIOS_BUILD_COMMIT: oldCommit,
     AELIOS_UPDATE_SOURCE: "release" }), { CHAT_MODEL: "x" });
   assert.deepEqual(requiredBindings({ d1_databases: [{ binding: "DB" }], vectorize: [{ binding: "VECTORIZE" }],

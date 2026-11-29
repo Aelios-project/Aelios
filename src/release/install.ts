@@ -8,7 +8,7 @@
 // an account, a Worker name and a token, so an installer page can call it with the token a user pastes.
 // A first install would add creating the Worker and its D1, Vectorize and Queue before step 1.
 import { object } from "../gateway/config";
-import { type Bundle, type Migration, MODULE_CONTENT_TYPES, type Module, ReleaseFailure } from "./bundle";
+import { type Installable, type Migration, MODULE_CONTENT_TYPES, ReleaseFailure } from "./bundle";
 
 export const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 /** Binding types the Worker keeps from its current version without naming them. */
@@ -92,34 +92,86 @@ export async function workerBindings(t: CloudflareTarget): Promise<Binding[]> {
   }
 }
 
-function decode(module: Module): Blob {
-  const type = MODULE_CONTENT_TYPES[module.type];
-  if (module.encoding !== "base64") return new Blob([module.content], { type });
-  return new Blob([Uint8Array.from(atob(module.content), char => char.charCodeAt(0))], { type });
-}
-
 function plainBinding(name: string, value: unknown) {
   return typeof value === "string" ? { type: "plain_text", name, text: value } : { type: "json", name, json: value };
 }
 
-/** Multipart body for a Worker version: the bundle's code and vars, every other binding inherited. */
-export function versionForm(bundle: Bundle, current: Binding[]): FormData {
+/**
+ * Multipart body for a Worker version: the bundle's code, vars and script settings (observability,
+ * cache and the like, which wrangler sends with every upload), its version_metadata binding, and
+ * every other binding inherited.
+ */
+export function versionForm(bundle: Installable, current: Binding[]): FormData {
   const vars = Object.keys(bundle.worker.vars);
+  const own = bundle.worker.version_metadata;
   const inherited = current
-    .filter(binding => !KEPT_BINDING_TYPES.includes(binding.type) && !vars.includes(binding.name))
+    .filter(binding => !KEPT_BINDING_TYPES.includes(binding.type) && !vars.includes(binding.name) && binding.name !== own &&
+      binding.type !== "version_metadata")
     .map(binding => ({ type: "inherit", name: binding.name }));
   const metadata = {
+    ...bundle.worker.settings,
     main_module: bundle.worker.main_module,
     compatibility_date: bundle.worker.compatibility_date,
     compatibility_flags: bundle.worker.compatibility_flags,
-    bindings: [...Object.entries(bundle.worker.vars).map(([name, value]) => plainBinding(name, value)), ...inherited],
+    bindings: [...Object.entries(bundle.worker.vars).map(([name, value]) => plainBinding(name, value)),
+      ...(own ? [{ type: "version_metadata", name: own }] : []), ...inherited],
     keep_bindings: KEPT_BINDING_TYPES,
     annotations: { "workers/tag": bundle.tag.slice(0, 100), "workers/message": `Aelios ${bundle.tag} (${bundle.commit.slice(0, 12)})` }
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-  for (const module of bundle.modules) form.append(module.name, decode(module), module.name);
+  for (const module of bundle.modules) {
+    form.append(module.name, new Blob([module.bytes], { type: MODULE_CONTENT_TYPES[module.type] }), module.name);
+  }
   return form;
+}
+
+async function accountRequest<T>(token: string, path: string): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${CLOUDFLARE_API}${path}`, {
+      headers: { authorization: `Bearer ${token}` }, redirect: "manual", signal: AbortSignal.timeout(30_000)
+    });
+  } catch {
+    throw new CloudflareError(0, "network");
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok || !object(data) || data.success !== true) throw new CloudflareError(response.status, "");
+  return data.result as T;
+}
+
+/**
+ * The account and Worker whose live deployment is `versionId`, the version running this code. A
+ * user pastes only a token; this finds where it applies, and a token that cannot see this very
+ * Worker finds nothing rather than another Worker.
+ */
+export async function findWorker(token: string, versionId: string, preferred: string[]): Promise<{ accountId: string; worker: string } | null> {
+  const runs = async (accountId: string, worker: string) => {
+    try {
+      const result = await accountRequest<unknown>(token, `/accounts/${accountId}/workers/scripts/${worker}/deployments`);
+      const latest = object(result) && Array.isArray(result.deployments) ? result.deployments[0] : null;
+      return object(latest) && Array.isArray(latest.versions) &&
+        latest.versions.some(item => object(item) && item.version_id === versionId);
+    } catch (error) {
+      if (error instanceof CloudflareError && error.status === 404) return false;
+      throw error;
+    }
+  };
+  try {
+    const accounts = await accountRequest<unknown>(token, "/accounts?per_page=50");
+    for (const account of Array.isArray(accounts) ? accounts.filter(object) : []) {
+      if (!validAccount(account.id)) continue;
+      const names = preferred.filter(validWorker);
+      const listed = await accountRequest<unknown>(token, `/accounts/${account.id}/workers/scripts`).catch(() => []);
+      for (const script of Array.isArray(listed) ? listed.filter(object) : []) {
+        if (validWorker(script.id) && !names.includes(script.id)) names.push(script.id);
+      }
+      for (const worker of names.slice(0, 25)) if (await runs(account.id, worker)) return { accountId: account.id.toLowerCase(), worker };
+    }
+    return null;
+  } catch (error) {
+    throw cloudflareFailure(error, "cloudflare_unavailable");
+  }
 }
 
 function sameCrons(a: string[], b: string[]): boolean {
@@ -129,7 +181,7 @@ function sameCrons(a: string[], b: string[]): boolean {
 }
 
 /** Installs `bundle` on the Worker. Returns a warning when the code is live but the crons could not be updated. */
-export async function installBundle(t: CloudflareTarget, bundle: Bundle, options: InstallOptions = {}): Promise<string | null> {
+export async function installBundle(t: CloudflareTarget, bundle: Installable, options: InstallOptions = {}): Promise<string | null> {
   const current = await workerBindings(t);
   const missing = bundle.worker.bindings.filter(need => !current.some(have => have.name === need.name && have.type === need.type));
   if (missing.length) throw new ReleaseFailure("bindings_missing", missing.map(item => `${item.name} (${item.type})`).join(", "));
