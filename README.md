@@ -2,7 +2,7 @@
 
 **A long-term memory for your AI.** Switch windows, switch clients, and switch models while keeping one continuous memory.
 
-English | [简体中文](README.zh-CN.md) · QQ group `1091783659`
+English | [简体中文](README.zh-CN.md) 
 
 Aelios runs on Cloudflare Workers as a memory gateway. Your Chatbox, Claude Code, Codex, or custom agent connects to Aelios, and Aelios forwards the request to your model while recording conversations and bringing back relevant context on every turn.
 
