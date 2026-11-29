@@ -99,6 +99,10 @@ Test the loop by sending `"Please remember my test codeword is apple-star-0428."
 
 ## Updating to the latest version
 
+**Deployed without a GitHub repository** (straight from source with `npm run deploy`): **Update** at the top right of `/admin` installs the newest signed release from git.dan9.si, no GitHub involved. The first time it asks for a Cloudflare token (its button opens the right page: click Create, copy, paste back). Memories and settings stay.
+
+The rest of this section is for deployments built from a GitHub repository.
+
 Your repository stays on the commit you copied until you pull the upstream again. Every way below merges `main` from git.dan9.si into your `main`; Cloudflare then builds, runs `npm run deploy`, applies any new D1 migrations, and deploys.
 
 Your memories, settings, assistants, and secrets live inside your Cloudflare account. Keep runtime configuration inside `/admin` so updates never hit merge conflicts.

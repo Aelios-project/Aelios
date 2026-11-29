@@ -117,6 +117,19 @@ export const ADMIN_BODY_START = `<body>
           <p x-text="deploymentUpdateHint()"></p>
           <pre style="margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; user-select: all" x-text="(deploymentUpdate.manual || []).join('\\n')"></pre>
         </div>
+        <form x-show="deploymentCloudflareOpen" x-cloak class="deployment-update-cloudflare panel" @submit.prevent="saveDeploymentCloudflare()"
+          @keydown.escape="deploymentCloudflareOpen = false" role="dialog" :aria-label="L('设置一键更新', 'Set up one-click updates')"
+          style="position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(400px, calc(100vw - 24px)); padding: 12px; font-size: 13px; display: grid; gap: 8px">
+          <p x-text="deploymentUpdateHint()"></p>
+          <a class="btn" :href="deploymentCloudflare.tokenPage" target="_blank" rel="noopener noreferrer" x-text="L('去 Cloudflare 拿钥匙', 'Get a token from Cloudflare')"></a>
+          <label class="block"><span class="label" x-text="L('粘贴钥匙', 'Paste the token')"></span>
+            <input x-model="deploymentCloudflare.token" type="password" class="field" autocomplete="off" spellcheck="false"
+              :placeholder="deploymentCloudflare.tokenFromSecret ? L('已用 Worker Secret 里的令牌', 'Using the token from Worker secrets') : (deploymentCloudflare.hasToken ? L('已保存，留空不改', 'Saved. Leave empty to keep it') : '')"></label>
+          <div class="flex gap-2">
+            <button type="submit" class="btn btn-primary" :disabled="deploymentCloudflareBusy" x-text="L('保存并检查', 'Save and check')"></button>
+            <button type="button" class="btn" @click="deploymentCloudflareOpen = false" x-text="L('取消', 'Cancel')"></button>
+          </div>
+        </form>
       </div>
     </header>
 
