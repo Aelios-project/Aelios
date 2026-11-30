@@ -123,7 +123,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
         "Great for preferences, plans, people in their life, boundaries, habits, decisions, and corrections. " +
         "Write one clear, accurate, self-contained sentence in the user's own language (based only on what the user writes, not assistant replies; if mixed, use the language the user uses most) so it still makes sense months later. " +
         "If the result is needs_decision, inspect those memories before saving. Reuse an unchanged fact, pass replaces for an evidenced update, or save_new for an independent fact. " +
-        "Write only the current state and its important qualifiers in a replacement (up to 120 characters). The previous version stays in history. " +
+        "Write only the current state and its important qualifiers in a replacement (up to 200 characters). The previous version stays in history. " +
         "Use keep_moment instead for deeply meaningful quotes or turning points you never want summarized away. " +
         "Returns { data: { action, id, created, replaced } }, or candidates if a decision is needed.",
       annotations: {
