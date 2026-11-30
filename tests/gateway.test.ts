@@ -1121,6 +1121,39 @@ test("background model calls use the gateway the chats use", async () => {
   assert.equal(used[2], "pasted-gw");
 });
 
+test("background model calls on a provider AI Gateway does not know go to the AI REST API", async () => {
+  // 2026-11-30: with Muse Ember as the dream model, every dream and rolling-memory call came back 400 in ~60 ms.
+  const queries: any[] = [];
+  env.AI = { gateway: () => ({ run: async ({ query }: any) => {
+    queries.push(query);
+    return Response.json({ success: false, result: [], messages: [], error: [{ code: 2008, message: "Invalid provider" }] }, { status: 400 });
+  } }) };
+  env.CLOUDFLARE_ACCOUNT_ID = "c".repeat(32);
+  env.CLOUDFLARE_API_TOKEN = "cf-token";
+  env.AI_GATEWAY_ID = "her-gateway";
+  const sent: { url: string; headers: Record<string, string>; body: any }[] = [];
+  globalThis.fetch = async (url: any, init: any) => {
+    sent.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) });
+    return Response.json({ choices: [{ index: 0, message: { role: "assistant", content: "{}" }, finish_reason: "stop" }] });
+  };
+  const request = { model: "meta/muse-ember-1.0", messages: [{ role: "user", content: "hi" }], response_format: { type: "json_object" } };
+  const response = await callOpenAICompat(env, request as any);
+  assert.equal(response.status, 200);
+  assert.equal(queries.length, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, `https://api.cloudflare.com/client/v4/accounts/${"c".repeat(32)}/ai/v1/chat/completions`);
+  assert.equal(sent[0].headers.authorization, "Bearer cf-token");
+  assert.equal(sent[0].headers["cf-aig-gateway-id"], "her-gateway");
+  assert.deepEqual(sent[0].body, request);
+  // Any other 400 is the caller's and is passed on as it is.
+  env.AI = { gateway: () => ({ run: async () => Response.json({ error: { message: "bad" } }, { status: 400 }) }) };
+  assert.equal((await callOpenAICompat(env, request as any)).status, 400);
+  assert.equal(sent.length, 1);
+  delete env.AI_GATEWAY_ID;
+  delete env.CLOUDFLARE_ACCOUNT_ID;
+  delete env.CLOUDFLARE_API_TOKEN;
+});
+
 test("default thinking mode keeps the tool loop after an injected turn working on Anthropic's own line", async () => {
   // 2026-10-08: remember called right after a recalled turn, the continuation came back 400
   // "Invalid signature in thinking block. The block is bound to a different conversation".
