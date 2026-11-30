@@ -187,9 +187,30 @@ export function restRefused(status: number, text: string): "model" | "token" | "
   return null;
 }
 
+/**
+ * Whether AI Gateway does not know the model's provider (400 "Invalid provider"). Models Cloudflare sells itself
+ * under an author's name (meta/muse-ember-1.0 and the like) have no provider endpoint and are not on compat; the
+ * AI REST API, which reads that catalog, takes them.
+ */
+export function unknownProvider(status: number, text: string): boolean {
+  return status === 400 && /Invalid provider/i.test(text);
+}
+
+/** The same call on the AI REST API, for a gateway route whose provider AI Gateway does not know; null for others. */
+export function unifiedRoute(route: UpstreamRoute, protocol: Protocol, model: string): UpstreamRoute | null {
+  if (route.auth !== "bearer" && route.auth !== "cf-aig") return null;
+  const match = route.url.match(/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/([0-9a-f]{32})\/([^/]+)\//i);
+  if (!match || !model.includes("/")) return null;
+  return { url: `${restBase(match[1])}/${PATHS[protocol]}`, model, auth: "rest", gateway: match[2] };
+}
+
+/** Providers AI Gateway answered "Invalid provider" for in this isolate: their calls go to REST from then on. */
+const unknownProviders = new Set<string>();
+const providerOf = (model: string) => model.slice(0, Math.max(0, model.indexOf("/"))).toLowerCase();
+
 /** REST refusals learned in this isolate: the token (all of REST) or one catalog id at a time. */
 const restLearned = { token: false, models: new Set<string>() };
-export function forgetRestRefusals(): void { restLearned.token = false; restLearned.models.clear(); }
+export function forgetRestRefusals(): void { restLearned.token = false; restLearned.models.clear(); unknownProviders.clear(); }
 
 /** The CF token the way the route takes it; whatever another route had set is cleared first. */
 function setRouteAuth(headers: Headers, route: UpstreamRoute, token: string | undefined): void {
@@ -217,7 +238,8 @@ export function prepareGatewayRequest(env: Env, config: GatewayConfig, identity:
   if (!chatgpt && !token) throw new Error("Missing Worker secret CLOUDFLARE_API_TOKEN");
   const planned = chatgpt ?? routeFor(resolveUpstream(env, config), protocol, body.model);
   // Once REST has turned the token or this model down in this isolate, go straight to the provider endpoint.
-  const route = planned.fallback && (restLearned.token || restLearned.models.has(planned.model)) ? planned.fallback : planned;
+  const known = planned.fallback && (restLearned.token || restLearned.models.has(planned.model)) ? planned.fallback : planned;
+  const route = unknownProviders.has(providerOf(body.model)) ? unifiedRoute(known, protocol, body.model) ?? known : known;
   const headers = new Headers({
     "content-type": "application/json",
     accept: body.stream ? "text/event-stream" : "application/json"
@@ -321,6 +343,16 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
       for (const field of rejectedToolFields.get(route.url) ?? []) stripToolField(body, field);
       response = await send();
     }
+  }
+  // AI Gateway does not know the provider: a model Cloudflare sells itself, which only the AI REST API serves.
+  const unified = response.status === 400 ? unifiedRoute(route, protocol, prepared.requestedModel) : null;
+  if (unified && unknownProvider(response.status, await response.clone().text().catch(() => ""))) {
+    unknownProviders.add(providerOf(prepared.requestedModel));
+    console.warn("AI Gateway does not know this provider; using the AI REST API", { model: prepared.requestedModel });
+    route = unified;
+    setRouteAuth(headers, route, env.CLOUDFLARE_API_TOKEN);
+    body.model = route.model;
+    response = await send();
   }
   // A relay names one unknown field per 400, and a client can send several at once
   // (eager_input_streaming on every tool, cache_control on the last one). Learn in a

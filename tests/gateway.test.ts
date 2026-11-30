@@ -1056,6 +1056,45 @@ test("a token without Workers AI Read keeps Claude working on the provider endpo
   assert.match(calls[2].url, /\/her-gateway\/anthropic\/v1\/messages$/);
 });
 
+test("a provider AI Gateway does not know (meta/…) goes to the AI REST API, and skips the gateway from then on", async () => {
+  const acct = "c".repeat(32);
+  setConfig({ ...config(), upstream: { address: acct } });
+  env.AI_GATEWAY_ID = "her-gateway";
+  const mock = globalThis.fetch;
+  globalThis.fetch = async (url: any, init: any) => {
+    if (String(url).startsWith("https://gateway.ai.cloudflare.com/")) {
+      calls.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)), query: JSON.parse(init.body) });
+      return Response.json({ success: false, result: [], messages: [], error: [{ code: 2008, message: "Invalid provider" }] }, { status: 400 });
+    }
+    return mock(url, init);
+  };
+  const body = { model: "meta/muse-ember-1.0", messages: [{ role: "user", content: "Hi" }] };
+  const first = await run("/v1/chat/completions", body);
+  assert.equal(first.response.status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, `https://gateway.ai.cloudflare.com/v1/${acct}/her-gateway/compat/chat/completions`);
+  assert.equal(calls[1].url, `https://api.cloudflare.com/client/v4/accounts/${acct}/ai/v1/chat/completions`);
+  assert.equal(calls[1].query.model, "meta/muse-ember-1.0");
+  assert.equal(calls[1].headers.authorization, "Bearer cf-token");
+  assert.equal(calls[1].headers["cf-aig-gateway-id"], "her-gateway");
+  // Another model of the same provider goes straight to REST; other providers still try the gateway first.
+  await run("/v1/chat/completions", { ...body, model: "meta/muse-spark-1.0" });
+  assert.equal(calls.length, 3);
+  assert.match(calls[2].url, /api\.cloudflare\.com\/.*\/ai\/v1\/chat\/completions$/);
+  await run("/v1/responses", { model: "meta/muse-ember-1.0", input: "Hi" });
+  assert.equal(calls.length, 4);
+  assert.match(calls[3].url, /\/ai\/v1\/responses$/);
+  // A 400 for any other reason is the caller's, passed on as it came.
+  globalThis.fetch = async (url: any, init: any) => {
+    calls.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)), query: JSON.parse(init.body) });
+    return Response.json({ error: { message: "max_tokens too large" } }, { status: 400 });
+  };
+  const refused = await run("/v1/chat/completions", { ...body, model: "openai/gpt-5.1" });
+  assert.equal(refused.response.status, 400);
+  assert.equal(calls.length, 5);
+  globalThis.fetch = mock;
+});
+
 test("a refusal from the model itself is passed on, not retried elsewhere", async () => {
   setConfig({ ...config(), upstream: { address: "c".repeat(32) } });
   globalThis.fetch = async (url: any, init: any) => {
