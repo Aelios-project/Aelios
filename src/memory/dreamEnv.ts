@@ -53,10 +53,19 @@ export function readDreamMaxMessages(env: Env): number {
  * long to think and answer, so any route works. Workers AI is the exception: models such as gpt-oss
  * default to 256 tokens there, which cuts the JSON short, so they get a roomy limit instead.
  */
-export function dreamOutputLimit(env: Env, model: string): { max_tokens?: number } {
+export function dreamOutputLimit(env: Env, model: string): { max_tokens?: number; reasoning_effort?: string } {
   const set = readDreamMaxTokens(env);
-  if (set !== undefined) return { max_tokens: set };
-  return isWorkersAiModel(model) ? { max_tokens: WORKERS_AI_OUTPUT_LIMIT } : {};
+  const limit = set !== undefined ? { max_tokens: set } : isWorkersAiModel(model) ? { max_tokens: WORKERS_AI_OUTPUT_LIMIT } : {};
+  return isMuse(model) ? { ...limit, reasoning_effort: MUSE_BACKGROUND_EFFORT } : limit;
+}
+
+/**
+ * Muse always reasons, at "max" unless told otherwise, and the reasoning counts against max_tokens. On 2026-11-30 the
+ * diary's merge step spent all 8,000 tokens thinking and returned no text. Background work asks it to think less.
+ */
+const MUSE_BACKGROUND_EFFORT = "low";
+function isMuse(model: string): boolean {
+  return /^(?:workers-ai\/)?meta\/muse-/i.test(model.trim());
 }
 
 export function readDreamMemoryContextLimit(env: Env): number {

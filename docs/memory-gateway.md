@@ -9,7 +9,7 @@ Aelios 负责身份识别、单轮记忆召回与对话记录，客户端工具�
 | Worker | 原生协议入口、身份与主模型判定、单轮记忆注入、流式透传与响应头诊断 |
 | Cloudflare AI Gateway | Provider 路由（`author/model`）、BYOK 密钥托管、Unified Billing、限流与日志 |
 | Cloudflare Dynamic Routes | 预算、跨模型路由与上游回退（在 Cloudflare 控制台配置） |
-| Workers AI | 向量化（`@cf/baai/bge-m3`）、重排（`@cf/baai/bge-reranker-base`）、默认 Dream（`glm-4.7-flash`）与 Clef 判定 |
+| Workers AI | 向量化（`@cf/baai/bge-m3`）、重排（`@cf/baai/bge-reranker-base`）、默认 Dream（`gpt-oss-120b`）与 Clef 判定 |
 | Vectorize (`memo-kb`) | 按 `namespace` 隔离的 1024 维余弦向量索引 |
 | D1 (`companion_memory_proxy`) | 网关配置、原始对话、记忆、候选、日记、来源撤销表、ChatGPT 加密令牌 |
 | Queue (`companion-memory`) | 异步对话落库、白天整理窗口与后台手动 Dream |

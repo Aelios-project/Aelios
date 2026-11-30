@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { readPositiveInt, readString } from "./dreamUtils";
 
-export const DEFAULT_DREAM_MODEL = "workers-ai/@cf/zai-org/glm-4.7-flash";
+export const DEFAULT_DREAM_MODEL = "workers-ai/@cf/openai/gpt-oss-120b";
 export const WORKERS_AI_OUTPUT_LIMIT = 8000;
 export const MAX_OUTPUT_LIMIT = 65_536;
 
