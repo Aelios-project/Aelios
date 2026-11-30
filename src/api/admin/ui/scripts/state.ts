@@ -98,6 +98,7 @@ function memoryAdmin() {
 
     diaryDailies: [],
     diaryRewriting: '',
+    diaryFillDate: '',
     diaryWeeklies: [],
     diaryMonthlies: [],
     diaryExpanded: {},

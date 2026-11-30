@@ -24,6 +24,10 @@ export const ADMIN_TAB_DIARY = `      <!-- ===== 日记 ===== -->
               <span class="font-semibold" x-text="diaryWeeklies.length ? diaryWeeklies[0].title : ''"></span>
               <span class="link">${t("读周记 →", "Read the weekly →")}</span>
             </button>
+            <div x-show="diaryMode === 'daily'" class="panel flex flex-wrap items-center gap-2 px-4 py-3">
+              <label class="flex items-center gap-2 text-[13px] muted"><span>${t("补写哪天", "Write a missing day")}</span><input type="date" x-model="diaryFillDate" class="field field-sm"></label>
+              <button type="button" @click="rewriteDiary({ date: diaryFillDate }, true)" :disabled="!diaryFillDate || diaryRewriting !== ''" class="btn btn-sm" x-text="diaryRewriting && diaryRewriting === diaryFillDate ? L('写日记中，请保持页面打开…', 'Writing — keep this page open…') : L('写这天的日记', 'Write this day')"></button>
+            </div>
             <nav class="panel divide overflow-hidden" :aria-label="L('日记列表', 'Entries')">
               <template x-if="diaryListItems().length === 0">
                 <div class="empty" x-text="diaryMode === 'daily' ? L('还没有日记。', 'No journal entries yet.') : diaryMode === 'monthly' ? L('还没有月记。', 'No monthly summaries yet.') : L('还没有周记。', 'No weekly summaries yet.')"></div>

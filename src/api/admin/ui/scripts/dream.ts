@@ -66,9 +66,14 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
       };
       return (this.lang === 'en' ? en : zh)[reason] || error || reason || this.L('原因未知', 'Unknown reason');
     },
-    async rewriteDiary(entry) {
-      if (this.diaryRewriting) return;
-      if (!window.confirm(this.L('用 ' + entry.date + ' 的聊天原文重写这篇日记，现在的内容会被覆盖。继续？', 'Rewrite this entry from the ' + entry.date + ' transcript? The current text will be replaced.'))) return;
+    // A day with no entry yet (its writer failed that night) is written the same way, from the date picker.
+    async rewriteDiary(entry, fill = false) {
+      if (this.diaryRewriting || !entry.date) return;
+      const exists = !fill || this.diaryDailies.some((daily) => daily.date === entry.date);
+      const ask = !exists
+        ? this.L('用 ' + entry.date + ' 的聊天原文补写这天的日记。继续？', 'Write the ' + entry.date + ' entry from that day\u2019s transcript?')
+        : this.L('用 ' + entry.date + ' 的聊天原文重写这篇日记，现在的内容会被覆盖。继续？', 'Rewrite this entry from the ' + entry.date + ' transcript? The current text will be replaced.');
+      if (!window.confirm(ask)) return;
       const revision = this.spaceRevision;
       this.diaryRewriting = entry.date;
       try {
@@ -79,10 +84,11 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
         if (revision !== this.spaceRevision) return;
         const stats = (data.data && data.data.stats) || {};
         if (stats.ran) {
-          this.notify(this.L('日记已重写：', 'Entry rewritten: ') + entry.date);
+          this.notify((exists ? this.L('日记已重写：', 'Entry rewritten: ') : this.L('日记已补写：', 'Entry written: ')) + entry.date);
           await this.loadDiary();
+          if (!exists) this.openDiary('daily:' + entry.date);
         } else {
-          this.notify(this.L('没有重写：', 'Not rewritten: ') + this.diaryReasonLabel(stats.reason, stats.error));
+          this.notify((exists ? this.L('没有重写：', 'Not rewritten: ') : this.L('没有写成：', 'Not written: ')) + this.diaryReasonLabel(stats.reason, stats.error));
         }
       } catch (error) {
         if (revision !== this.spaceRevision) return;

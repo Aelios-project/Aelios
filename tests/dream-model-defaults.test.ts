@@ -8,8 +8,8 @@ import { runWeeklyRollup } from "../src/memory/weeklyRollup";
 import type { Env } from "../src/types";
 import { sqliteFixture } from "./support/sqlite";
 
-test("GLM-4.7-flash is the default background model; Settings still win", () => {
-  assert.equal(DEFAULT_DREAM_MODEL, "workers-ai/@cf/zai-org/glm-4.7-flash");
+test("gpt-oss-120b is the default background model; Settings still win", () => {
+  assert.equal(DEFAULT_DREAM_MODEL, "workers-ai/@cf/openai/gpt-oss-120b");
   assert.equal(readDreamModel({} as Env), DEFAULT_DREAM_MODEL);
   assert.equal(readDreamModel({ DREAM_MODEL: "google-ai-studio/gemini-3.8-flash" } as Env), "google-ai-studio/gemini-3.8-flash");
 });
@@ -21,6 +21,12 @@ test("background calls send no length limit unless the route needs one or Settin
   assert.deepEqual(dreamOutputLimit(env, "workers-ai/@cf/zai-org/glm-4.7-flash"), { max_tokens: 8000 });
   assert.deepEqual(dreamOutputLimit(env, "@cf/openai/gpt-oss-120b"), { max_tokens: 8000 });
   assert.deepEqual(dreamOutputLimit({ DREAM_MAX_TOKENS: "20000" } as Env, "google-ai-studio/gemini-3.8-flash"), { max_tokens: 20000 });
+});
+
+test("Muse is asked to think less in background work, so its reasoning leaves room for the answer", () => {
+  assert.equal(dreamOutputLimit({} as Env, "meta/muse-ember-1.0").reasoning_effort, "low");
+  assert.equal(dreamOutputLimit({ DREAM_MAX_TOKENS: "20000" } as Env, "meta/muse-ember-1.0").max_tokens, 20000);
+  assert.equal(dreamOutputLimit({} as Env, "workers-ai/@cf/zai-org/glm-4.7-flash").reasoning_effort, undefined);
 });
 
 test("a Dream call to Workers AI sends only messages, the format and the roomy limit", async () => {
@@ -40,7 +46,7 @@ test("a Dream call to Workers AI sends only messages, the format and the roomy l
     response_format: { type: "json_object" }
   });
   assert.equal(result.parsed?.choices?.[0]?.message?.content, "{}");
-  assert.deepEqual(seen, [{ model: "@cf/zai-org/glm-4.7-flash", keys: ["max_tokens", "messages", "response_format"], max_tokens: 8000 }]);
+  assert.deepEqual(seen, [{ model: "@cf/openai/gpt-oss-120b", keys: ["max_tokens", "messages", "response_format"], max_tokens: 8000 }]);
 });
 
 const gatewayModel = "openrouter/google/gemini-3.8-flash";

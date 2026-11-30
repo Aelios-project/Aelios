@@ -50,7 +50,7 @@ function operationFixture(t: TestContext) {
           return { answers: await review(input) };
         }
         if (model.includes("bge")) return { data: [[1, 0]] };
-        assert.equal(model, "@cf/zai-org/glm-4.7-flash");
+        assert.equal(model, "@cf/openai/gpt-oss-120b");
         extractions += 1;
         return { response: modelOutput };
       }

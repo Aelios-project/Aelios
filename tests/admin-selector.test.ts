@@ -325,7 +325,7 @@ test('every text field shows what clearing it will use in both languages', () =>
   }
   assert.match(ADMIN_HTML, /:aria-describedby="'default-' \+ item.name"/);
   assert.match(ADMIN_HTML, /x-text="[^"]*textSettingDefault\(item\)"/);
-  assert.equal(app.textSettingDefault(item(app, 'DREAM_MODEL')), 'workers-ai/@cf/zai-org/glm-4.7-flash');
+  assert.equal(app.textSettingDefault(item(app, 'DREAM_MODEL')), 'workers-ai/@cf/openai/gpt-oss-120b');
   assert.match(app.textSettingDefault(item(app, 'DREAM_MAX_TOKENS')), /Workers AI 8000 tokens, provider default elsewhere/);
   app.lang = 'zh';
   assert.match(app.textSettingDefault(item(app, 'DREAM_MAX_TOKENS')), /其他线路由模型决定/);

@@ -67,7 +67,7 @@
 
 ### 2. 模型与输出预算
 
-- 夜间与白天整理、聊天导入以及周记汇总使用 `DREAM_MODEL`，默认 `workers-ai/@cf/zai-org/glm-4.7-flash`。日记与月记可单独设置 `DIARY_MODEL`，留空沿用 `DREAM_MODEL`。
+- 夜间与白天整理、聊天导入以及周记汇总使用 `DREAM_MODEL`，默认 `workers-ai/@cf/openai/gpt-oss-120b`。日记与月记可单独设置 `DIARY_MODEL`，留空沿用 `DREAM_MODEL`。
 - 背景模型调用支持 Workers AI（走 `AI` 绑定）、AI Gateway 兼容接口以及 `chatgpt/<模型>` 套餐线路，仅发送消息与 JSON 格式要求。
 - 输出长度由 `DREAM_MAX_TOKENS` 控制（1 至 `65536`）。仓库模板 `wrangler.toml` 默认配置为 `8000`。部署层与面板均未设置时，Workers AI 仍使用 `8000`，其他网关沿用上游默认上限。`chatgpt/...` 套餐线路始终遵循上游自身上限。
 

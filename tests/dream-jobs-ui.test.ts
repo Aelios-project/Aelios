@@ -342,6 +342,29 @@ test("a diary can be rewritten from its page: confirms, posts the date, reloads 
   assert.equal(app.diaryRewriting, "");
 });
 
+test("a day with no diary can be written from the date picker and opens once written", async () => {
+  // 2026-11-30: the writer failed for 11-29, and a missing day had no button to write it.
+  assert.match(ADMIN_HTML, /@click="rewriteDiary\(\{ date: diaryFillDate \}, true\)"/);
+  const { app, notices } = panel();
+  app.diaryFillDate = "2026-11-29";
+  app.request = async (path: string, options?: { body: string }) => {
+    if (path === "/admin/diary-rewrite") {
+      assert.deepEqual(JSON.parse(options?.body || "{}"), { namespace: "synthetic-space", date: "2026-11-29" });
+      return { data: { stats: { ran: true } } };
+    }
+    if (path.startsWith("/admin/diary")) return { data: { dailies: [{ date: "2026-11-29", title: "补的日记" }], weeklies: [] } };
+    throw new Error(`unexpected path ${path}`);
+  };
+  await app.rewriteDiary({ date: app.diaryFillDate }, true);
+  assert.match(notices.at(-1) ?? "", /日记已补写.*2026-11-29/);
+  assert.equal(app.diaryPick, "daily:2026-11-29");
+  assert.equal(app.diaryRewriting, "");
+
+  // An empty picker does nothing.
+  app.request = async () => { throw new Error("must not call the API"); };
+  await app.rewriteDiary({ date: "" }, true);
+});
+
 test("the journal has a monthly tab that lists monthly summaries without daily-only controls", async () => {
   assert.match(ADMIN_HTML, /@click="diaryMode = 'monthly'; diaryPick = ''; diaryReading = false"/);
   // Rewrite and source chips belong to daily entries only, so a monthly entry never shows them.
