@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { compareTags, type Installable, parseBundle, ReleaseFailure, verifySignature } from "../src/release/bundle";
-import { versionForm } from "../src/release/install";
+import { newerMigrations, versionForm } from "../src/release/install";
 import { RELEASE_PUBLIC_KEYS } from "../src/release/publicKey";
 import { TOKEN_PAGE } from "../src/api/admin/updateRelease";
 import worker from "../src/index";
@@ -424,10 +424,16 @@ test("a database newer than the release refuses to downgrade", async t => {
 
 test("migrations removed from the repository long ago do not count as a newer database", async t => {
   const { sqlite, request, configure, migrations } = setup(t);
-  sqlite.exec("INSERT INTO d1_migrations (name) VALUES ('0003_lmc5_xyzem.sql'), ('0008_feishu_bridge.sql')");
+  sqlite.exec("INSERT INTO d1_migrations (name) VALUES ('0001_tg_bot.sql'), ('0002_feishu_bridge.sql')");
   await configure();
   assert.equal((await request("POST")).body.reason, "awaiting_live_release");
-  assert.deepEqual(migrations().filter(name => !name.startsWith("0003_") && !name.startsWith("0008_")), ["0001_first.sql", "0002_second.sql"]);
+  assert.deepEqual(migrations().filter(name => !/_(tg_bot|feishu_bridge)\.sql$/.test(name)), ["0001_first.sql", "0002_second.sql"]);
+});
+
+test("only migrations past the newest one a release knows make the database newer", () => {
+  const known = ["0001_first.sql", "0039_receipts.sql"];
+  assert.deepEqual(newerMigrations(["0001_first.sql", "0007_tg_bot.sql", "0027_branch.sql"], known), []);
+  assert.deepEqual(newerMigrations(["0040_next.sql", "manual.sql", "0039_receipts.sql"], known), ["0040_next.sql", "manual.sql"]);
 });
 
 test("the running release is current, and an unreachable upstream hides the button", async t => {

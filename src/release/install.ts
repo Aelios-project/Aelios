@@ -14,13 +14,19 @@ export const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 /** Binding types the Worker keeps from its current version without naming them. */
 const KEPT_BINDING_TYPES = ["plain_text", "json", "secret_text", "secret_key"];
 
+/** The number a migration file starts with (0039 for 0039_memory_injection_receipts.sql); NaN without one. */
+const migrationNumber = (name: string) => Number(/^(\d+)_/.exec(name)?.[1] ?? NaN);
+
 /**
- * Migrations an early database may have run that were later removed from the repository. They are history, not a
- * sign of a newer release, so they never count as a downgrade.
+ * Applied migrations this release does not carry that make the database newer than it: numbered past the newest it
+ * knows, or not numbered at all. Older numbers are history (files later removed or renamed, a branch tried once)
+ * and never make an upgrade a downgrade.
  */
-export const RETIRED_MIGRATIONS = new Set([
-  "0003_lmc5_xyzem.sql", "0004_d1_canonical_refinements.sql", "0005_review_resolved.sql", "0008_feishu_bridge.sql"
-]);
+export function newerMigrations(applied: string[], known: string[]): string[] {
+  const names = new Set(known);
+  const newest = Math.max(0, ...known.map(migrationNumber).filter(Number.isFinite));
+  return applied.filter(name => !names.has(name) && !(migrationNumber(name) <= newest));
+}
 
 export type CloudflareTarget = { accountId: string; worker: string; token: string };
 export type Binding = Record<string, unknown> & { type: string; name: string };
@@ -210,8 +216,7 @@ export async function installBundle(t: CloudflareTarget, bundle: Installable, op
     } catch (error) {
       throw cloudflareFailure(error, "migrations_unknown");
     }
-    const known = new Set(bundle.migrations.map(item => item.name));
-    const unknown = applied.filter(name => !known.has(name) && !RETIRED_MIGRATIONS.has(name));
+    const unknown = newerMigrations(applied, bundle.migrations.map(item => item.name));
     if (unknown.length) throw new ReleaseFailure("downgrade", unknown.join(", "));
     pending = bundle.migrations.filter(item => !applied.includes(item.name));
   }
