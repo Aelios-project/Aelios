@@ -14,6 +14,8 @@ import type { RollingPacket } from "./payload";
 import { RollingStepError, type RollingFailureReason } from "./progress";
 import type { StateDelta } from "./state";
 import { normalizeValidityDate } from "../validity";
+import { loadConfig, speakersForNamespace } from "../../gateway/config";
+import { nameOnlyRule } from "../speakers";
 
 const WINDOW_OPERATIONS = ["new", "continuation", "update", "no_op"] as const;
 type WindowOperation = typeof WINDOW_OPERATIONS[number];
@@ -143,12 +145,18 @@ export function dreamWindowExtractor(
         .filter((key) => key.startsWith("decision:user/"));
       const pendingScopes = packet.messages.some(message => message.role === "user" && isExplicitDecisionText(message.content))
         ? await listPendingDecisionScopes(env.DB, namespace) : [];
+      // The nightly extraction names both people; daytime candidates said 用户/助手 until 2026-11-30.
+      const speakers = speakersForNamespace(await loadConfig(env), namespace);
+      const speakerRule = speakers
+        ? `Speakers: role "user" is ${speakers.userName} and role "assistant" is ${speakers.assistantName}. Write content in third person with these names (e.g. "${speakers.assistantName} should ..."). ${nameOnlyRule(speakers)}`
+        : "";
       const response = await callDreamModelJson(env, {
         model,
         messages: [
           { role: "system", content: "You are a strict JSON generator. Output valid JSON only." },
           { role: "user", content: [
             "Propose the minimum set of genuinely new events from the window transcript, written strictly in the user's own language (determined only from the user's messages, ignoring assistant replies; if the user mixes languages, use the language the user uses most). Prioritize factual accuracy and specificity: ground every memory strictly in the transcript without adding unstated emotions, details, or interpretations. Emit no_op for anything already covered by explicit_writes.",
+            ...(speakerRule ? [speakerRule] : []),
             "Reuse episode_key for the same ongoing episode; sustained affectionate tone does not count as multiple relationship milestones.",
             "Keep a newly confirmed decision even when the user switches back to an earlier choice.",
             "recall_hits are read-only context, not user confirmation. Never invent evidence IDs, memory IDs, or quotes.",
