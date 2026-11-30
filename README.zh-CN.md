@@ -145,7 +145,7 @@ git push
 ## 它如何工作
 
 - **每轮自动召回** 每次人类发往主模型的对话，Aelios 并行检索 Vectorize（`memo-kb`）与 D1 全文索引，通过 Workers AI 重排模型（`@cf/baai/bge-reranker-base`）一次批量打分，并将高相关原文片段附加到本轮请求。热路径不调用生成式大模型。
-- **白天整理（Daytime Dream）** 默认开启（`ROLLING_DREAM`）。白天对话每累积一段（默认 10 条或 8,000 字），先由 `@cf/cloudflare/clef-flash` 筛选，再由 `DREAM_MODEL`（默认 `workers-ai/@cf/openai/gpt-oss-120b`）生成待审候选。同一事项当天反复确认时共用一条待审候选，全天抽取完成后只审核最后一次明确确认。
+- **白天整理（Daytime Dream）** 默认开启（`ROLLING_DREAM`）。白天对话每累积一段（默认 10 条或 8,000 字），先由 `@cf/cloudflare/clef` 筛选，再由 `DREAM_MODEL`（默认 `workers-ai/@cf/openai/gpt-oss-120b`）生成待审候选。同一事项当天反复确认时共用一条待审候选，全天抽取完成后只审核最后一次明确确认。
 - **夜间整理与 Clef 自动审核** 每日定时任务（`10 20 * * *` UTC）处理昨天剩余的对话，由 `@cf/cloudflare/clef` 审核待审候选（`CLEF_AUTO_REVIEW` 默认开启，支持逐条撤回），再写日记。有剩余时间才向前回看三天补跑。定时任务也负责周记、月记和留存清理。
 - **多空间读取** 每位助手写入一个 `namespace`，可通过 `readNamespaces` 最多同时召回 8 个空间（如读取历史归档库或共享知识库）。
 - **溯源与数据留存** 原始聊天默认保留 7 天（`MESSAGES_RETENTION_DAYS`）。长期未改写、未召回、未再提及的记忆 180 天后标记过期（置顶、身份与人格记忆永不过期），再过 30 天硬删除。首页每条对话的垃圾桶可以「只删这句」，整理出的记忆保留；也可以「连同整理出的记忆一起撤回」，只撤掉明确引用了这句的记忆。
@@ -278,7 +278,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | Embedding 模型 | `workers-ai/@cf/baai/bge-m3` |
 | Reranker 模型 | `@cf/baai/bge-reranker-base` |
 | 默认 Dream / 日记模型 | `workers-ai/@cf/openai/gpt-oss-120b` |
-| 筛选 / 审核模型 | `@cf/cloudflare/clef-flash` / `@cf/cloudflare/clef` |
+| 筛选 / 审核模型 | `@cf/cloudflare/clef` |
 
 协助他人部署时只关联用户自己的 GitHub 仓库，所有 Secret 均保留在用户自己的 Cloudflare 账号内。
 

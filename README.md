@@ -145,7 +145,7 @@ If you renamed the D1 database or Vectorize index during a button setup, keep `C
 ## How Aelios works
 
 - **Per-turn recall** On every human turn to a primary model, Aelios searches Vectorize (`memo-kb`) and D1 full-text indexes, scores passages in one batch with Workers AI reranker (`@cf/baai/bge-reranker-base`), and appends the relevant clean originals to that turn. No generative LLM runs on the recall hot path.
-- **Daytime Dream** Enabled by default (`ROLLING_DREAM`). As new chats accumulate (10 messages or 8,000 characters by default), `@cf/cloudflare/clef-flash` checks whether the stretch contains anything worth keeping, and `DREAM_MODEL` (default `workers-ai/@cf/openai/gpt-oss-120b`) queues review candidates. Repeated explicit decisions on the same subject share one candidate for the day. Nightly review sees the last confirmation after the day's extraction is complete.
+- **Daytime Dream** Enabled by default (`ROLLING_DREAM`). As new chats accumulate (10 messages or 8,000 characters by default), `@cf/cloudflare/clef` checks whether the stretch contains anything worth keeping, and `DREAM_MODEL` (default `workers-ai/@cf/openai/gpt-oss-120b`) queues review candidates. Repeated explicit decisions on the same subject share one candidate for the day. Nightly review sees the last confirmation after the day's extraction is complete.
 - **Nightly Dream and Clef review** A daily cron (`10 20 * * *` UTC) processes the previous day's remaining chats, reviews pending candidates with `@cf/cloudflare/clef` (`CLEF_AUTO_REVIEW`, on by default and undoable per item), and writes the daily journal. It uses the remaining time to catch up older dates within a three-day window. The cron also handles weekly and monthly journals and retention.
 - **Multi-space reading** Each assistant writes to one `namespace` and can read up to 8 spaces via `readNamespaces` (for example reading an archived space or shared documentation alongside its own space).
 - **Provenance and cleanup** Raw chat lines live for 7 days by default (`MESSAGES_RETENTION_DAYS`). Unused memories expire after 180 days (pinned, identity, and persona memories never expire) and are hard-deleted 30 days later. The trash button on each line in `/admin` offers **Delete this line**, which keeps memories made from it, or **Delete with its memories**, which also removes memories that explicitly cited that line.
@@ -278,7 +278,7 @@ Add the `GUIDE_DOG_API_KEY` Worker Secret and point image-description requests t
 | Embedding model | `workers-ai/@cf/baai/bge-m3` |
 | Reranker model | `@cf/baai/bge-reranker-base` |
 | Default Dream / Diary model | `workers-ai/@cf/openai/gpt-oss-120b` |
-| Triage / Review models | `@cf/cloudflare/clef-flash` / `@cf/cloudflare/clef` |
+| Triage / Review models | `@cf/cloudflare/clef` |
 
 When helping someone deploy, always deploy from the user's own GitHub repository and keep all secrets inside their Cloudflare account.
 
