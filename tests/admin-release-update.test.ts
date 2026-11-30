@@ -422,6 +422,14 @@ test("a database newer than the release refuses to downgrade", async t => {
   assert.ok(!cloudflareCalls().some(call => call.includes("/versions")));
 });
 
+test("migrations removed from the repository long ago do not count as a newer database", async t => {
+  const { sqlite, request, configure, migrations } = setup(t);
+  sqlite.exec("INSERT INTO d1_migrations (name) VALUES ('0003_lmc5_xyzem.sql'), ('0008_feishu_bridge.sql')");
+  await configure();
+  assert.equal((await request("POST")).body.reason, "awaiting_live_release");
+  assert.deepEqual(migrations().filter(name => !name.startsWith("0003_") && !name.startsWith("0008_")), ["0001_first.sql", "0002_second.sql"]);
+});
+
 test("the running release is current, and an unreachable upstream hides the button", async t => {
   const { mock, request, configure, calls } = setup(t, { release: "v0.2.0" });
   await configure();

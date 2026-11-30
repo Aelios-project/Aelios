@@ -14,6 +14,14 @@ export const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 /** Binding types the Worker keeps from its current version without naming them. */
 const KEPT_BINDING_TYPES = ["plain_text", "json", "secret_text", "secret_key"];
 
+/**
+ * Migrations an early database may have run that were later removed from the repository. They are history, not a
+ * sign of a newer release, so they never count as a downgrade.
+ */
+export const RETIRED_MIGRATIONS = new Set([
+  "0003_lmc5_xyzem.sql", "0004_d1_canonical_refinements.sql", "0005_review_resolved.sql", "0008_feishu_bridge.sql"
+]);
+
 export type CloudflareTarget = { accountId: string; worker: string; token: string };
 export type Binding = Record<string, unknown> & { type: string; name: string };
 type Rows = Record<string, unknown>[];
@@ -203,7 +211,7 @@ export async function installBundle(t: CloudflareTarget, bundle: Installable, op
       throw cloudflareFailure(error, "migrations_unknown");
     }
     const known = new Set(bundle.migrations.map(item => item.name));
-    const unknown = applied.filter(name => !known.has(name));
+    const unknown = applied.filter(name => !known.has(name) && !RETIRED_MIGRATIONS.has(name));
     if (unknown.length) throw new ReleaseFailure("downgrade", unknown.join(", "));
     pending = bundle.migrations.filter(item => !applied.includes(item.name));
   }
