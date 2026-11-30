@@ -3,7 +3,9 @@ import type { Env } from "../../../types";
 import type { RollingPacket } from "../payload";
 import type { WindowTriage } from "../triage";
 
-export const ROLLING_CLEF_MODEL = "@cf/cloudflare/clef-flash";
+// Clef rather than Clef Flash: screening is not on the recall path, so a few hundred ms buy the larger model
+// (a 2026-11-30 comparison on the owner's chats: Flash judged half the intimate stretches not worth keeping).
+export const ROLLING_CLEF_MODEL = "@cf/cloudflare/clef";
 
 export function clefTriage(env: Env): WindowTriage {
   return {
@@ -24,7 +26,7 @@ export function clefTriage(env: Env): WindowTriage {
           : {}),
       };
       const answers = await runClef(env, {
-        model: "clef-flash",
+        model: "clef",
         state: {
           rolling_state: packet.rolling_state,
           messages: packet.messages.map(({ role, content }) => ({ role, content })),

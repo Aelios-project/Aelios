@@ -252,6 +252,8 @@ test("D4/D5 uses one Clef request; a decision cue bypasses unavailable triage wi
   const seen: unknown[] = [];
   env.AI = { async run(model: string, input: unknown) {
     assert.equal(model, ROLLING_CLEF_MODEL);
+    assert.equal(model, "@cf/cloudflare/clef");
+    assert.equal((input as { model: string }).model, "clef");
     seen.push(input);
     return null;
   } } as Env["AI"];

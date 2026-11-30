@@ -77,8 +77,8 @@ export const SETTINGS: SettingSpec[] = [
     name: "ROLLING_DREAM",
     label: "白天整理",
     labelEn: "Daytime Dream",
-    hint: "默认开。每攒够一段对话（默认 10 条或 8000 字），Clef Flash 先筛选，Dream 模型再生成候选。同一事项的明确决定保留当天最后一次确认，等夜间审核。关闭后，所有对话留给夜间整理。使用 chatgpt/... 时，白天和夜里共用套餐额度。免费档的 Workers AI 每天共享 1 万 neurons。",
-    hintEn: "On by default. Clef Flash screens each stretch of chat (10 messages or 8,000 characters by default), and the Dream model drafts candidates. Explicit decisions on the same subject retain the day's last confirmation for nightly review. When off, chats wait for the nightly run. The chatgpt/... route shares the plan quota across daytime and nightly calls. Workers Free shares a daily budget of 10,000 neurons.",
+    hint: "默认开。每攒够一段对话（默认 10 条或 8000 字），Clef 先筛选，Dream 模型再生成候选。同一事项的明确决定保留当天最后一次确认，等夜间审核。关闭后，所有对话留给夜间整理。使用 chatgpt/... 时，白天和夜里共用套餐额度。免费档的 Workers AI 每天共享 1 万 neurons。",
+    hintEn: "On by default. Clef screens each stretch of chat (10 messages or 8,000 characters by default), and the Dream model drafts candidates. Explicit decisions on the same subject retain the day's last confirmation for nightly review. When off, chats wait for the nightly run. The chatgpt/... route shares the plan quota across daytime and nightly calls. Workers Free shares a daily budget of 10,000 neurons.",
     kind: "switch",
     defaultOn: true,
     common: true
