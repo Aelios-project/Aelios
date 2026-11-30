@@ -82,7 +82,7 @@ export function buildDigestPrompt(input: {
     "- sections: up to 3 objects with heading and content, or [] if unnecessary.",
     "- memories_to_add: compatibility field, default [] in v2.",
     "- memories_to_update: target only existing memory IDs provided below.",
-    "- For a replacement, write only the current state in up to 120 characters. Keep material qualifiers, omit history, and omit tags to inherit them.",
+    "- For a replacement, write only the current state in up to 200 characters. Keep material qualifiers, omit history, and omit tags to inherit them.",
     "- For adds or updates with dates in the cited evidence, include valid_from and/or exclusive valid_until as ISO dates or timestamps. Never guess dates.",
     "- memories_to_update type must be one of: fact, event, preference, relationship, boundary, habit, decision, note (map project progress to fact, promises/decisions to decision).",
     "- memories_to_delete: remove only empty, duplicate, clearly expired, or contradicted memories.",

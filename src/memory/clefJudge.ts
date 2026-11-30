@@ -53,7 +53,7 @@ const QUESTIONS: Record<JudgeKind, Record<string, Noul>> = {
       type: "noul",
       instructions: "Should the candidate's new content replace old_memory?",
       criteria: {
-        true: "The conversation explicitly corrected or updated the old fact. The candidate states the current state with the important qualifiers, within 120 characters, and gives an explicit end time if it is temporary.",
+        true: "The conversation explicitly corrected or updated the old fact. The candidate states the current state with the important qualifiers, within 200 characters, and gives an explicit end time if it is temporary.",
         false: "Merely a paraphrase with no substantive change, or the new content is unsupported"
       }
     }

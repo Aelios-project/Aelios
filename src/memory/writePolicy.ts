@@ -10,7 +10,9 @@ import { isExplicitMemory } from "./provenance";
 import { compareValidityTimes, normalizeValidityDate, sameValidityTime } from "./validity";
 import { searchVectorMemories } from "./vectorStore";
 
-export const MEMORY_REWRITE_LIMIT = 120;
+// A replacement holds the current state with its qualifiers. 120 cut real states short (a subscription line-up with
+// its dates and plans ran ~140 CJK characters), so approving such an update failed.
+export const MEMORY_REWRITE_LIMIT = 200;
 
 export type MemoryWriteResult =
   | { action: "created" | "reused" | "replaced"; id: string; replaced: string | null }

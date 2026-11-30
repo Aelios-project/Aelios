@@ -281,6 +281,24 @@ test("manual review preserves the signature and revisions; automated conflicts s
   assert.equal(row("memory_candidates", "c-judge").status, "pending");
 });
 
+test("an update up to 200 characters can be approved; a longer one is refused", async () => {
+  // 2026-11-30: a ~140-character subscription line-up could not be approved at the old 120 limit.
+  memory("plans", "咲咲用 Claude Pro。", "fact:plans");
+  message("m1", "user", "我的订阅都换了。");
+  const state = "咲咲的订阅现状：" + "Claude 暂留 Pro、不升 Max，GPT 和 Grok 月底停。".repeat(5);
+  assert.ok([...state].length > 120 && [...state].length <= 200);
+  candidate("c-long", state, { source: "dream_update", fact_key: "fact:plans", target: "plans" });
+  const approved = await api("/v1/candidates/c-long/approve?namespace=default", "POST", { target_id: "plans" });
+  assert.equal(approved.status, 200);
+  assert.equal(row("memories", approved.body.data.memory_id).content, state);
+
+  memory("plans-2", "咲咲用 Gemini Pro。", "fact:plans-2");
+  candidate("c-too-long", "很".repeat(201), { source: "dream_update", fact_key: "fact:plans-2", target: "plans-2" });
+  const refused = await api("/v1/candidates/c-too-long/approve?namespace=default", "POST", { target_id: "plans-2" });
+  assert.notEqual(refused.status, 200);
+  assert.equal(row("memories", "plans-2").status, "active");
+});
+
 test("switched off, clef leaves every candidate waiting; old judge settings are dropped quietly", async () => {
   env.CLEF_AUTO_REVIEW = "false";
   message("m1", "user", "我下周三去复查肾功能。");
