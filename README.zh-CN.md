@@ -10,6 +10,12 @@ Aelios 是运行在 Cloudflare Workers 上的记忆网关。你的 Chatbox、Cla
 你的客户端  →  Aelios（识别助手、召回、记录）  →  上游模型
 ```
 
+## 最省事：在网页上一键装
+
+用手机或电脑打开 **<https://install.dan9.si>**，照页面上的两步做：去 Cloudflare 拿一把钥匙，粘回来。它会把 Aelios 和住它的家 [Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident) 一起装进你自己的 Cloudflare 账号，先接上 Workers AI 的免费模型，最后把地址和钥匙交给你。不用 GitHub，也不用敲命令。
+
+已经装过的，在这里再跑一次就是升级，记忆、聊天记录和钥匙都不动。你粘的钥匙只用这一次，装完就删掉。安装页的代码公开在 [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer)。
+
 ## 让 AI 帮你配
 
 如果你使用 Claude Code、Codex、Cursor 等能执行命令的 AI，或已连接 Cloudflare MCP 的 AI，把下面这段话直接发给它。
