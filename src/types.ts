@@ -153,6 +153,23 @@ export interface DreamRunQueueMessage {
   namespace: string;
   dateLabel: string;
   force: boolean;
+  dryRun?: boolean;
+}
+
+export interface NightlyNamespaceQueueMessage {
+  type: "nightly_namespace";
+  namespace: string;
+  dateLabel: string;
+  cron?: string;
+}
+
+export interface DiaryWriteQueueMessage {
+  type: "diary_write";
+  jobId: string;
+  namespace: string;
+  dateLabel: string;
+  stage: "segment" | "merge";
+  trigger: "cron" | "manual" | "backfill";
 }
 
 export interface RollingWindowQueueMessage {
@@ -163,6 +180,8 @@ export interface RollingWindowQueueMessage {
 export type QueueMessage =
   | RetentionQueueMessage
   | DreamRunQueueMessage
+  | NightlyNamespaceQueueMessage
+  | DiaryWriteQueueMessage
   | RollingWindowQueueMessage
   | import("./gateway/record").GatewayExchange;
 

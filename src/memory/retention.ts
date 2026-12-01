@@ -13,6 +13,9 @@ import {
   type HardDeletableMemory,
   RETENTION_BATCH_SIZE,
 } from "../db/retention";
+import { listActiveDiaryJobDates } from "../db/diaryJobs";
+import { getDateRangeForLabel } from "./dreamDates";
+import { readDreamTimeZoneFromEnv } from "./dreamEnv";
 import { deleteFtsRow } from "./fts";
 import type { Env } from "../types";
 import { readPositiveInt } from "../utils/request";
@@ -129,10 +132,14 @@ export async function runMemoryRetention(
   }
   if (throttled) return { ran: false, stats };
 
-  // 1. Delete old messages
-  stats.messages = await deleteOldMessages(env.DB, namespace, daysAgo(messagesRetentionDays(env)));
+  // Keep the full local day of the oldest active job, even if retention cuts through that day.
+  const defaultCutoff = daysAgo(messagesRetentionDays(env));
+  const [earliestDate] = await listActiveDiaryJobDates(env.DB, namespace);
+  const protectedStart = earliestDate && getDateRangeForLabel(earliestDate, readDreamTimeZoneFromEnv(env)).startIso;
+  const messageCutoff = protectedStart && protectedStart < defaultCutoff ? protectedStart : defaultCutoff;
+  stats.messages = await deleteOldMessages(env.DB, namespace, messageCutoff);
   const exchanges = await env.DB.prepare("DELETE FROM gateway_exchanges WHERE namespace = ? AND created_at < ?")
-    .bind(namespace, daysAgo(messagesRetentionDays(env))).run();
+    .bind(namespace, messageCutoff).run();
   stats.gatewayExchanges = exchanges.meta.changes ?? 0;
 
   // 2. Delete old usage_logs

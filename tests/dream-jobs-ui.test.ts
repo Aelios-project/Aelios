@@ -105,23 +105,73 @@ test("fresh/refresh status reconstructs an active job and stale jobs show unconf
   assert.match(ADMIN_HTML, /run.status === 'running' && !run.stale/);
 });
 
-test("dry-run results retain proposal/extraction/routing rendering and do not poll", async () => {
-  assert.match(ADMIN_HTML, /预览中，请保持页面打开/);
-  const { app, timers } = panel();
+test("background preview polls until its saved result can be rendered, including after refresh", async () => {
+  assert.doesNotMatch(ADMIN_HTML, /请保持页面打开|keep this page open/i);
+  const { app, timers, notices } = panel();
   const result = {
-    dry_run: true, result: { ran: true }, proposal: { title: "synthetic proposal", memories_to_add: [] },
+    run_id: "drm_synthetic", date: "2026-01-10", status: "skipped", dry_run: true,
+    result: { ran: true }, proposal: { title: "synthetic proposal", memories_to_add: [] },
     extracted_memories: [{ type: "fact", content: "synthetic fact" }], routing_plan: { items: [] }
   };
+  let state = { ...run(), reason: "dry_run" };
   app.request = async (path: string, options: { body: string }) => {
-    assert.equal(path, "/v1/dream/run");
-    assert.equal(JSON.parse(options.body).dry_run, true);
-    assert.equal(JSON.parse(options.body).background, true);
-    return { data: result };
+    if (path === "/v1/dream/run") {
+      assert.equal(JSON.parse(options.body).dry_run, true);
+      assert.equal(JSON.parse(options.body).background, true);
+      return { data: { run_id: state.id, date: state.date_label, dry_run: true, status: "queued" } };
+    }
+    assert.match(path, /^\/v1\/dream\/status\?/);
+    if (app.dreamRunResult) assert.match(path, /preview_run_id=drm_synthetic/);
+    const done = state.status === "skipped";
+    return { data: { dream_runs: [state], active_run: done ? null : state, latest_preview: done ? result : null } };
   };
   await app.triggerDream();
+  assert.match(notices[0], /预览已排队/);
+  assert.equal(app.dreamRunResult.status, "queued");
+  assert.equal(timers.size, 1);
+  state = { ...state, status: "running" };
+  await app.loadDreamStatus();
+  assert.equal(app.dreamRunResult.status, "running");
+  state = { ...state, status: "skipped" };
+  await app.loadDreamStatus();
   assert.equal(app.dreamProposal().title, "synthetic proposal");
   assert.equal(app.dreamExtracted()[0].content, "synthetic fact");
   assert.equal(app.dreamRoutingGroups().length, 0);
+  assert.equal(timers.size, 0);
+  app.dreamRunResult = null;
+  await app.loadDreamStatus();
+  assert.equal(app.dreamProposal().title, "synthetic proposal");
+});
+
+test("the journal submits a background rewrite and tracks it until completion or navigation", async () => {
+  assert.match(ADMIN_HTML, /@click="rewriteDiary\(\{ date: diaryFillDate \}, true\)"/);
+  const { app, timers, notices } = panel();
+  app.page = "diary";
+  let job = { id: "dyj_synthetic", date_label: "2026-01-10", status: "queued", phase: "queued", segment_count: 5, completed_segments: 0 };
+  app.request = async (path: string, options: { body: string }) => {
+    if (path === "/admin/diary-rewrite") {
+      assert.deepEqual(JSON.parse(options.body), { namespace: "synthetic-space", date: job.date_label, background: true });
+      return { data: { job_id: job.id, status: job.status } };
+    }
+    assert.match(path, /^\/admin\/diary\?/);
+    return { data: { jobs: [job] } };
+  };
+  await app.rewriteDiary({ date: job.date_label }, true);
+  assert.match(notices[0], /已排队.*后台/);
+  assert.equal(app.diarySubmitting, "");
+  assert.equal(app.diaryButtonLabel(job.date_label, "write"), "已排队");
+  assert.equal(timers.size, 1);
+  job = { ...job, status: "running", phase: "segmenting", completed_segments: 2 };
+  await app.loadDiary();
+  assert.match(app.diaryButtonLabel(job.date_label, "write"), /2\/5/);
+  job = { ...job, status: "ok", phase: "done" };
+  await app.loadDiary();
+  assert.equal(app.diaryJobLabel(job), "日记已写好");
+  assert.equal(timers.size, 0);
+  job = { ...job, status: "running", phase: "merging" };
+  await app.loadDiary();
+  assert.equal(timers.size, 1);
+  app.go("today");
   assert.equal(timers.size, 0);
 });
 
@@ -314,55 +364,25 @@ test("the straight aurora bar on the stat cards is clipped to their rounded corn
   assert.match(ADMIN_HTML, /\.dream-stat \{[^}]*position: relative;[^}]*overflow: hidden;/);
 });
 
-test("a diary can be rewritten from its page: confirms, posts the date, reloads on success and explains a refusal", async () => {
+test("the diary rewrite button reports a background refusal without replacing the entry", async () => {
   assert.match(ADMIN_HTML, /x-show="entry\.sources_kept !== 0" @click="rewriteDiary\(entry\)"/);
-  const { app, notices } = panel();
-  const entry = { date: "2026-10-14", sources_kept: 3 };
-  const seen: string[] = [];
-  let stats: Record<string, unknown> = { ran: true };
-  app.request = async (path: string, options?: { body: string }) => {
-    seen.push(path);
-    if (path === "/admin/diary-rewrite") {
-      assert.deepEqual(JSON.parse(options?.body || "{}"), { namespace: "synthetic-space", date: "2026-10-14" });
-      return { data: { stats } };
-    }
-    if (path.startsWith("/admin/diary")) return { data: { dailies: [{ date: "2026-10-14", title: "新日记" }], weeklies: [] } };
-    throw new Error(`unexpected path ${path}`);
-  };
-  await app.rewriteDiary(entry);
-  assert.match(notices.at(-1) ?? "", /日记已重写.*2026-10-14/);
-  assert.equal(app.diaryDailies[0].title, "新日记");
-  assert.equal(app.diaryRewriting, "");
-
-  seen.length = 0;
-  stats = { ran: false, reason: "week_already_rolled_up" };
-  await app.rewriteDiary(entry);
-  assert.match(notices.at(-1) ?? "", /没有重写.*周记/);
-  assert.deepEqual(seen, ["/admin/diary-rewrite"]);
-  assert.equal(app.diaryRewriting, "");
-});
-
-test("a day with no diary can be written from the date picker and opens once written", async () => {
-  // 2026-11-30: the writer failed for 11-29, and a missing day had no button to write it.
-  assert.match(ADMIN_HTML, /@click="rewriteDiary\(\{ date: diaryFillDate \}, true\)"/);
-  const { app, notices } = panel();
-  app.diaryFillDate = "2026-11-29";
+  const { app } = panel();
+  app.page = "diary";
+  const date = "2026-10-14";
+  const entry = { date, sources_kept: 3, title: "旧日记" };
+  const job = { id: "dyj_refusal", date_label: date, status: "skipped", phase: "done", reason: "week_already_rolled_up" };
   app.request = async (path: string, options?: { body: string }) => {
     if (path === "/admin/diary-rewrite") {
-      assert.deepEqual(JSON.parse(options?.body || "{}"), { namespace: "synthetic-space", date: "2026-11-29" });
-      return { data: { stats: { ran: true } } };
+      assert.deepEqual(JSON.parse(options?.body || "{}"), { namespace: "synthetic-space", date, background: true });
+      return { data: { job_id: job.id, status: "queued" } };
     }
-    if (path.startsWith("/admin/diary")) return { data: { dailies: [{ date: "2026-11-29", title: "补的日记" }], weeklies: [] } };
-    throw new Error(`unexpected path ${path}`);
+    assert.match(path, /^\/admin\/diary\?/);
+    return { data: { jobs: [job], dailies: [entry] } };
   };
-  await app.rewriteDiary({ date: app.diaryFillDate }, true);
-  assert.match(notices.at(-1) ?? "", /日记已补写.*2026-11-29/);
-  assert.equal(app.diaryPick, "daily:2026-11-29");
-  assert.equal(app.diaryRewriting, "");
-
-  // An empty picker does nothing.
-  app.request = async () => { throw new Error("must not call the API"); };
-  await app.rewriteDiary({ date: "" }, true);
+  await app.rewriteDiary(entry);
+  assert.match(app.diaryJobLabel(app.recentDiaryJobs()[0]), /已跳过.*周记/);
+  assert.equal(app.diaryDailies[0].title, "旧日记");
+  assert.equal(app.diarySubmitting, "");
 });
 
 test("the journal has a monthly tab that lists monthly summaries without daily-only controls", async () => {
@@ -395,11 +415,11 @@ test("a declined confirmation or a rewrite already in flight never reaches the A
   const declined = panel(false);
   declined.app.request = async () => { throw new Error("must not call the API"); };
   await declined.app.rewriteDiary({ date: "2026-10-14" });
-  assert.equal(declined.app.diaryRewriting, "");
+  assert.equal(declined.app.diarySubmitting, "");
 
   const busy = panel();
   busy.app.request = async () => { throw new Error("must not call the API"); };
-  busy.app.diaryRewriting = "2026-10-13";
+  busy.app.diarySubmitting = "2026-10-13";
   await busy.app.rewriteDiary({ date: "2026-10-14" });
-  assert.equal(busy.app.diaryRewriting, "2026-10-13");
+  assert.equal(busy.app.diarySubmitting, "2026-10-13");
 });

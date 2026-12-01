@@ -144,6 +144,7 @@ export type DailyDigestRunOptions = {
   runId?: string;
   /** Absolute wall-clock deadline for model calls in a background invocation. */
   deadlineAt?: number;
+  onDryRunResult?: (payload: { runId: string; date: string; result: DailyDigestRunResult }) => Promise<void>;
 };
 
 export interface DigestModelCallResult {

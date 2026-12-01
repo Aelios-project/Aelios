@@ -68,7 +68,7 @@ export async function finishDreamRun(
       `UPDATE dream_runs
        SET finished_at = ?,
            status = ?,
-           reason = ?,
+           reason = CASE WHEN reason='dry_run' THEN reason ELSE ? END,
            model = ?,
            processed_messages = ?,
            error = ?
@@ -89,18 +89,18 @@ export async function finishDreamRun(
 /** Atomic admission for manual background jobs, including stale active rows. Force never bypasses it. */
 export async function insertQueuedDreamRun(
   db: D1Database,
-  input: { namespace: string; dateLabel: string }
+  input: { namespace: string; dateLabel: string; reason?: "dry_run" | null }
 ): Promise<string | null> {
   const id = newId("drm");
   const result = await db
     .prepare(
-      `INSERT INTO dream_runs (id, namespace, date_label, started_at, status, trigger)
-       SELECT ?, ?, ?, ?, 'queued', 'manual'
+      `INSERT INTO dream_runs (id, namespace, date_label, started_at, status, trigger, reason)
+       SELECT ?, ?, ?, ?, 'queued', 'manual', ?
        WHERE NOT EXISTS (
          SELECT 1 FROM dream_runs WHERE namespace = ? AND status IN ('queued', 'running')
        )`
     )
-    .bind(id, input.namespace, input.dateLabel, nowIso(), input.namespace)
+    .bind(id, input.namespace, input.dateLabel, nowIso(), input.reason ?? null, input.namespace)
     .run();
   return result.meta.changes === 1 ? id : null;
 }
@@ -139,7 +139,7 @@ export async function failActiveDreamRun(
 ): Promise<void> {
   await db
     .prepare(
-      `UPDATE dream_runs SET status = 'error', finished_at = ?, reason = ?, error = ?
+      `UPDATE dream_runs SET status = 'error', finished_at = ?, reason = CASE WHEN reason='dry_run' THEN reason ELSE ? END, error = ?
        WHERE id = ? AND status = ?`
     )
     .bind(nowIso(), input.reason, input.error, input.id, input.expectedStatus)

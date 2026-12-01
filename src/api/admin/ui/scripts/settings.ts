@@ -284,7 +284,9 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       this.notebookPages = []; this.notebookDraft = null; this.notebookLoaded = false;
       this.handoffNote = { content: null, revision: 0, source: '', updated_at: null };
       this.handoffDraft = ''; this.handoffGuide = ''; this.handoffLoaded = false; this.handoffBusy = false;
-      this.diaryDailies = []; this.diaryWeeklies = []; this.diaryMonthlies = []; this.diaryExpanded = {}; this.diaryRewriting = ''; this.diaryPick = ''; this.diaryReading = false;
+      this.stopDiaryPolling();
+      this.diaryJobs = [];
+      this.diaryDailies = []; this.diaryWeeklies = []; this.diaryMonthlies = []; this.diaryExpanded = {}; this.diarySubmitting = ''; this.diaryPick = ''; this.diaryReading = false;
       this.worldItems = []; this.worldSelection = {}; this.worldQuery = '';
       this.importReview = { batches: [], importId: '', filter: 'all', items: [], counts: { pending: 0, clef_yes: 0, clef_no: 0 }, offset: 0, more: false, loading: false, bulk: null };
       // 正在跑的聊天导入带着自己的空间，换空间不打断它；别的导入状态跟着空间清掉。

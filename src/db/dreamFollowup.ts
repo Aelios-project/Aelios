@@ -2,7 +2,7 @@ import { nowIso } from "../utils/time";
 
 export interface DreamFollowup {
   review?: { status: "done" | "off" | "partial" | "failed"; approved: number; failed: number };
-  diary?: { status: "written" | "off" | "waiting" | "skipped" | "failed"; reason?: string };
+  diary?: { status: "written" | "off" | "waiting" | "skipped" | "failed" | "queued" | "running"; reason?: string };
 }
 
 function eventId(namespace: string, dateLabel: string): string {
@@ -23,13 +23,23 @@ export async function listDreamFollowups(db: D1Database, namespace: string, date
   return Object.fromEntries(rows.results.map(row => [row.id.slice(prefix.length), JSON.parse(row.payload_json) as DreamFollowup]));
 }
 
-export async function recordDreamFollowup<K extends keyof DreamFollowup>(
-  db: D1Database, namespace: string, dateLabel: string, stage: K, state: NonNullable<DreamFollowup[K]>
-): Promise<void> {
-  const value = JSON.stringify(state);
-  await db.prepare(`INSERT INTO memory_events (id,namespace,event_type,payload_json,created_at)
+export function bindRecordDreamFollowup<K extends keyof DreamFollowup>(
+  db: D1Database, namespace: string, dateLabel: string, stage: K, state: NonNullable<DreamFollowup[K]>,
+  options: { preserveWrittenDiary?: boolean } = {}
+): D1PreparedStatement {
+  const preserve = options.preserveWrittenDiary && stage === "diary";
+  return db.prepare(`INSERT INTO memory_events (id,namespace,event_type,payload_json,created_at)
     VALUES (?,?,'dream_followup',?,?)
     ON CONFLICT(id) DO UPDATE SET payload_json=json_set(memory_events.payload_json,?,json(?)),
-      created_at=excluded.created_at`)
-    .bind(eventId(namespace, dateLabel), namespace, JSON.stringify({ [stage]: state }), nowIso(), `$.${stage}`, value).run();
+      created_at=excluded.created_at
+    WHERE ?=0 OR json_extract(memory_events.payload_json,'$.diary.status') IS NOT 'written'`)
+    .bind(eventId(namespace, dateLabel), namespace, JSON.stringify({ [stage]: state }), nowIso(), `$.${stage}`,
+      JSON.stringify(state), preserve ? 1 : 0);
+}
+
+export async function recordDreamFollowup<K extends keyof DreamFollowup>(
+  db: D1Database, namespace: string, dateLabel: string, stage: K, state: NonNullable<DreamFollowup[K]>,
+  options?: { preserveWrittenDiary?: boolean }
+): Promise<void> {
+  await bindRecordDreamFollowup(db, namespace, dateLabel, stage, state, options).run();
 }

@@ -925,6 +925,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       }
     },
     go(id) {
+      this.stopDiaryPolling();
       this.stopDreamPolling();
       this.navOpen = false;
       // 星图是独立的 Three.js 页面，跳过去，不嵌在这里

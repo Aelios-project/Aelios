@@ -40,21 +40,13 @@ import { handleModelCatalog, handleModelTest, handleModels } from "./api/models"
 import { handleRelationsGraph } from "./api/relations";
 import { getTargetDigestDateLabel } from "./memory/dreamDates";
 import { readDreamTimeZone } from "./memory/dreamEnv";
-import { DREAM_BACKGROUND_BUDGET_MS, runNightlyCatchup, runNightlyDream } from "./memory/dream/nightly";
-import { backfillFts } from "./memory/fts";
-import { runVectorBackfill } from "./memory/vectorBackfill";
-import {
-  runGithubDailyTrigger,
-  runMonthlyRollupTrigger,
-  runWeeklyRollupTrigger
-} from "./memory/dream/rollupPhase";
-import { runMemoryRetention } from "./memory/retention";
+import { runNightlyNamespace } from "./memory/dream/nightly";
+import { runGithubDailyTrigger } from "./memory/dream/rollupPhase";
 import { handleQueueMessage } from "./queue/consumer";
-import type { Env, QueueMessage } from "./types";
+import type { Env, NightlyNamespaceQueueMessage, QueueMessage } from "./types";
 import { openAiError } from "./utils/json";
 
 const DAILY_MAINTENANCE_CRON = "10 20 * * *";
-const MAINTENANCE_RESERVE_MS = 2 * 60_000;
 
 const GATEWAY_ENDPOINTS: Record<string, Protocol> = {
   "chat/completions": "chat",
@@ -277,7 +269,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, deployed: Env, ctx: ExecutionContext): Promise<void> {
-    const startedAt = Date.now();
+    const scheduledAt = new Date(controller.scheduledTime || Date.now());
     const env = applySettings(deployed, await loadSettings(deployed));
     const cron = controller.cron;
     const shouldRunDailyMaintenance = !cron || cron === DAILY_MAINTENANCE_CRON;
@@ -294,118 +286,32 @@ export default {
       ));
     }
 
-    ctx.waitUntil(
-      (async () => {
-        const config = await loadConfig(env);
-        const namespaces = [...new Set([getDailyDigestNamespace(env),
-          ...config.identities.filter(i => i.models.length).map(i => identityNamespace(i))])];
-        const dateLabel = getTargetDigestDateLabel(readDreamTimeZone(env), new Date(startedAt));
-        const deadlineAt = startedAt + DREAM_BACKGROUND_BUDGET_MS;
-        for (const namespace of namespaces) {
-          try {
-            const results = await runNightlyDream(env, namespace, dateLabel, deadlineAt);
-            console.log("scheduled nightly dream", { namespace, dateLabel, results });
-          } catch (error) {
-            console.error("scheduled nightly dream failed", { namespace, dateLabel, error });
+    ctx.waitUntil(runGithubDailyTrigger(env).then(
+      (result) => console.log("github daily pull", result),
+      (error) => console.error("github daily pull failed", String(error))
+    ));
+    ctx.waitUntil((async () => {
+      const config = await loadConfig(env);
+      const namespaces = [...new Set([getDailyDigestNamespace(env),
+        ...config.identities.filter(identity => identity.models.length).map(identityNamespace)])];
+      const dateLabel = getTargetDigestDateLabel(readDreamTimeZone(env), scheduledAt);
+      const queued: string[] = [];
+      const failed: string[] = [];
+      for (const namespace of namespaces) {
+        const message: NightlyNamespaceQueueMessage = { type: "nightly_namespace", namespace, dateLabel, cron };
+        try {
+          if (env.MEMORY_QUEUE) {
+            await env.MEMORY_QUEUE.send(message);
+            queued.push(namespace);
+          } else {
+            await runNightlyNamespace(env, message);
           }
+        } catch (error) {
+          failed.push(namespace);
+          console.error("scheduled nightly dispatch failed", { namespace, dateLabel, error });
         }
-
-        for (const namespace of namespaces) {
-          try {
-            const results: unknown[] = [];
-
-            try {
-              const catchup = await runNightlyCatchup(env, namespace, dateLabel, deadlineAt - MAINTENANCE_RESERVE_MS);
-              if (catchup.length) results.push({ type: "dream_catchup", results: catchup });
-            } catch (error) {
-              console.error("scheduled dream catch-up failed", { namespace, dateLabel, error });
-            }
-
-            const [retentionResult, githubResult] = await Promise.all([
-              runMemoryRetention(env, namespace, { nightly: true }).then(
-                (retention) => ({ ok: true as const, retention }),
-                (error) => {
-                  console.error("scheduled memory retention failed", { namespace, error: String(error) });
-                  return { ok: false as const, error: String(error) };
-                }
-              ),
-              // 04:10 SGT cron (20:10 UTC) runs ~4h after cmh-lite's 23:50 local push — safe to pull yesterday's daily.
-              (namespace === namespaces[0] ? runGithubDailyTrigger(env) : Promise.resolve({ skipped: true })).then(
-                (r) => {
-                  console.log("github daily pull", r);
-                  return r;
-                },
-                (e) => {
-                  console.error("github daily pull failed", String(e));
-                  return { ok: false };
-                }
-              )
-            ]);
-            results.push({ type: "retention", result: retentionResult });
-            results.push({ type: "github_daily", result: githubResult });
-
-            try {
-              results.push({
-                type: "fts_backfill",
-                result: await backfillFts(env.DB, { namespace, limit: 400 })
-              });
-            } catch (error) {
-              console.error("scheduled fts backfill failed", {
-                namespace,
-                error: error instanceof Error ? error.message : String(error)
-              });
-              results.push({ type: "fts_backfill", result: { ok: false, error: String(error) } });
-            }
-
-            // 有记忆没向量的 (直接写 D1 的、embedding 当时失败的) 每天自动补一轮，每轮最多 50 条。
-            try {
-              const report = await runVectorBackfill(env, { namespace, dryRun: false, limit: 50 });
-              results.push({
-                type: "vector_backfill",
-                result: {
-                  active_memories: report.active_memories,
-                  counts: report.counts,
-                  unchecked: report.unchecked,
-                  repair: report.repair && { ...report.repair, failed: report.repair.failed.slice(0, 10) },
-                  errors: report.errors
-                }
-              });
-            } catch (error) {
-              console.error("scheduled vector backfill failed", {
-                namespace,
-                error: error instanceof Error ? error.message : String(error)
-              });
-              results.push({ type: "vector_backfill", result: { ok: false, error: String(error) } });
-            }
-
-            let weeklyRollup: Awaited<ReturnType<typeof runWeeklyRollupTrigger>> | undefined;
-            try {
-              weeklyRollup = await runWeeklyRollupTrigger(env, namespace);
-            } catch (error) {
-              console.error("scheduled weekly rollup failed", {
-                namespace,
-                error: error instanceof Error ? error.message : String(error)
-              });
-            }
-            results.push({ type: "weekly_rollup", result: weeklyRollup ?? { ok: false } });
-
-            let monthlyRollup: Awaited<ReturnType<typeof runMonthlyRollupTrigger>> | undefined;
-            try {
-              monthlyRollup = await runMonthlyRollupTrigger(env, namespace);
-            } catch (error) {
-              console.error("scheduled monthly rollup failed", {
-                namespace,
-                error: error instanceof Error ? error.message : String(error)
-              });
-            }
-            results.push({ type: "monthly_rollup", result: monthlyRollup ?? { ok: false } });
-
-            console.log("scheduled memory maintenance", { namespace, cron, results });
-          } catch (error) {
-            console.error("scheduled namespace maintenance failed", { namespace, error: String(error) });
-          }
-        }
-      })()
-    );
+      }
+      console.log("scheduled nightly dispatch", { dateLabel, cron, namespaces, queued, failed });
+    })());
   }
 };

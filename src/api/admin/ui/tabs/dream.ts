@@ -43,7 +43,7 @@ export const ADMIN_TAB_DREAM = `      <!-- ===== 夜间整理 ===== -->
               <div class="flex flex-wrap items-end gap-3">
                 <label class="block"><span class="label">${t("对话日期", "Chat date")}</span><input type="date" x-model="dreamDate" class="field w-auto"></label>
                 <label class="check"><input type="checkbox" x-model="dreamDryRun"><span>${t("只预览，不写入", "Preview only, don’t save")}</span></label>
-                <button type="button" @click="triggerDream()" :disabled="dreamTriggering || (!dreamDryRun && dreamActiveRun)" class="btn btn-primary ml-auto">${I.moon}<span x-text="dreamTriggering ? (dreamDryRun ? L('预览中，请保持页面打开…', 'Previewing. Keep this page open…') : L('提交中…', 'Submitting…')) : (dreamDryRun ? L('预览', 'Preview') : L('继续整理', 'Continue'))"></span></button>
+                <button type="button" @click="triggerDream()" :disabled="dreamTriggering || Boolean(dreamActiveRun)" class="btn btn-primary ml-auto">${I.moon}<span x-text="dreamTriggering ? L('提交中…', 'Submitting…') : (dreamDryRun ? L('预览', 'Preview') : L('继续整理', 'Continue'))"></span></button>
               </div>
               <details class="text-xs muted">
                 <summary class="cursor-pointer">${t("更多选项", "More options")}</summary>
@@ -64,7 +64,7 @@ export const ADMIN_TAB_DREAM = `      <!-- ===== 夜间整理 ===== -->
 
               <div x-show="dreamRunResult" class="flex flex-col gap-3">
                 <template x-if="dreamRunResult && dreamRunResult.run_id">
-                  <div class="banner" x-text="dayLabel(dreamRunResult.date, true) + ' · ' + dreamStatusLabel(dreamRunResult.status, dreamRunResult.stale)"></div>
+                  <div class="banner" x-text="dayLabel(dreamRunResult.date, true) + ' · ' + (dreamRunResult.dry_run ? dreamPreviewStatusLabel(dreamRunResult) : dreamStatusLabel(dreamRunResult.status, dreamRunResult.stale))"></div>
                 </template>
                 <template x-if="dreamRunResult && dreamRunResult.result && !dreamRunResult.result.ran">
                   <div class="banner" x-text="dreamReasonLabel(dreamRunResult.result.reason)"></div>
@@ -75,7 +75,7 @@ export const ADMIN_TAB_DREAM = `      <!-- ===== 夜间整理 ===== -->
                 <template x-if="dreamRunResult && dreamRunResult.dry_run && dreamRunResult.result && dreamRunResult.result.ran">
                   <div class="flex flex-col gap-3 rounded-[12px] p-4" style="background: var(--soft)">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-semibold" x-text="L('预览 · ', 'Preview · ') + dayLabel(dreamDate || dreamAnchorDate())"></span>
+                      <span class="font-semibold" x-text="L('预览 · ', 'Preview · ') + dayLabel(dreamRunResult.date || dreamDate || dreamAnchorDate())"></span>
                       <span class="chip chip-ok" x-text="L('新增 ', '') + dreamProposalList('memories_to_add').length + L('', ' new')"></span>
                       <span class="chip chip-warn" x-text="L('更新 ', '') + dreamProposalList('memories_to_update').length + L('', ' updated')"></span>
                       <span class="chip chip-err" x-text="L('移除 ', '') + dreamProposalList('memories_to_delete').length + L('', ' removed')"></span>

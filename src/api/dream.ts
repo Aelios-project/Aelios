@@ -47,6 +47,16 @@ function isValidHarvestDateLabel(label: string): boolean {
   return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
 }
 
+async function readDreamPreview(db: D1Database, namespace: string, runId?: string) {
+  const row = await db.prepare(`SELECT e.payload_json, r.status
+    FROM memory_events e JOIN dream_runs r ON e.id='evt_dream_preview:' || r.id AND e.namespace=r.namespace
+    WHERE e.namespace=? AND e.event_type='dream_preview' AND r.status NOT IN ('queued','running')
+      ${runId ? "AND e.id=?" : ""}
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 1`)
+    .bind(namespace, ...(runId ? [`evt_dream_preview:${runId}`] : [])).first<{ payload_json: string; status: string }>();
+  return row ? { ...JSON.parse(row.payload_json), status: row.status } : null;
+}
+
 export async function handleDreamStatus(request: Request, env: Env): Promise<Response> {
   const auth = await authenticate(request, env);
   if (!auth.ok) return openAiError("Unauthorized", 401, "authentication_error");
@@ -73,7 +83,7 @@ export async function handleDreamStatus(request: Request, env: Env): Promise<Res
   const sinceIso = new Date(Date.now() - DREAM_STATUS_LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
   try {
-    const [runs, activeRun, cursors, rawMessageCounts, rolling, followups] = await Promise.all([
+    const [runs, activeRun, cursors, rawMessageCounts, rolling, followups, preview] = await Promise.all([
       listDreamRunsForNamespace(env.DB, { namespace, sinceIso, ...(home ? { dateLabel: anchorDateLabel, limit: 12 } : {}) }),
       findActiveDreamRun(env.DB, namespace),
       Promise.all(
@@ -92,7 +102,8 @@ export async function handleDreamStatus(request: Request, env: Env): Promise<Res
       canReadSpace ? listDreamFollowups(env.DB, namespace, cursorDateLabels).catch((error) => {
         console.warn("dream: follow-up status could not be read", { namespace, error });
         return {};
-      }) : undefined
+      }) : undefined,
+      canReadSpace && !home ? readDreamPreview(env.DB, namespace, readString(url.searchParams.get("preview_run_id"))) : undefined
     ]);
 
     return json({
@@ -109,6 +120,7 @@ export async function handleDreamStatus(request: Request, env: Env): Promise<Res
         diary_enabled: isDiaryWriterEnabled(env),
         review_enabled: isClefReviewOn(env),
         followups,
+        latest_preview: preview,
         rolling
       }
     });
@@ -167,12 +179,15 @@ export async function handleDreamRun(request: Request, env: Env): Promise<Respon
   const dryRun = readBoolean(body.dry_run, false);
 
   try {
-    // Explicit opt-in only. Dry-run and legacy callers retain their synchronous contract.
-    if (body.background === true && !dryRun) {
+    // Legacy requests keep the synchronous response unless they opt in.
+    if (body.background === true) {
+      if (dryRun && resolveNamespace(auth.profile, namespace) !== namespace) {
+        return openAiError("This key cannot access that memory space", 403);
+      }
       if (!env.MEMORY_QUEUE) return openAiError("Background dream requires MEMORY_QUEUE", 503);
       const targetDate = dateLabel ?? getTargetDigestDateLabel(readDreamTimeZoneFromEnv(env));
       if (!isValidHarvestDateLabel(targetDate)) return openAiError("date must be YYYY-MM-DD", 400);
-      const runId = await insertQueuedDreamRun(env.DB, { namespace, dateLabel: targetDate });
+      const runId = await insertQueuedDreamRun(env.DB, { namespace, dateLabel: targetDate, reason: dryRun ? "dry_run" : null });
       if (!runId) {
         const activeRun = await findActiveDreamRun(env.DB, namespace);
         return json({
@@ -182,7 +197,7 @@ export async function handleDreamRun(request: Request, env: Env): Promise<Respon
         }, { status: 409 });
       }
       try {
-        await env.MEMORY_QUEUE.send({ type: "dream_run", runId, namespace, dateLabel: targetDate, force });
+        await env.MEMORY_QUEUE.send({ type: "dream_run", runId, namespace, dateLabel: targetDate, force, ...(dryRun ? { dryRun: true } : {}) });
       } catch {
         try {
           await failActiveDreamRun(env.DB, {
@@ -202,7 +217,7 @@ export async function handleDreamRun(request: Request, env: Env): Promise<Respon
         }, { status: 503 });
       }
       return json({ data: {
-        namespace, date: targetDate, force, dry_run: false, run_id: runId, status: "queued"
+        namespace, date: targetDate, force, dry_run: dryRun, run_id: runId, status: "queued"
       } }, { status: 202 });
     }
 

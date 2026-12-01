@@ -2,11 +2,18 @@ import { type DreamFollowup, readDreamFollowup, recordDreamFollowup } from "../.
 import { getDailyLog } from "../../db/v2/logs";
 import type { Env } from "../../types";
 import { type JudgeRunResult, runCandidateJudge } from "../candidateJudge";
+import type { DiaryJobTrigger } from "../../db/diaryJobs";
+import { enqueueDiaryJob } from "../diaryJobs";
 import { type DiaryWriterStats, isDiaryWriterEnabled, writeDiaryAfterDream } from "../diaryWriter";
 import type { DailyDigestRunResult } from "./helpers";
 
 const DIARY_RESERVE_MS = 2 * 60_000;
 type DiaryAction = "write" | "resume" | "wait" | "skip";
+
+export interface DreamDiaryOptions {
+  deferDiaryToQueue?: boolean;
+  diaryTrigger?: DiaryJobTrigger;
+}
 
 export function diaryAction(result: DailyDigestRunResult): DiaryAction {
   if (result.ran) return result.stats.hasMore ? "wait" : "write";
@@ -46,6 +53,15 @@ export async function runDreamDiary(
   }
 }
 
+export async function queueDreamDiary(env: Env, namespace: string, dateLabel: string, trigger: DiaryJobTrigger): Promise<DiaryWriterStats> {
+  const enabled = isDiaryWriterEnabled(env);
+  if (!enabled) return { enabled, date: dateLabel, ran: false, reason: "disabled" };
+  const result = await enqueueDiaryJob(env, { namespace, dateLabel, trigger });
+  return result.ok
+    ? { enabled, date: dateLabel, ran: false, reason: result.alreadyActive ? "already_queued" : "queued" }
+    : { enabled, date: dateLabel, ran: false, reason: "enqueue_failed", error: result.error };
+}
+
 async function hasFinishedDiary(env: Env, namespace: string, dateLabel: string): Promise<boolean> {
   try {
     const prior = (await readDreamFollowup(env.DB, namespace, dateLabel))?.diary;
@@ -64,14 +80,15 @@ export async function runDreamFollowups(
   namespace: string,
   dateLabel: string,
   diary: DiaryAction,
-  options: { deadlineAt?: number; runDiary?: typeof writeDiaryAfterDream } = {}
+  options: DreamDiaryOptions & { deadlineAt?: number; runDiary?: typeof writeDiaryAfterDream } = {}
 ): Promise<{ candidate_judge: JudgeRunResult | { ran: false; error: string }; diary_writer?: DiaryWriterStats }> {
   const needsDiary = diary === "write" || (diary === "resume" && !await hasFinishedDiary(env, namespace, dateLabel));
+  const defer = options.deferDiaryToQueue && env.MEMORY_QUEUE && !options.runDiary;
   const deadline = options.deadlineAt;
   let candidate_judge: JudgeRunResult | { ran: false; error: string };
   try {
     candidate_judge = await runCandidateJudge(env, namespace, {
-      deadlineAt: deadline === undefined ? undefined : deadline - (needsDiary ? DIARY_RESERVE_MS : 0)
+      deadlineAt: deadline === undefined ? undefined : deadline - (needsDiary && !defer ? DIARY_RESERVE_MS : 0)
     });
     await record(env, namespace, dateLabel, "review", {
       status: !candidate_judge.ran ? "off" : candidate_judge.reason === "time_budget" || candidate_judge.failed ? "partial" : "done",
@@ -91,6 +108,8 @@ export async function runDreamFollowups(
     }
     return { candidate_judge };
   }
-  const diary_writer = await runDreamDiary(env, namespace, dateLabel, deadline, options.runDiary);
+  const diary_writer = defer
+    ? await queueDreamDiary(env, namespace, dateLabel, options.diaryTrigger ?? "cron")
+    : await runDreamDiary(env, namespace, dateLabel, deadline, options.runDiary);
   return { candidate_judge, diary_writer };
 }

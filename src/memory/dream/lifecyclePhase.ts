@@ -165,7 +165,8 @@ export async function applyDreamV2(
       title: digest.title ?? dateLabel,
       summary: digest.summary ?? "",
       sourceMessageIds: evidence(digest.source_message_ids),
-      contextRefs: origin(digest.source_message_ids).context_refs
+      contextRefs: origin(digest.source_message_ids).context_refs,
+      housekeepingDraft: true
     });
   }
 

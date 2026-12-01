@@ -1,5 +1,7 @@
 import { listMessagesByNamespaceInRange } from "../db/messages";
+import { hasRevokedDiaryInputs } from "../db/diaryJobs";
 import { getDailyLog, getFoldedWeek, getWeeklyLog, upsertDailyLog } from "../db/v2";
+import type { DailyLogWrite } from "../db/v2/logs";
 import type { Env, MessageRecord } from "../types";
 import { callModelWithRetry, ModelCallError, readModelName } from "../utils/modelCall";
 import {
@@ -68,6 +70,15 @@ interface DiaryModelCallResult<T> {
   status?: number;
   error?: string;
 }
+
+interface DiaryModelOptions {
+  deadlineAt?: number;
+  maxAttempts?: number;
+  retryDelayMs?: number;
+}
+
+export type DiaryCommit = (entry: DailyLogWrite, refs: string[], stats: DiaryWriterStats) =>
+  Promise<true | "sources_revoked" | "diary_write_conflict">;
 
 type DiaryDraftOutcome =
   | { ok: true; result: NonNullable<DiaryWriterModelResult>; model: string; fallbackSourceIds: string[] }
@@ -368,274 +379,238 @@ async function fetchDiaryMessages(
 async function callDiaryModel<T>(
   env: Env,
   prompt: string,
-  meta: { dateLabel: string; messageCount: number; step: string; deadlineAt?: number },
+  meta: { dateLabel: string; messageCount: number; step: string } & DiaryModelOptions,
   normalize: (value: unknown) => T | null
 ): Promise<DiaryModelCallResult<T>> {
   const model = readDiaryModel(env);
+  const logMeta = { date: meta.dateLabel, step: meta.step, messageCount: meta.messageCount };
+  const maxAttempts = meta.maxAttempts ?? 2;
+  const retryDelayMs = meta.retryDelayMs ?? 2_000;
   const startedAt = Date.now();
-
   let text: string;
-  try {
-    const timeoutMs = meta.deadlineAt === undefined ? DREAM_MODEL_TIMEOUT_MS : Math.min(DREAM_MODEL_TIMEOUT_MS, meta.deadlineAt - Date.now());
-    text = await withDreamModelDeadline((signal) => callModelWithRetry(env, {
-      model,
-      prompt,
-      logPrefix: "diary_writer",
-      logMeta: { date: meta.dateLabel, step: meta.step, messageCount: meta.messageCount },
-      signal
-    }), timeoutMs);
-  } catch (error) {
-    return {
-      result: null,
-      reason: error instanceof DreamModelTimeoutError ? "model_timeout" : "model_error",
-      model,
-      status: error instanceof ModelCallError ? error.status : undefined,
-      error: error instanceof Error ? error.message : String(error)
-    };
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const remaining = meta.deadlineAt === undefined ? Infinity : meta.deadlineAt - Date.now();
+      text = await withDreamModelDeadline((signal) => callModelWithRetry(env, {
+        model, prompt, logPrefix: "diary_writer", logMeta: { ...logMeta, try: attempt }, signal, backoffMs: []
+      }), Math.min(DREAM_MODEL_TIMEOUT_MS, remaining));
+      break;
+    } catch (error) {
+      const reason = error instanceof DreamModelTimeoutError ? "model_timeout" : "model_error";
+      const status = error instanceof ModelCallError ? error.status : undefined;
+      const retriable = status === undefined || status === 429 || status >= 500;
+      const hasTime = meta.deadlineAt === undefined || meta.deadlineAt - Date.now() >= 20_000 + retryDelayMs;
+      if (attempt >= maxAttempts || !retriable || !hasTime) {
+        return { result: null, reason, model, status, error: error instanceof Error ? error.message : String(error) };
+      }
+      console.warn("diary_writer: retrying model call", { ...logMeta, model, attempt: attempt + 1, maxAttempts, reason, status });
+      if (retryDelayMs > 0) await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
+    }
   }
 
   const elapsedMs = Date.now() - startedAt;
   const result = normalize(extractJsonObject(text));
   if (!result) {
-    console.error("diary_writer: model returned invalid JSON", {
-      date: meta.dateLabel,
-      step: meta.step,
-      model,
-      elapsedMs,
-      contentChars: text.length
-    });
+    console.error("diary_writer: model returned invalid JSON", { ...logMeta, model, elapsedMs, contentChars: text.length });
     return { result: null, reason: "model_invalid_json", model };
   }
 
-  console.log("diary_writer: model returned valid JSON", {
-    date: meta.dateLabel,
-    step: meta.step,
-    model,
-    elapsedMs
-  });
+  console.log("diary_writer: model returned valid JSON", { ...logMeta, model, elapsedMs });
   return { result, model };
 }
 
-async function writeDiaryInOneCall(
-  env: Env,
-  input: {
-    dateLabel: string;
-    messages: MessageRecord[];
-    existingDraft: { title: string; summary: string } | null;
-    speakers: DreamSpeakers | null;
-    deadlineAt?: number;
-  }
-): Promise<DiaryDraftOutcome> {
-  const prompt = buildDiaryWriterPrompt(input);
-  const call = await callDiaryModel(
-    env,
-    prompt,
-    { dateLabel: input.dateLabel, messageCount: input.messages.length, step: "whole_day", deadlineAt: input.deadlineAt },
-    normalizeDiaryWriterResult
-  );
-  if (!call.result) {
-    return { ok: false, reason: call.reason ?? "model_failed", model: call.model, error: call.error };
-  }
-  return { ok: true, result: call.result, model: call.model, fallbackSourceIds: [] };
+type ExistingDiaryDraft = { title: string; summary: string; updated_at: string } | null;
+
+interface DiaryDraftContext {
+  namespace: string;
+  dateLabel: string;
+  existingDraft: ExistingDiaryDraft;
+  speakers: DreamSpeakers | null;
+  knownMessageIds: string[];
 }
 
-async function writeDiaryInSegments(
-  env: Env,
-  input: {
-    dateLabel: string;
-    segments: MessageRecord[][];
-    existingDraft: { title: string; summary: string } | null;
-    speakers: DreamSpeakers | null;
-    deadlineAt?: number;
-  }
-): Promise<DiaryDraftOutcome> {
-  const total = input.segments.length;
-  const notes: DiarySegmentNote[] = [];
-  let model = readDiaryModel(env);
+interface PreparedDiary extends DiaryDraftContext {
+  ready: true;
+  messages: MessageRecord[];
+  segments: MessageRecord[][];
+}
 
-  // One segment at a time: these are background jobs, and a burst of parallel calls
-  // is the easiest way to get turned away by Workers AI capacity limits.
-  for (const [offset, messages] of input.segments.entries()) {
-    const index = offset + 1;
-    const call = await callDiaryModel(
-      env,
-      buildDiarySegmentPrompt({
-        dateLabel: input.dateLabel,
-        index,
-        total,
-        messages,
-        speakers: input.speakers
-      }),
-      { dateLabel: input.dateLabel, messageCount: messages.length, step: `segment_${index}_of_${total}`, deadlineAt: input.deadlineAt },
-      normalizeDiarySegmentResult
-    );
-    model = call.model;
-    if (!call.result) {
-      // A diary with a hole in the middle of the day reads as the whole day. Write
-      // nothing and keep the draft; the next run or a manual rewrite tries again.
-      return {
-        ok: false,
-        reason: call.reason ?? "model_failed",
-        model,
-        error: call.error,
-        failedSegment: index
-      };
-    }
-    const sourceIds = groundedSourceIds(
-      call.result.source_message_ids,
-      messages.map((message) => message.id)
-    );
-    // Same rule as the one-call diary: a note that points at nothing real is dropped.
-    if (sourceIds.length === 0) continue;
-    notes.push({
-      index,
-      total,
-      from: messages[0].created_at,
-      to: messages[messages.length - 1].created_at,
-      summary: call.result.summary,
-      source_message_ids: sourceIds
-    });
+export async function prepareDiaryContext(env: Env, namespace: string, dateLabel: string): Promise<
+  PreparedDiary | { ready: false; stats: DiaryWriterStats }
+> {
+  if (!isDiaryWriterEnabled(env)) {
+    return { ready: false, stats: { enabled: false, date: dateLabel, ran: false, reason: "disabled" } };
   }
 
-  if (notes.length === 0) {
-    return { ok: false, reason: "ungrounded_sources", model };
+  const timeZone = readDreamTimeZoneFromEnv(env);
+  const week = getIsoWeekLabelForDateLabel(dateLabel, timeZone);
+  const existingWeekly = (await getWeeklyLog(env.DB, { namespace, week })) ?? (await getFoldedWeek(env.DB, { namespace, week }));
+  if (existingWeekly && !await env.DB.prepare(
+    "SELECT 1 FROM daily_log WHERE namespace=? AND date=? AND needs_rebuild=1"
+  ).bind(namespace, dateLabel).first()) {
+    return { ready: false, stats: { enabled: true, date: dateLabel, ran: false, reason: "week_already_rolled_up" } };
   }
 
-  const merge = await callDiaryModel(
-    env,
-    buildDiaryMergePrompt({
-      dateLabel: input.dateLabel,
-      notes,
-      existingDraft: input.existingDraft,
-      speakers: input.speakers
-    }),
-    {
-      dateLabel: input.dateLabel,
-      messageCount: input.segments.reduce((sum, segment) => sum + segment.length, 0),
-      step: "merge",
-      deadlineAt: input.deadlineAt
-    },
-    normalizeDiaryWriterResult
-  );
-  if (!merge.result) {
-    return { ok: false, reason: merge.reason ?? "model_failed", model: merge.model, error: merge.error };
+  const { startIso, endIso } = getDateRangeForLabel(dateLabel, timeZone);
+  const messages = await fetchDiaryMessages(env.DB, { namespace, startCreatedAt: startIso, endCreatedAt: endIso });
+  if (messages.length === 0) {
+    return { ready: false, stats: { enabled: true, date: dateLabel, ran: false, reason: "no_messages", message_count: 0 } };
   }
+
+  const existing = await getDailyLog(env.DB, { namespace, date: dateLabel });
   return {
-    ok: true,
-    result: merge.result,
-    model: merge.model,
-    // Every note was checked against the transcript, so if the merge step forgets to
-    // cite, the notes' own ids still say where the diary came from.
-    fallbackSourceIds: [...new Set(notes.flatMap((note) => note.source_message_ids))]
+    ready: true, namespace, dateLabel, messages,
+    existingDraft: existing && { title: existing.title, summary: existing.summary, updated_at: existing.updated_at },
+    speakers: await loadSpeakersForNamespace(env, namespace),
+    segments: splitDiarySegments(messages, readDiarySegmentSize(env)),
+    knownMessageIds: messages.map(message => message.id)
   };
+}
+
+interface DiarySegmentProgress {
+  completedSegments: number;
+  notes: DiarySegmentNote[];
+  model: string;
+}
+
+type DiarySegmentResult = DiarySegmentProgress & (
+  { status: "done" | "paused" } | { status: "failed"; reason: string; error?: string; failedSegment?: number }
+);
+
+export async function runDiarySegmentsStep(env: Env, input: DiaryModelOptions & {
+  dateLabel: string;
+  segments: MessageRecord[][];
+  speakers: DreamSpeakers | null;
+  startIndex?: number;
+  initialNotes?: DiarySegmentNote[];
+  minRemainingMs?: number;
+  onSegmentComplete?: (progress: DiarySegmentProgress) => Promise<void>;
+}): Promise<DiarySegmentResult> {
+  const total = input.segments.length;
+  const notes = [...(input.initialNotes ?? [])];
+  const startIndex = input.startIndex ?? 0;
+  const progress = { completedSegments: startIndex, notes, model: readDiaryModel(env) };
+
+  // Serial requests avoid a burst of Workers AI calls. Persist progress even for an ungrounded note.
+  for (let offset = startIndex; offset < total; offset += 1) {
+    if (offset > startIndex && input.minRemainingMs !== undefined && input.deadlineAt !== undefined &&
+      input.deadlineAt - Date.now() < input.minRemainingMs) return { ...progress, status: "paused" };
+    const index = offset + 1;
+    const messages = input.segments[offset];
+    const call = await callDiaryModel(env, buildDiarySegmentPrompt({
+      dateLabel: input.dateLabel, index, total, messages, speakers: input.speakers
+    }), {
+      dateLabel: input.dateLabel, messageCount: messages.length, step: `segment_${index}_of_${total}`,
+      deadlineAt: input.deadlineAt, retryDelayMs: input.retryDelayMs, maxAttempts: input.maxAttempts
+    }, normalizeDiarySegmentResult);
+    progress.model = call.model;
+    if (!call.result) {
+      return { ...progress, status: "failed", reason: call.reason ?? "model_failed", error: call.error, failedSegment: index };
+    }
+    const sourceIds = groundedSourceIds(call.result.source_message_ids, messages.map(message => message.id));
+    if (sourceIds.length) {
+      notes.push({
+        index, total, from: messages[0].created_at, to: messages[messages.length - 1].created_at,
+        summary: call.result.summary, source_message_ids: sourceIds
+      });
+    }
+    progress.completedSegments = index;
+    await input.onSegmentComplete?.(progress);
+  }
+
+  return notes.length ? { ...progress, status: "done" } : { ...progress, status: "failed", reason: "ungrounded_sources" };
+}
+
+function draftOutcome(call: DiaryModelCallResult<NonNullable<DiaryWriterModelResult>>, fallbackSourceIds: string[]): DiaryDraftOutcome {
+  return call.result
+    ? { ok: true, result: call.result, model: call.model, fallbackSourceIds }
+    : { ok: false, reason: call.reason ?? "model_failed", model: call.model, error: call.error };
+}
+
+function diaryInputs(input: DiaryDraftContext): string[] {
+  const refs = input.knownMessageIds.map(id => `message:${id}`);
+  if (input.existingDraft) refs.push(`day:${input.dateLabel}@${input.existingDraft.updated_at}`);
+  return refs;
+}
+
+async function writeDiaryDraft(
+  env: Env,
+  input: DiaryDraftContext & { segmentCount?: number; commit?: DiaryCommit },
+  outcome: DiaryDraftOutcome
+): Promise<DiaryWriterStats> {
+  const stats = {
+    enabled: true, date: input.dateLabel, message_count: input.knownMessageIds.length,
+    model: outcome.model, segments: input.segmentCount
+  };
+  if (!outcome.ok) return { ...stats, ran: false, reason: outcome.reason, error: outcome.error, failed_segment: outcome.failedSegment };
+
+  const { title, summary } = outcome.result;
+  const written = { ...stats, ran: true, title, summary_chars: summary.length };
+  const claimedIds = groundedSourceIds(outcome.result.source_message_ids, input.knownMessageIds);
+  const sourceMessageIds = claimedIds.length ? claimedIds : groundedSourceIds(outcome.fallbackSourceIds, input.knownMessageIds);
+  if (sourceMessageIds.length === 0) return { ...written, ran: false, reason: "ungrounded_sources" };
+
+  const refs = diaryInputs(input);
+  const entry: DailyLogWrite = {
+    namespace: input.namespace, date: input.dateLabel, title, summary, sourceMessageIds,
+    rebuild: !input.existingDraft,
+    contextRefs: refs.filter(ref => !sourceMessageIds.some(id => ref === `message:${id}`))
+  };
+  if (input.commit) {
+    const saved = await input.commit(entry, refs, written);
+    return saved === true ? written : { ...stats, ran: false, reason: saved };
+  }
+  if (await hasRevokedDiaryInputs(env.DB, input.namespace, refs)) return { ...stats, ran: false, reason: "sources_revoked" };
+  await upsertDailyLog(env.DB, entry);
+  return written;
+}
+
+export async function writeDiaryInOneCall(env: Env, input: PreparedDiary & DiaryModelOptions & { commit?: DiaryCommit }) {
+  const call = await callDiaryModel(env, buildDiaryWriterPrompt(input), {
+    dateLabel: input.dateLabel, messageCount: input.messages.length, step: "whole_day",
+    deadlineAt: input.deadlineAt, retryDelayMs: input.retryDelayMs, maxAttempts: input.maxAttempts
+  }, normalizeDiaryWriterResult);
+  return writeDiaryDraft(env, input, draftOutcome(call, []));
+}
+
+export async function runDiaryMergeStep(env: Env, input: DiaryDraftContext & DiaryModelOptions & {
+  notes: DiarySegmentNote[];
+  segmentCount: number;
+  commit?: DiaryCommit;
+}): Promise<DiaryWriterStats> {
+  if (await hasRevokedDiaryInputs(env.DB, input.namespace, diaryInputs(input))) {
+    return { enabled: true, date: input.dateLabel, ran: false, reason: "sources_revoked" };
+  }
+  const call = await callDiaryModel(env, buildDiaryMergePrompt(input), {
+    dateLabel: input.dateLabel, messageCount: input.knownMessageIds.length, step: "merge",
+    deadlineAt: input.deadlineAt, retryDelayMs: input.retryDelayMs, maxAttempts: input.maxAttempts
+  }, normalizeDiaryWriterResult);
+  const fallback = [...new Set(input.notes.flatMap(note => note.source_message_ids))];
+  return writeDiaryDraft(env, input, draftOutcome(call, fallback));
 }
 
 export async function runDiaryWriter(
   env: Env,
   namespace: string,
   dateLabel: string,
-  options: { deadlineAt?: number } = {}
+  options: DiaryModelOptions & { commit?: DiaryCommit } = {}
 ): Promise<DiaryWriterStats> {
-  const enabled = isDiaryWriterEnabled(env);
-  if (!enabled) {
-    return { enabled: false, date: dateLabel, ran: false, reason: "disabled" };
-  }
+  const context = await prepareDiaryContext(env, namespace, dateLabel);
+  if (!context.ready) return context.stats;
+  if (context.segments.length === 1) return writeDiaryInOneCall(env, { ...context, ...options });
 
-  const timeZone = readDreamTimeZoneFromEnv(env);
-  const week = getIsoWeekLabelForDateLabel(dateLabel, timeZone);
-  const existingWeekly =
-    (await getWeeklyLog(env.DB, { namespace, week })) ?? (await getFoldedWeek(env.DB, { namespace, week }));
-  if (existingWeekly && !await env.DB.prepare(
-    "SELECT 1 FROM daily_log WHERE namespace=? AND date=? AND needs_rebuild=1"
-  ).bind(namespace,dateLabel).first()) {
-    return { enabled: true, date: dateLabel, ran: false, reason: "week_already_rolled_up" };
-  }
-
-  const { startIso, endIso } = getDateRangeForLabel(dateLabel, timeZone);
-  const messages = await fetchDiaryMessages(env.DB, {
-    namespace,
-    startCreatedAt: startIso,
-    endCreatedAt: endIso
-  });
-
-  if (messages.length === 0) {
-    return { enabled: true, date: dateLabel, ran: false, reason: "no_messages", message_count: 0 };
-  }
-
-  const existing = await getDailyLog(env.DB, { namespace, date: dateLabel, includeInputs: true });
-  const existingDraft = existing ? { title: existing.title, summary: existing.summary } : null;
-  const speakers = await loadSpeakersForNamespace(env, namespace);
-  const segments = splitDiarySegments(messages, readDiarySegmentSize(env));
-  const segmentCount = segments.length > 1 ? segments.length : undefined;
-
-  const outcome =
-    segments.length > 1
-      ? await writeDiaryInSegments(env, { dateLabel, segments, existingDraft, speakers, deadlineAt: options.deadlineAt })
-      : await writeDiaryInOneCall(env, { dateLabel, messages, existingDraft, speakers, deadlineAt: options.deadlineAt });
-
-  if (!outcome.ok) {
+  // Preserve the existing synchronous segment retry count. Queue stages use two attempts and yield with checkpoints.
+  const segments = await runDiarySegmentsStep(env, { ...context, maxAttempts: 3, ...options });
+  if (segments.status === "failed") {
     return {
-      enabled: true,
-      date: dateLabel,
-      ran: false,
-      reason: outcome.reason,
-      message_count: messages.length,
-      model: outcome.model,
-      segments: segmentCount,
-      failed_segment: outcome.failedSegment,
-      error: outcome.error
+      enabled: true, date: dateLabel, ran: false, reason: segments.reason, message_count: context.messages.length,
+      model: segments.model, segments: context.segments.length, failed_segment: segments.failedSegment, error: segments.error
     };
   }
-
-  const knownIds = messages.map((message) => message.id);
-  const claimedIds = groundedSourceIds(outcome.result.source_message_ids, knownIds);
-  const sourceMessageIds =
-    claimedIds.length > 0 ? claimedIds : groundedSourceIds(outcome.fallbackSourceIds, knownIds);
-
-  if (sourceMessageIds.length === 0) {
-    return {
-      enabled: true,
-      date: dateLabel,
-      ran: false,
-      reason: "ungrounded_sources",
-      title: outcome.result.title,
-      summary_chars: outcome.result.summary.length,
-      message_count: messages.length,
-      model: outcome.model,
-      segments: segmentCount
-    };
-  }
-
-  await upsertDailyLog(env.DB, {
-    namespace,
-    date: dateLabel,
-    title: outcome.result.title,
-    summary: outcome.result.summary,
-    sourceMessageIds,
-    rebuild: !existing,
-    contextRefs: [
-      ...knownIds.filter(id => !sourceMessageIds.includes(id)).map(id => `message:${id}`),
-      ...(existing ? [`day:${dateLabel}@${existing.updated_at}`] : [])
-    ]
-  });
-
-  return {
-    enabled: true,
-    date: dateLabel,
-    ran: true,
-    title: outcome.result.title,
-    summary_chars: outcome.result.summary.length,
-    message_count: messages.length,
-    model: outcome.model,
-    segments: segmentCount
-  };
+  return runDiaryMergeStep(env, { ...context, ...options, segmentCount: context.segments.length, notes: segments.notes });
 }
 
-/**
- * The diary for one date, written only once that date's dream is complete (the dream leaves a housekeeping draft on the
- * same daily-log row, and the diary replaces it). The nightly cron only ever visits yesterday, so anything that finishes
- * an older date later (a manual run, a backfill) has to call this itself.
- */
+/** Write the diary after the last Dream batch leaves its housekeeping draft. */
 export async function runDiaryWriterForDate(
   env: Env, namespace: string, dateLabel: string, options?: { deadlineAt?: number }
 ): Promise<DiaryWriterStats> {

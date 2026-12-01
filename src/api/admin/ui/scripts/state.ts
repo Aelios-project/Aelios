@@ -97,7 +97,9 @@ function memoryAdmin() {
     notebookLoaded: false,
 
     diaryDailies: [],
-    diaryRewriting: '',
+    diaryJobs: [],
+    diaryPollTimer: null,
+    diarySubmitting: '',
     diaryFillDate: '',
     diaryWeeklies: [],
     diaryMonthlies: [],
