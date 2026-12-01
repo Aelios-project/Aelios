@@ -7,7 +7,7 @@ import worker from "../src/index";
 import { identityNamespace, identityReadNamespaces, invalidateSettingsCache, loadSettings, speakersForNamespace, validateConfig } from "../src/gateway/config";
 import { applySettings, describeSettings, validateSettings } from "../src/gateway/settings";
 import { appendMemory, classifyTurn, canonical } from "../src/gateway/protocol";
-import { anthropicClaude, catalogClaude, catalogUrl, forgetRestRefusals, nativeAnthropic, refusedThinkingBinding, resolveUpstream, restRefused, routeFor, rejectedToolFields } from "../src/gateway/upstream";
+import { anthropicClaude, catalogClaude, catalogUrl, forgetRejectedThoughtSignatures, forgetRestRefusals, nativeAnthropic, refusedThinkingBinding, rejectedThoughtSignatures, resolveUpstream, restRefused, routeFor, rejectedToolFields } from "../src/gateway/upstream";
 import { callOpenAICompat } from "../src/proxy/openaiAdapter";
 import { OutputCollector, observeResponse, persistExchange, prepareExchange, dispatchExchange } from "../src/gateway/record";
 import { getOrCreateConversation } from "../src/db/conversations";
@@ -56,6 +56,7 @@ beforeEach(() => {
   } };
   invalidateSettingsCache();
   forgetRestRefusals();
+  forgetRejectedThoughtSignatures();
   refusedThinkingBinding.clear();
   calls = []; queue = []; pending = [];
   ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } };
@@ -757,6 +758,140 @@ test("UPSTREAM_STRIP_TOOL_FIELDS pre-strips before the first send, no learning 4
     rejectedToolFields.clear();
   }
 });
+const geminiModel = "google-ai-studio/gemini-4-hydrogen";
+const signaturePlaceholder = "skip_thought_signature_validator";
+const corruptedThoughtSignature = [{ error: { code: 400, message: "Corrupted thought signature.", status: "INVALID_ARGUMENT", details: [
+  { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "INVALID_THOUGHT_SIGNATURE", domain: "generativelanguage.googleapis.com" }
+] } }];
+const googleSignature = (thought_signature: string) => ({ extra_content: { google: { thought_signature } } });
+const chatCall = (id: string) => ({ id, type: "function", function: { name: "lookup", arguments: "{}" } });
+const chatResult = (id: string) => ({ role: "tool", tool_call_id: id, content: `result for ${id}` });
+
+test("a Gemini signature error clears the old history once and preserves fresh signatures on the next turn", async () => {
+  const baseFetch = globalThis.fetch;
+  const seen: any[] = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push(JSON.parse(String(init?.body)));
+    if (seen.length === 1) return Response.json(corruptedThoughtSignature, { status: 400 });
+    return baseFetch(url, init);
+  };
+  const user = { role: "user", content: "Use the tool" };
+  const assistant = {
+    role: "assistant",
+    content: [{ type: "text", text: "Looking it up", ...googleSignature("part-signature") }],
+    thought_signature: "message-signature",
+    extra_content: { google: { thought_signature: "nested-message-signature", citation: "keep" } },
+    reasoning_content: "old reasoning",
+    reasoning_details: [{ type: "reasoning.encrypted", format: "google-gemini-v1", data: "opaque" }],
+    tool_calls: [{ ...chatCall("old-1"), ...googleSignature("old-signature") },
+      { ...chatCall("old-2"), ...googleSignature("parallel-signature"), thought_signature: "parallel-top-level" }]
+  };
+  const body = { model: geminiModel, messages: [user, assistant, chatResult("old-1"), chatResult("old-2")] };
+  const clean = { role: "assistant", content: [{ type: "text", text: "Looking it up" }],
+    extra_content: { google: { citation: "keep" } },
+    tool_calls: [{ ...chatCall("old-1"), ...googleSignature(signaturePlaceholder) }, chatCall("old-2")] };
+  try {
+    assert.equal((await run("/v1/chat/completions", body)).response.status, 200);
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[0].messages, body.messages);
+    assert.deepEqual(seen[1].messages, [user, clean, chatResult("old-1"), chatResult("old-2")]);
+
+    const fresh = { role: "assistant", content: null, tool_calls: [{ ...chatCall("fresh"), ...googleSignature("fresh-signature") }] };
+    const next = { ...body, messages: [...body.messages, user, fresh, chatResult("fresh")] };
+    assert.equal((await run("/v1/chat/completions", next)).response.status, 200);
+    assert.equal(seen.length, 3);
+    assert.deepEqual(seen[2].messages, [...seen[1].messages, user, fresh, chatResult("fresh")]);
+  } finally {
+    globalThis.fetch = baseFetch;
+    forgetRejectedThoughtSignatures();
+  }
+});
+
+test("an unsigned tool batch gets a Gemini placeholder after the first missing signature error", async () => {
+  const baseFetch = globalThis.fetch;
+  const seen: any[] = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push(JSON.parse(String(init?.body)));
+    if (seen.length === 1) return Response.json({ error: { message: "Function call is missing a thought_signature" } }, { status: 400 });
+    return baseFetch(url, init);
+  };
+  const body = { model: geminiModel, messages: [{ role: "user", content: "Use tools" },
+    { role: "assistant", content: null, tool_calls: [chatCall("box-1"), chatCall("box-2")] }, chatResult("box-1"), chatResult("box-2")] };
+  try {
+    assert.equal((await run("/v1/chat/completions", body)).response.status, 200);
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[0].messages, body.messages);
+    assert.deepEqual(seen[1].messages[1].tool_calls, [{ ...chatCall("box-1"), ...googleSignature(signaturePlaceholder) }, chatCall("box-2")]);
+    assert.equal((await run("/v1/chat/completions", body)).response.status, 200);
+    assert.equal(seen.length, 3);
+    assert.deepEqual(seen[2].messages, seen[1].messages);
+  } finally {
+    globalThis.fetch = baseFetch;
+    forgetRejectedThoughtSignatures();
+  }
+});
+
+test("unrelated chat errors and signature errors with nothing to clean pass through", async () => {
+  const baseFetch = globalThis.fetch;
+  const cases = [
+    { error: { error: { message: "Invalid API key" } }, signature: "old-signature" },
+    { error: { error: { message: "Invalid `signature` in `thinking` block" } }, signature: "old-signature" },
+    { error: corruptedThoughtSignature, signature: signaturePlaceholder }
+  ];
+  try {
+    for (const { error, signature } of cases) {
+      let sends = 0;
+      globalThis.fetch = async () => { sends++; return Response.json(error, { status: 400 }); };
+      const body = { model: geminiModel, messages: [{ role: "user", content: "Use tools" },
+        { role: "assistant", content: null, tool_calls: [{ ...chatCall("call"), ...googleSignature(signature) }] }, chatResult("call")] };
+      const { response, text } = await run("/v1/chat/completions", body);
+      assert.equal(response.status, 400);
+      assert.deepEqual(JSON.parse(text), error);
+      assert.equal(sends, 1);
+      assert.equal(rejectedThoughtSignatures.size, 0);
+    }
+  } finally {
+    globalThis.fetch = baseFetch;
+    forgetRejectedThoughtSignatures();
+  }
+});
+
+test("Gemini signature recovery follows the actual REST fallback route", async () => {
+  const acct = "c".repeat(32);
+  const compat = `https://gateway.ai.cloudflare.com/v1/${acct}/default/compat/chat/completions`;
+  const rest = `https://api.cloudflare.com/client/v4/accounts/${acct}/ai/v1/chat/completions`;
+  setConfig({ ...config(), upstream: { address: acct } });
+  const baseFetch = globalThis.fetch;
+  const seen: { url: string; signature: string }[] = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    const signature = body.messages[1].tool_calls[0].extra_content.google.thought_signature;
+    seen.push({ url: String(url), signature });
+    if (String(url) === compat) return Response.json({ error: [{ code: 2008, message: "Invalid provider" }] }, { status: 400 });
+    if (signature !== signaturePlaceholder) return Response.json(corruptedThoughtSignature, { status: 400 });
+    return baseFetch(url, init);
+  };
+  const signature = "accepted-on-another-route";
+  const body = { model: geminiModel, messages: [{ role: "user", content: "Use tools" },
+    { role: "assistant", content: null, tool_calls: [{ ...chatCall("t"), ...googleSignature(signature) }] }, chatResult("t")] };
+  const send = () => run("/v1/chat/completions", body);
+  try {
+    assert.equal((await send()).response.status, 200);
+    assert.deepEqual(seen, [{ url: compat, signature }, { url: rest, signature }, { url: rest, signature: signaturePlaceholder }]);
+    assert.deepEqual([...rejectedThoughtSignatures.keys()], [`${rest}\n${geminiModel}`]);
+
+    // Force compat routing again while keeping the signature history learned for REST.
+    forgetRestRefusals();
+    seen.length = 0;
+    assert.equal((await send()).response.status, 200);
+    assert.deepEqual(seen, [{ url: compat, signature }, { url: rest, signature: signaturePlaceholder }]);
+  } finally {
+    globalThis.fetch = baseFetch;
+    forgetRestRefusals();
+    forgetRejectedThoughtSignatures();
+  }
+});
+
 test("Queue failure falls back to D1; successful duplicate cannot overwrite complete record", async () => {
   await run("/v1/chat/completions", { model: "partner", messages: [{ role: "user", content: "Hi" }] });
   env.MEMORY_QUEUE.send = async () => { throw Error("queue unavailable"); };
