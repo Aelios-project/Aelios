@@ -29,6 +29,10 @@ export interface Env {
   DEFAULT_UPSTREAM_MODEL?: string;
   ALLOW_MODEL_PASSTHROUGH?: string;
   AI_GATEWAY_BASE_URL?: string;
+  GEMINI_NATIVE_ENABLED?: string;
+  GEMINI_SAFETY_SETTINGS?: string;
+  GEMINI_WIRE_ESCAPE?: string;
+  GEMINI_API_KEY?: string;
   /** Comma-separated tool-definition fields to strip before every upstream send. */
   UPSTREAM_STRIP_TOOL_FIELDS?: string;
   CHATBOX_API_KEY?: string;
