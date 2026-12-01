@@ -3,6 +3,7 @@ import { classifyProvider, isGoogleAiStudioUpstream } from "../proxy/resolveMode
 import type { GeminiRequestExtras } from "../gemini/types";
 import { callGeminiNativeUpstream, extractGeminiNativeModel, geminiNativeEndpointUrl, isGeminiNativeEnabled } from "../gemini/upstream";
 import { GATEWAY_HOST_RE, gatewayInAddress, identityNamespace, isMainModel, PATHS, stripAddress, type GatewayConfig, type Identity, type Protocol } from "./config";
+import { isThoughtSignatureError, prepareThoughtSignatures, stripThoughtSignaturesOnError } from "./gemini-signatures";
 import { appendMemory, applyThinkingPolicy, PROTECTED_TOOL_FIELDS, rejectedFieldNames, sanitizeCacheControl, STRIPPABLE_TOOL_FIELDS, stripToolField, THINKING_BINDING_BETA, type Body, type ThinkingFallback } from "./protocol";
 import { normalizeRequest, validateRequest } from "./request";
 import { gptRecallPlacement, placeGptRecall } from "./gpt-recall";
@@ -10,6 +11,8 @@ import { MODEL_PREFIX, RESPONSES_URL } from "../chatgpt/client";
 import { callChatGptUpstream } from "../chatgpt/upstream";
 import { toChatGptRequest } from "../chatgpt/toResponses";
 import { sha256Hex } from "../utils/hash";
+
+export { forgetRejectedThoughtSignatures, rejectedThoughtSignatures } from "./gemini-signatures";
 
 const ACCOUNT_RE = /^[a-f0-9]{32}$/i;
 const REST_HOST_RE =
@@ -300,7 +303,7 @@ export function prepareGatewayRequest(env: Env, config: GatewayConfig, identity:
     return true;
   }) : normalized.removed;
   out.model = route.model;
-  const autoBinding = !refusedThinkingBinding.has(thinkingBindingKey(route)) &&
+  const autoBinding = !refusedThinkingBinding.has(routeModelKey(route)) &&
     (nativeAnthropic(route) || /claude/i.test(route.model) || /claude/i.test(body.model));
   const thinkingFallback = !chatgpt && isMainModel(identity, body.model)
     ? applyThinkingPolicy(out, identity, protocol, headers, autoBinding)
@@ -319,7 +322,7 @@ export function prepareGatewayRequest(env: Env, config: GatewayConfig, identity:
 // controls (Vertex, some relays) answers 400 once; later requests on that route and model are sent
 // with the client's own thinking settings instead of failing first and retrying every time.
 export const refusedThinkingBinding = new Set<string>();
-const thinkingBindingKey = (route: UpstreamRoute) => `${route.url}\n${route.model}`;
+const routeModelKey = (route: UpstreamRoute) => `${route.url}\n${route.model}`;
 
 // Isolate-scope learned capability: Vertex-backed and relay lines answer 400
 // "unrecognizedProperty=<field>" to tool-definition fields they do not know
@@ -352,7 +355,7 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
   prepared: PreparedRequest, payload: Body, ctx?: ExecutionContext, recall = ""): Promise<Response> {
   let { route } = prepared;
   const { headers } = prepared;
-  let body = payload;
+  let body = protocol === "chat" ? { ...payload } : payload;
   if (recall && route.auth !== "chatgpt") {
     const placement = gptRecallPlacement(prepared.requestedModel, protocol, /^https:\/\/openrouter\.ai\//i.test(route.url));
     body = placement ? placeGptRecall(payload, protocol, placement, recall) : appendMemory(payload, protocol, recall);
@@ -377,6 +380,15 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
   const learned = rejectedToolFields.get(route.url);
   if (learned) for (const field of learned) stripToolField(body, field);
   for (const field of preStrippedToolFields(env)) stripToolField(body, field);
+  // Re-evaluate the original chat history whenever the request goes to another upstream.
+  const chat = protocol === "chat";
+  const messages = chat ? body.messages : undefined;
+  const prepareChat = () => {
+    if (!chat) return;
+    body.messages = messages;
+    prepareThoughtSignatures(routeModelKey(route), body);
+  };
+  prepareChat();
   const send = () => fetch(route.url, {
     method: "POST", headers, body: JSON.stringify(body), signal: original.signal, redirect: "manual"
   });
@@ -404,6 +416,7 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
     route = unified;
     setRouteAuth(headers, route, env.CLOUDFLARE_API_TOKEN);
     body.model = route.model;
+    prepareChat();
     response = await send();
   }
   // A relay names one unknown field per 400, and a client can send several at once
@@ -428,13 +441,20 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
     const { thinking, beta } = prepared.thinkingFallback;
     const detail = await response.clone().text().catch(() => "");
     const refusedBinding = /\b(?:block_binding|prefix_mismatch_behavior)\b/i.test(detail) || detail.includes(THINKING_BINDING_BETA);
-    if (refusedBinding) refusedThinkingBinding.add(thinkingBindingKey(route));
+    if (refusedBinding) refusedThinkingBinding.add(routeModelKey(route));
     if (refusedBinding || thinking === undefined && /thinking/i.test(detail)) {
       if (thinking === undefined) delete body.thinking;
       else body.thinking = thinking;
       if (beta) headers.set("anthropic-beta", beta);
       else headers.delete("anthropic-beta");
       console.log("gateway upstream refused automatic thinking settings; retrying with client settings", { url: route.url });
+      response = await send();
+    }
+  }
+  if (chat && response.status === 400) {
+    const detail = await response.clone().text().catch(() => "");
+    if (isThoughtSignatureError(detail) && stripThoughtSignaturesOnError(routeModelKey(route), body, detail)) {
+      console.log("gateway retried after a Gemini thought signature error", { model: route.model });
       response = await send();
     }
   }
