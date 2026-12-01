@@ -20,7 +20,35 @@ export function resolveTargetModel(requestModel: string, profile: KeyProfile, en
   return defaultModel;
 }
 
-export function classifyProvider(model: string): "anthropic" | "openai-compatible" {
+export type ProviderKind = "anthropic" | "google-native" | "openai-compatible";
+
+export interface ClassifyProviderOptions {
+  upstreamAddress?: string;
+  provider?: string;
+}
+
+export function isGeminiModel(model: string): boolean {
+  const name = model.trim();
+  return /^gemini(?:$|-)/i.test(name.slice(name.lastIndexOf("/") + 1));
+}
+
+export function isGoogleAiStudioUpstream(address?: string): boolean {
+  if (!address?.trim()) return false;
+  try {
+    const url = new URL(address.trim());
+    return url.protocol === "https:" && url.hostname === "generativelanguage.googleapis.com" &&
+      !url.username && !url.password && !url.port;
+  } catch {
+    return false;
+  }
+}
+
+export function classifyProvider(model: string, options?: ClassifyProviderOptions): ProviderKind {
   const value = model.toLowerCase();
-  return value.includes("anthropic") || value.includes("claude") ? "anthropic" : "openai-compatible";
+  if (value.includes("anthropic") || value.includes("claude")) return "anthropic";
+  if (isGeminiModel(model) && (options?.provider?.trim().toLowerCase() === "google-ai-studio" ||
+    value.trim().startsWith("google-ai-studio/") || isGoogleAiStudioUpstream(options?.upstreamAddress))) {
+    return "google-native";
+  }
+  return "openai-compatible";
 }

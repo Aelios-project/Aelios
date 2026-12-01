@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | `CHATBOX_API_KEY` | **Secret** | 必填 | 主访问密钥，用于客户端、管理面板 `/admin`、网关配置与 MCP |
 | `CLOUDFLARE_API_TOKEN` | **Secret** | 可选 | Cloudflare 令牌，用于聊天网关转发（AI Gateway BYOK 与 AI REST API）、模型目录、Workers AI 转发及 Vectorize 维护工具 |
+| `GEMINI_API_KEY` | **Secret** | 可选 | 开启 Gemini 原生通道并直连 `generativelanguage.googleapis.com` 时使用。经 Cloudflare AI Gateway 时使用其托管的 BYOK 密钥。 |
 | `MEMORY_MCP_API_KEY` | **Secret** | 可选 | 独立的 MCP 与记忆接口密钥，不能修改网关设置 |
 | `IM_API_KEY` | **Secret** | 可选 | 第二把客户端访问密钥，适合给 IM bot 或独立客户端使用 |
 | `DEBUG_API_KEY` | **Secret** | 可选 | 维护与跨空间操作密钥 |

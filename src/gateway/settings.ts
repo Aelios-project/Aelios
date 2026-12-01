@@ -161,6 +161,14 @@ export const SETTINGS: SettingSpec[] = [
   { group: "模型与线路", name: "AI_GATEWAY_ID", blankDefault: ["用上游地址中的网关，否则用 default", "Gateway in the upstream URL, otherwise default"], label: "AI Gateway ID", labelEn: "AI Gateway ID", hint: "留空用账户的默认网关（default）。填了，聊天和夜整都走这个网关：Claude 的请求在 cf-aig-gateway-id 头里带上它，其余线路写进网关地址。自定义 Provider 和动态路由建在哪个网关上就填哪个。上游地址贴的是带网关的完整地址时，以地址里的为准", hintEn: "Blank uses the account's default gateway (default). Filled in, chats and the nightly run all use this gateway: Claude requests name it in the cf-aig-gateway-id header, the other routes put it in the gateway URL. Custom providers and dynamic routes need the gateway they were created on. A full gateway URL pasted as the upstream wins over this.", upstream: true },
   { group: "模型与线路", name: "PLACEMENT_REGION", blankDefault: ["按请求入口就近运行", "Run near the incoming request"], label: "Worker 运行地区", labelEn: "Where the Worker runs", hint: "填云服务商的区域，写成 服务商:区域，比如 aws:ap-southeast-1（新加坡）、aws:ap-northeast-1（东京）、aws:us-east-1（美东）、gcp:asia-east1、azure:southeastasia。Aelios 就在离那里最近的 Cloudflare 机房跑。下次 npm run deploy 时才生效，部署脚本从这里读出来写进那次部署；留空就是请求从哪进来就在哪跑", hintEn: "A cloud region as provider:region, such as aws:ap-southeast-1 (Singapore), aws:ap-northeast-1 (Tokyo), aws:us-east-1 (US East), gcp:asia-east1 or azure:southeastasia. Aelios then runs in the Cloudflare data center closest to it. Takes effect on the next npm run deploy: the deploy script reads it from here. Blank: it runs wherever each request comes in.", upstream: true },
   { group: "模型与线路", name: "UPSTREAM_STRIP_TOOL_FIELDS", blankDefault: ["按线路自动识别", "Learn per route"], label: "始终剥离的工具字段", labelEn: "Tool fields to always strip", hint: "逗号分隔，例如 eager_input_streaming,cache_control。填上就每次先剥，不再等上游那次 400。留空则按线路学习：只在被拒一次后自动剥离（换 isolate 会重学一次），接受该字段的上游不受影响。工具的身份字段 name/description/input_schema/type 会被拒绝", hintEn: "Comma-separated, e.g. eager_input_streaming,cache_control. Fields listed here are stripped every time, without waiting for the upstream to reject them with a 400. Blank: learned per route, stripping a field only after one rejection (relearned on a new isolate); upstreams that accept it are unaffected. Tool identity fields name/description/input_schema/type are refused." },
+  { group: "模型与线路", name: "GEMINI_NATIVE_ENABLED", label: "Gemini 原生通道", labelEn: "Gemini native channel",
+    hint: "默认关闭。打开后，聊天网关发往 Google AI Studio 的 Gemini 请求使用原生 GenerateContent 接口。",
+    hintEn: "Off by default. When enabled, chat completions for Gemini on Google AI Studio use the native GenerateContent API.",
+    kind: "switch", defaultOn: false },
+  { group: "模型与线路", name: "GEMINI_SAFETY_SETTINGS", label: "Gemini 安全过滤设置", labelEn: "Gemini safety settings",
+    hint: "填 unset 或留空时使用 Google 默认设置。填 off 时请求将五类可配置的过滤阈值设为 BLOCK_NONE。",
+    hintEn: "Use unset or leave blank for Google's defaults. Use off to request BLOCK_NONE for the five configurable categories.",
+    under: "GEMINI_NATIVE_ENABLED", blankDefault: "unset" },
   { group: "模型与线路", name: "VISION_MODEL", blankDefault: ["按导盲犬聊天线路选模型", "Use guide-dog chat routing"], label: "看图模型", labelEn: "Model for images" },
   { group: "模型与线路", name: "CHAT_MODEL", blankDefault: ["导盲犬需要配置聊天模型", "Guide-dog needs a chat model"], inheritFrom: "DEFAULT_UPSTREAM_MODEL", label: "导盲犬入口的模型", labelEn: "Model for the guide-dog endpoint", hint: "只给 /v1/guide-dog 用，聊天走网关身份", hintEn: "Only used by /v1/guide-dog. Chats go through the gateway's assistant setup." },
   { group: "模型与线路", name: "PUBLIC_MODEL_NAME", blankDefault: "companion", label: "导盲犬对外显示的模型名", labelEn: "Model name the guide-dog endpoint shows" },
@@ -190,6 +198,7 @@ export const SECRET_SPECS: { name: string; label: string; labelEn: string }[] = 
   { name: "MEMORY_MCP_API_KEY", label: "MCP 密钥", labelEn: "MCP key" },
   { name: "GUIDE_DOG_API_KEY", label: "导盲犬密钥", labelEn: "Guide-dog endpoint key" },
   { name: "CLOUDFLARE_API_TOKEN", label: "CF 令牌（网关上游就靠它，一把管所有）", labelEn: "Cloudflare API token (all upstream calls use this one token)" },
+  { name: "GEMINI_API_KEY", label: "Gemini API Key（直连 Google AI Studio 的原生通道用）", labelEn: "Gemini API key (for the direct Google AI Studio native route)" },
   { name: "CF_AIG_TOKEN", label: "AI Gateway 认证令牌（网关开了 authenticated gateway 才要）", labelEn: "AI Gateway auth token (only if the gateway has Authenticated Gateway on)" },
   { name: "GITHUB_DAILY_TOKEN", label: "GitHub 日档只读 PAT", labelEn: "Read-only GitHub PAT for the archive" },
   { name: "AELIOS_UPDATE_GITHUB_TOKEN", label: "一键更新的 GitHub Token", labelEn: "GitHub token for updates" },
@@ -207,6 +216,12 @@ export function validateSettings(value: unknown): Record<string, string> {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     if (trimmed.length > 512) throw new Error(`${name}: value too long`);
+    if (name === "GEMINI_SAFETY_SETTINGS") {
+      const mode = trimmed.toLowerCase();
+      if (mode !== "unset" && mode !== "off") throw new Error(`${name}: use "unset" or "off"`);
+      out[name] = mode;
+      continue;
+    }
     if (name === "PLACEMENT_REGION" && !PLACEMENT_REGION_RE.test(trimmed)) {
       throw new Error(`${name}: write it as provider:region, such as aws:ap-southeast-1`);
     }
