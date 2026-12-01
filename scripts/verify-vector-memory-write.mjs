@@ -148,7 +148,7 @@ assert.match(recallSource, /floored_ids: flooredIds,\s+floored_count: flooredIds
 assert.match(mcpSource, /min_score: \{\s*type: "number",\s*minimum: 0,\s*maximum: 1\b/);
 assert.match(mcpSource, /min_score: typeof args\.min_score === "number" \? readNumber\(args\.min_score, 0\.15\) : undefined/);
 assert.match(wranglerSource, /crons = \["10 20 \* \* \*"\]/);
-assert.match(wranglerSource, /DREAM_MODEL = "workers-ai\/@cf\/zai-org\/glm-4\.7-flash"/);
+assert.match(wranglerSource, /DREAM_MODEL = "workers-ai\/@cf\/openai\/gpt-oss-120b"/);
 assert.match(wranglerSource, /DEDUP_COSINE = "0\.85"/);
 assert.match(indexSource, /handleDiaryApi\(request, env\)/);
 assert.doesNotMatch(indexSource, /runMemoryExtractionBatches/);
