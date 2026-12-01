@@ -425,8 +425,21 @@ export async function softDeleteMemory(
   });
 }
 
+const D1_MAX_LIKE_PATTERN_BYTES = 50;
+
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
+}
+
+function addSubstringClause(columns: string[], value: string, clauses: string[], binds: unknown[]): void {
+  const pattern = `%${escapeLike(value)}%`;
+  const useLike = new TextEncoder().encode(pattern).length <= D1_MAX_LIKE_PATTERN_BYTES;
+  // D1 rejects long LIKE patterns. instr still matches the full literal substring.
+  const conditions = columns.map((column) => useLike
+    ? `${column} LIKE ? ESCAPE '\\'`
+    : `instr(lower(${column}), lower(?)) > 0`);
+  clauses.push(`(${conditions.join(" OR ")})`);
+  binds.push(...columns.map(() => useLike ? pattern : value));
 }
 
 export async function searchMemoriesByText(
@@ -465,14 +478,10 @@ export async function searchMemoriesByText(
   const likeClauses: string[] = [];
   const likeBinds: unknown[] = [];
   if (query.length >= 2) {
-    const like = `%${escapeLike(query)}%`;
-    likeClauses.push("(content LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR type LIKE ? ESCAPE '\\')");
-    likeBinds.push(like, like, like, like);
+    addSubstringClause(["content", "summary", "tags", "type"], query, likeClauses, likeBinds);
   }
   for (const token of tokens) {
-    const like = `%${escapeLike(token)}%`;
-    likeClauses.push("(content LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')");
-    likeBinds.push(like, like);
+    addSubstringClause(["content", "summary"], token, likeClauses, likeBinds);
   }
   const ftsIds = tokens.length > 0
     ? await searchFtsIds(db, "memory_fts", "memory_id", { namespace: input.namespace, tokens, limit: input.limit })

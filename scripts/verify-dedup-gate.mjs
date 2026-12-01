@@ -69,6 +69,8 @@ const embeddingSource = readSource("src/memory/embedding.ts");
 const vectorStoreSource = readSource("src/memory/vectorStore.ts");
 const monthlyRollupSource = readSource("src/memory/monthlyRollup.ts");
 const indexSource = readSource("src/index.ts");
+const consumerSource = readSource("src/queue/consumer.ts");
+const nightlySource = readSource("src/memory/dream/nightly.ts");
 const migrationSource = readSource("migrations/0009_monthly_log.sql");
 
 assert.match(dedupGateSource, /export async function findSimilarActiveMemory/);
@@ -118,7 +120,9 @@ assert.match(monthlyRollupSource, /Asia\/Shanghai/);
 assert.doesNotMatch(monthlyRollupSource, /DAILY_DIGEST_MODEL/);
 
 assert.match(indexSource, /\/admin\/monthly-rollup/);
-assert.match(indexSource, /runMonthlyRollup/);
+assert.match(indexSource, /type: "nightly_namespace"[\s\S]*MEMORY_QUEUE\.send\(message\)/);
+assert.match(consumerSource, /case "nightly_namespace":\s*await runNightlyNamespace\(env, message\)/);
+assert.match(nightlySource, /\(\) => runMonthlyRollupTrigger\(env, namespace\)/);
 
 assert.match(migrationSource, /CREATE TABLE IF NOT EXISTS monthly_log/);
 assert.match(migrationSource, /PRIMARY KEY \(namespace, month\)/);

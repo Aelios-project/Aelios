@@ -104,8 +104,12 @@ export async function runDailyMemoryDigest(
   let dreamRunId = options.runId ?? null;
   try {
     if (!isDreamEnabled(env)) {
-      await safeFinishDreamRun(env.DB, { id: dreamRunId, status: "skipped", reason: "dream_disabled" });
-      return { ran: false, mode: "dream", reason: "dream_disabled" };
+      const result = { ran: false, mode: "dream", reason: "dream_disabled" } as const;
+      if (options.dryRun && dreamRunId && options.dateLabel) {
+        await options.onDryRunResult?.({ runId: dreamRunId, date: options.dateLabel, result });
+      }
+      await safeFinishDreamRun(env.DB, { id: dreamRunId, status: "skipped", reason: result.reason });
+      return result;
     }
     const timeZone = readDreamTimeZone(env);
     const dateLabel = readString(options.dateLabel) || getTargetDigestDateLabel(timeZone);
@@ -154,12 +158,12 @@ async function performDailyMemoryDigest(
     if (!dryRun && !cursorState.done) {
       await writeCursor(env.DB, cursorName, `done:${cursorState.after ?? startIso}`);
     }
-    await safeFinishDreamRun(env.DB, {
-      id: dreamRunId,
-      status: "skipped",
-      reason: cursorState.done ? "already_done" : "no_messages"
-    });
-    return { ran: false, mode: "dream", date: dateLabel, reason: cursorState.done ? "already_done" : "no_messages", startIso, endIso, cursor };
+    const result: DailyDigestRunResult = {
+      ran: false, mode: "dream", date: dateLabel, reason: cursorState.done ? "already_done" : "no_messages", startIso, endIso, cursor
+    };
+    if (dryRun && dreamRunId) await options.onDryRunResult?.({ runId: dreamRunId, date: dateLabel, result });
+    await safeFinishDreamRun(env.DB, { id: dreamRunId, status: "skipped", reason: result.reason });
+    return result;
   }
   let claim = dryRun ? null : await claimNightlyExtraction(env, namespace, fetchedMessages, run, options.force === true);
   if (claim?.blocked && await recoverRollingCommit(env, namespace, fetchedMessages)) {
@@ -171,7 +175,8 @@ async function performDailyMemoryDigest(
   }
   try {
     return await processDailyDigestBatch(env, namespace, run, {
-      dryRun, startIso, endIso, cursor, cursorName, fetchedMessages, maxMessages, claim, lateBatch, deadlineAt: options.deadlineAt
+      dryRun, startIso, endIso, cursor, cursorName, fetchedMessages, maxMessages, claim, lateBatch,
+      deadlineAt: options.deadlineAt, onDryRunResult: options.onDryRunResult
     });
   } finally {
     await releaseNightlyExtraction(env.DB, namespace, claim);
@@ -190,6 +195,7 @@ async function processDailyDigestBatch(
     fetchedMessages: MessageRecord[]; maxMessages: number; lateBatch: boolean;
     claim: Awaited<ReturnType<typeof claimNightlyExtraction>> | null;
     deadlineAt?: number;
+    onDryRunResult?: DailyDigestRunOptions["onDryRunResult"];
   }
 ): Promise<DailyDigestRunResult> {
   const { dreamRunId, dateLabel } = run;
@@ -239,19 +245,7 @@ async function processDailyDigestBatch(
       model: modelResult.model,
       status: modelResult.status
     });
-    await safeFinishDreamRun(env.DB, {
-      id: dreamRunId,
-      status: "error",
-      reason: modelResult.reason ?? "model_error",
-      model: modelResult.model,
-      processedMessages: messages.length,
-      error: modelResult.finishReason
-        ? `finish_reason=${modelResult.finishReason}`
-        : modelResult.status
-          ? `status=${modelResult.status}`
-          : null
-    });
-    return {
+    const result: DailyDigestRunResult = {
       ran: false,
       mode: "dream",
       date: dateLabel,
@@ -264,6 +258,20 @@ async function processDailyDigestBatch(
       status: modelResult.status,
       finishReason: modelResult.finishReason
     };
+    if (dryRun && dreamRunId) await input.onDryRunResult?.({ runId: dreamRunId, date: dateLabel, result });
+    await safeFinishDreamRun(env.DB, {
+      id: dreamRunId,
+      status: "error",
+      reason: modelResult.reason ?? "model_error",
+      model: modelResult.model,
+      processedMessages: messages.length,
+      error: modelResult.finishReason
+        ? `finish_reason=${modelResult.finishReason}`
+        : modelResult.status
+          ? `status=${modelResult.status}`
+          : null
+    });
+    return result;
   }
 
   if (extractPhase.extractReason) {
@@ -273,18 +281,7 @@ async function processDailyDigestBatch(
       model: extractPhase.extractModel,
       status: extractPhase.extractStatus
     });
-    await safeFinishDreamRun(env.DB, {
-      id: dreamRunId,
-      status: "error",
-      reason: extractPhase.extractReason === "model_invalid_json" ? "extract_invalid_json"
-        : extractPhase.extractReason === "model_timeout" ? "extract_model_timeout" : "extract_model_error",
-      model: extractPhase.extractModel ?? modelResult.model,
-      processedMessages: messages.length,
-      error: extractPhase.extractStatus
-        ? `status=${extractPhase.extractStatus}`
-        : extractPhase.extractFinishReason ? `finish_reason=${extractPhase.extractFinishReason}` : extractPhase.extractReason
-    });
-    return {
+    const result: DailyDigestRunResult = {
       ran: false,
       mode: "dream",
       date: dateLabel,
@@ -297,6 +294,19 @@ async function processDailyDigestBatch(
       model: extractPhase.extractModel ?? modelResult.model,
       status: extractPhase.extractStatus
     };
+    if (dryRun && dreamRunId) await input.onDryRunResult?.({ runId: dreamRunId, date: dateLabel, result });
+    await safeFinishDreamRun(env.DB, {
+      id: dreamRunId,
+      status: "error",
+      reason: extractPhase.extractReason === "model_invalid_json" ? "extract_invalid_json"
+        : extractPhase.extractReason === "model_timeout" ? "extract_model_timeout" : "extract_model_error",
+      model: extractPhase.extractModel ?? modelResult.model,
+      processedMessages: messages.length,
+      error: extractPhase.extractStatus
+        ? `status=${extractPhase.extractStatus}`
+        : extractPhase.extractFinishReason ? `finish_reason=${extractPhase.extractFinishReason}` : extractPhase.extractReason
+    });
+    return result;
   }
 
   if (dryRun) {
@@ -306,14 +316,7 @@ async function processDailyDigestBatch(
       extracted: extractedMemories,
       digest
     });
-    await safeFinishDreamRun(env.DB, {
-      id: dreamRunId,
-      status: "skipped",
-      reason: "dry_run",
-      model: modelResult.model,
-      processedMessages: messages.length
-    });
-    return {
+    const result: DailyDigestRunResult = {
       ran: true,
       stats: {
         date: dateLabel,
@@ -331,6 +334,15 @@ async function processDailyDigestBatch(
       routing_plan: routingPlan,
       extracted_memories: extractedMemories
     };
+    if (dreamRunId) await input.onDryRunResult?.({ runId: dreamRunId, date: dateLabel, result });
+    await safeFinishDreamRun(env.DB, {
+      id: dreamRunId,
+      status: "skipped",
+      reason: "dry_run",
+      model: modelResult.model,
+      processedMessages: messages.length
+    });
+    return result;
   }
 
   const lastMessage = messages[messages.length - 1];

@@ -7,11 +7,57 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
         this.diaryDailies = payload.dailies || [];
         this.diaryWeeklies = payload.weeklies || [];
         this.diaryMonthlies = payload.monthlies || [];
+        this.diaryJobs = payload.jobs || [];
+        this.scheduleDiaryPolling();
       } catch (error) {
         if (revision !== this.spaceRevision) return;
         this.notify(error.message);
       }
       this.icons();
+    },
+    stopDiaryPolling() {
+      if (this.diaryPollTimer != null) window.clearTimeout(this.diaryPollTimer);
+      this.diaryPollTimer = null;
+    },
+    scheduleDiaryPolling() {
+      this.stopDiaryPolling();
+      if (this.page !== 'diary' || !this.diaryJobs.some(job => this.isDiaryJobActive(job))) return;
+      const revision = this.spaceRevision;
+      this.diaryPollTimer = window.setTimeout(() => {
+        this.diaryPollTimer = null;
+        if (revision === this.spaceRevision && this.page === 'diary') this.loadDiary();
+      }, 5000);
+    },
+    isDiaryJobActive(job) {
+      return job && !job.stale && (job.status === 'queued' || job.status === 'running');
+    },
+    activeDiaryJobFor(date) {
+      return this.diaryJobs.find(job => job.date_label === date && this.isDiaryJobActive(job));
+    },
+    diaryJobLabel(job) {
+      if (job.stale) return this.L('任务状态待确认', 'Completion unconfirmed');
+      if (job.status === 'queued') return this.L('已排队', 'Queued');
+      if (job.status === 'running' && job.phase === 'merging') return this.L('正在合并日记', 'Merging notes');
+      if (job.status === 'running' && job.segment_count > 1) {
+        return this.L('分段写作中', 'Writing in segments') + ' (' + job.completed_segments + '/' + job.segment_count + ')';
+      }
+      if (job.status === 'running') return this.L('正在写日记', 'Writing');
+      if (job.status === 'ok') return this.L('日记已写好', 'Entry ready');
+      const label = job.status === 'skipped' ? this.L('已跳过', 'Skipped') : this.L('日记未写成', 'Writing failed');
+      return label + ' · ' + this.diaryReasonLabel(job.reason, job.error);
+    },
+    diaryButtonLabel(date, label) {
+      if (this.diarySubmitting === date) return this.L('提交中…', 'Submitting…');
+      const active = this.activeDiaryJobFor(date);
+      return active ? this.diaryJobLabel(active) : label;
+    },
+    recentDiaryJobs() {
+      const seen = new Set();
+      return this.diaryJobs.filter(job => {
+        if (seen.has(job.date_label)) return false;
+        seen.add(job.date_label);
+        return true;
+      }).slice(0, 7);
     },
     diaryListItems() {
       const self = this;
@@ -53,7 +99,9 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
         ungrounded_sources: '模型给的原文来源对不上，没有写入',
         model_error: '模型服务没有完成请求',
         model_timeout: '模型请求超时',
-        model_invalid_json: '模型返回格式不合要求'
+        model_invalid_json: '模型返回格式不合要求',
+        sources_revoked: '原文已撤回',
+        stale_timeout: '任务中断，已释放这一天的排队名额'
       };
       const en = {
         disabled: 'The journal writer is off',
@@ -62,39 +110,42 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
         ungrounded_sources: 'The model’s sources didn’t match the transcript; nothing written',
         model_error: 'The model service could not complete the request',
         model_timeout: 'Model request timed out',
-        model_invalid_json: 'The model returned an invalid format'
+        model_invalid_json: 'The model returned an invalid format',
+        sources_revoked: 'Source material was withdrawn',
+        stale_timeout: 'The job was interrupted and can be retried'
       };
       return (this.lang === 'en' ? en : zh)[reason] || error || reason || this.L('原因未知', 'Unknown reason');
     },
     // A day with no entry yet (its writer failed that night) is written the same way, from the date picker.
     async rewriteDiary(entry, fill = false) {
-      if (this.diaryRewriting || !entry.date) return;
+      if (this.diarySubmitting || !entry.date || this.activeDiaryJobFor(entry.date)) return;
       const exists = !fill || this.diaryDailies.some((daily) => daily.date === entry.date);
       const ask = !exists
         ? this.L('用 ' + entry.date + ' 的聊天原文补写这天的日记。继续？', 'Write the ' + entry.date + ' entry from that day\u2019s transcript?')
         : this.L('用 ' + entry.date + ' 的聊天原文重写这篇日记，现在的内容会被覆盖。继续？', 'Rewrite this entry from the ' + entry.date + ' transcript? The current text will be replaced.');
       if (!window.confirm(ask)) return;
       const revision = this.spaceRevision;
-      this.diaryRewriting = entry.date;
+      this.diarySubmitting = entry.date;
       try {
         const data = await this.request('/admin/diary-rewrite', {
           method: 'POST',
-          body: JSON.stringify({ namespace: this.namespace, date: entry.date })
+          body: JSON.stringify({ namespace: this.namespace, date: entry.date, background: true })
         });
         if (revision !== this.spaceRevision) return;
-        const stats = (data.data && data.data.stats) || {};
-        if (stats.ran) {
-          this.notify((exists ? this.L('日记已重写：', 'Entry rewritten: ') : this.L('日记已补写：', 'Entry written: ')) + entry.date);
-          await this.loadDiary();
-          if (!exists) this.openDiary('daily:' + entry.date);
-        } else {
-          this.notify((exists ? this.L('没有重写：', 'Not rewritten: ') : this.L('没有写成：', 'Not written: ')) + this.diaryReasonLabel(stats.reason, stats.error));
+        const result = data.data || {};
+        this.notify(result.already_active
+          ? this.L('这天的日记已经在后台任务中。', 'There is already a background job for this day.')
+          : this.L('已排队，会在后台写日记。', 'Queued. The entry will be written in the background.'));
+        if (result.job_id && !this.diaryJobs.some(job => job.id === result.job_id)) {
+          this.diaryJobs = [result.job || { id: result.job_id, date_label: entry.date, status: result.status }, ...this.diaryJobs];
         }
+        this.scheduleDiaryPolling();
+        await this.loadDiary();
       } catch (error) {
         if (revision !== this.spaceRevision) return;
         this.notify(error.message);
       } finally {
-        if (revision === this.spaceRevision) this.diaryRewriting = '';
+        if (revision === this.spaceRevision) this.diarySubmitting = '';
       }
     },
     isDiaryExpanded(key) {
@@ -137,7 +188,9 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
       this.dreamLoading = true;
       this.dreamStatusError = '';
       try {
-        const data = await this.request(this.withNamespace('/v1/dream/status'));
+        const previewId = this.dreamRunResult?.dry_run && this.dreamRunResult.run_id;
+        const path = previewId ? '/v1/dream/status?preview_run_id=' + encodeURIComponent(previewId) : '/v1/dream/status';
+        const data = await this.request(this.withNamespace(path));
         if (revision !== this.spaceRevision) return;
         const payload = data.data || {};
         this.dreamStatus = payload;
@@ -153,9 +206,16 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
           const previousStatus = this.dreamRunResult.status;
           this.dreamRunResult.status = run.status;
           this.dreamRunResult.stale = run.stale;
-          if ((previousStatus === 'queued' || previousStatus === 'running') && run.status !== 'queued' && run.status !== 'running') {
+          if (!this.dreamRunResult.dry_run && (previousStatus === 'queued' || previousStatus === 'running') && run.status !== 'queued' && run.status !== 'running') {
             this.loadDreamHarvest();
           }
+        }
+        const preview = payload.latest_preview;
+        if (preview && (preview.run_id === tracked || (!tracked && !this.dreamActiveRun))) {
+          this.dreamRunResult = preview;
+        } else if (!tracked && this.dreamActiveRun?.reason === 'dry_run') {
+          const active = this.dreamActiveRun;
+          this.dreamRunResult = { run_id: active.id, date: active.date_label, dry_run: true, status: active.status, stale: active.stale };
         }
         this.scheduleDreamPolling();
         if (!this.dreamDate) this.dreamDate = this.dreamAnchorDate();
@@ -220,7 +280,7 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
       }
     },
     async triggerDream() {
-      if (this.dreamTriggering || (!this.dreamDryRun && this.dreamActiveRun)) return;
+      if (this.dreamTriggering || this.dreamActiveRun) return;
       const revision = this.spaceRevision;
       const dryRun = this.dreamDryRun;
       const date = this.dreamDate || this.dreamAnchorDate();
@@ -236,17 +296,17 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
         });
         if (revision !== this.spaceRevision) return;
         this.dreamRunResult = data.data || null;
-        if (!dryRun) {
-          this.dreamHarvestDate = date;
-          if (this.dreamRunResult && this.dreamRunResult.run_id) {
-            this.notify(this.L('已提交，会在后台继续整理。', 'Queued. Processing continues in the background.'));
-          }
-          await this.loadDreamStatus();
+        if (!dryRun) this.dreamHarvestDate = date;
+        if (this.dreamRunResult && this.dreamRunResult.run_id) {
+          this.notify(dryRun
+            ? this.L('预览已排队，会在后台完成。', 'Preview queued. It will finish in the background.')
+            : this.L('已提交，会在后台继续整理。', 'Queued. Processing continues in the background.'));
         }
+        await this.loadDreamStatus();
       } catch (error) {
         if (revision !== this.spaceRevision) return;
         this.notify(error.message);
-        if (!dryRun) await this.loadDreamStatus();
+        await this.loadDreamStatus();
       }
       this.dreamTriggering = false;
       this.icons();
@@ -280,6 +340,12 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
           stateLabel: done ? self.L('已整理', 'Done') : (cursor ? self.L('整理到一半', 'Partly done') : (raw > 0 ? self.L('待整理', 'Pending') : self.L('没有消息', 'No chats')))
         };
       });
+    },
+    dreamPreviewStatusLabel(preview) {
+      if (preview.stale || preview.status === 'queued' || preview.status === 'running') {
+        return this.dreamStatusLabel(preview.status, preview.stale);
+      }
+      return preview.status === 'error' ? this.L('预览失败', 'Preview failed') : this.L('预览完成', 'Preview complete');
     },
     dreamStatusLabel(status, stale) {
       if (stale && (status === 'queued' || status === 'running')) return this.L('完成状态待确认', 'Completion unconfirmed');

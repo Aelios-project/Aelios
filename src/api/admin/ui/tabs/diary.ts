@@ -26,8 +26,16 @@ export const ADMIN_TAB_DIARY = `      <!-- ===== 日记 ===== -->
             </button>
             <div x-show="diaryMode === 'daily'" class="panel flex flex-wrap items-center gap-2 px-4 py-3">
               <label class="flex items-center gap-2 text-[13px] muted"><span>${t("补写哪天", "Write a missing day")}</span><input type="date" x-model="diaryFillDate" class="field field-sm"></label>
-              <button type="button" @click="rewriteDiary({ date: diaryFillDate }, true)" :disabled="!diaryFillDate || diaryRewriting !== ''" class="btn btn-sm" x-text="diaryRewriting && diaryRewriting === diaryFillDate ? L('写日记中，请保持页面打开…', 'Writing — keep this page open…') : L('写这天的日记', 'Write this day')"></button>
+              <button type="button" @click="rewriteDiary({ date: diaryFillDate }, true)" :disabled="!diaryFillDate || diarySubmitting !== '' || Boolean(activeDiaryJobFor(diaryFillDate))" class="btn btn-sm" x-text="diaryButtonLabel(diaryFillDate, L('写这天的日记', 'Write this day'))"></button>
             </div>
+            <ul x-show="diaryMode === 'daily' && diaryJobs.length" class="panel divide" aria-live="polite" :aria-label="L('日记任务', 'Journal jobs')">
+              <template x-for="job in recentDiaryJobs()" :key="job.id">
+                <li class="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
+                  <span class="font-semibold" x-text="dayLabel(job.date_label, true)"></span>
+                  <span :class="job.status === 'error' ? 'chip chip-err' : 'muted'" x-text="diaryJobLabel(job)"></span>
+                </li>
+              </template>
+            </ul>
             <nav class="panel divide overflow-hidden" :aria-label="L('日记列表', 'Entries')">
               <template x-if="diaryListItems().length === 0">
                 <div class="empty" x-text="diaryMode === 'daily' ? L('还没有日记。', 'No journal entries yet.') : diaryMode === 'monthly' ? L('还没有月记。', 'No monthly summaries yet.') : L('还没有周记。', 'No weekly summaries yet.')"></div>
@@ -60,7 +68,7 @@ export const ADMIN_TAB_DIARY = `      <!-- ===== 日记 ===== -->
                 </div>
                 <template x-for="(para, index) in paragraphs(entry.summary)" :key="index"><p x-text="para"></p></template>
                 <div x-show="entry.date && entry.sources_kept !== 0" class="mt-6 flex flex-wrap items-center gap-3" style="border-top: 1px solid var(--div); padding-top: 16px">
-                  <button type="button" x-show="entry.sources_kept !== 0" @click="rewriteDiary(entry)" :disabled="diaryRewriting !== ''" class="btn btn-sm" x-text="diaryRewriting === entry.date ? L('重写中，请保持页面打开…', 'Rewriting — keep this page open…') : L('用原文重写这篇', 'Rewrite from the originals')"></button>
+                  <button type="button" x-show="entry.sources_kept !== 0" @click="rewriteDiary(entry)" :disabled="diarySubmitting !== '' || Boolean(activeDiaryJobFor(entry.date))" class="btn btn-sm" x-text="diaryButtonLabel(entry.date, L('用原文重写这篇', 'Rewrite from the originals'))"></button>
                   <span x-show="entry.sources_kept !== 0" class="text-xs muted">${t("会覆盖现在的内容。", "Replaces the current text.")}</span>
                 </div>
               </div>

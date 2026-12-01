@@ -3,7 +3,7 @@ export const ADMIN_SCRIPT_DREAM_PROGRESS = `    nightlyProgress(status, date, vi
       const cursor = (status.cursors || []).find(item => item.date_label === date)?.cursor;
       const done = typeof cursor === 'string' && cursor.startsWith('done:');
       const run = (status.dream_runs || []).find(item => item.date_label === date && item.reason !== 'dry_run');
-      const active = status.active_run;
+      const active = status.active_run?.reason === 'dry_run' ? null : status.active_run;
       const busy = active && active.date_label === date && !active.stale;
       const stopped = (active && active.date_label === date && active.stale) || run?.status === 'error';
       const stages = status.followups?.[date] || {};
@@ -61,6 +61,8 @@ export const ADMIN_SCRIPT_DREAM_PROGRESS = `    nightlyProgress(status, date, vi
       return done ? this.L('还没有审核结果', 'No review result recorded') : this.L('等待自动审核', 'Waiting for review');
     },
     nightlyDiaryLabel(diary, enabled, done, visibleDiary) {
+      if (diary?.status === 'queued') return this.L('日记已排队', 'Journal queued');
+      if (diary?.status === 'running') return this.L('正在写日记', 'Writing the journal');
       if (diary?.status === 'failed') return this.L('日记还没写成', 'Journal could not be written')
         + (diary.reason && diary.reason !== 'diary_writer_failed' ? ' · ' + this.diaryReasonLabel(diary.reason) : '');
       if (diary?.status === 'skipped') return this.diaryReasonLabel(diary.reason);

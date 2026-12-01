@@ -1,7 +1,7 @@
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { bindWriteCursor, readCursor } from "../../db/retention";
 import { bindMemoryCandidateInsert } from "../../db/v2/candidates";
-import type { Env } from "../../types";
+import type { Env, OpenAIChatRequest } from "../../types";
 import { extractJsonObject, readString } from "../../utils/parse";
 import { WORLD_FACT_TYPE } from "../canonicalTypes";
 import { isScopedDecisionRecord } from "../currentState/store";
@@ -9,16 +9,42 @@ import { dreamOutputLimit, isDreamEnabled, readDreamModel } from "../dreamEnv";
 import { DREAM_MONTHLY_REVIEW_SOURCE, dreamOrigin, type MonthlyMemoryReview } from "../provenance";
 import { sameValidityTime } from "../validity";
 import { MEMORY_REWRITE_LIMIT } from "../writePolicy";
-import { callDreamModelJson, DREAM_MODEL_TIMEOUT_MS } from "./modelCall";
+import { callDreamModelJson, DREAM_MODEL_TIMEOUT_MS, DreamModelTimeoutError } from "./modelCall";
 
 const ROW_LIMIT = 60;
 const TEXT_BUDGET = 18_000;
 const PROPOSAL_LIMIT = 6;
+const MIN_MODEL_BUDGET_MS = 30_000;
+
+async function requestMonthlyProposals(env: Env, request: OpenAIChatRequest, deadlineAt: number) {
+  for (const attempt of [1, 2]) {
+    let status: number | undefined;
+    let timedOut = false;
+    try {
+      const result = await callDreamModelJson(env, request, Math.min(DREAM_MODEL_TIMEOUT_MS, deadlineAt - Date.now()));
+      if (result.ok) return result;
+      status = result.status;
+    } catch (error) {
+      if (!(error instanceof DreamModelTimeoutError)) throw error;
+      timedOut = true;
+    }
+    const remainingMs = deadlineAt - Date.now();
+    const reason = timedOut ? "model_timeout" : "model_error";
+    const context = { model: request.model, reason, attempt, status, remainingMs };
+    if (attempt === 1 && remainingMs >= MIN_MODEL_BUDGET_MS && (timedOut || status === 429 || (status ?? 0) >= 500)) {
+      console.warn("monthly memory review: retrying model", context);
+      continue;
+    }
+    console.error("monthly memory review: model failed", context);
+    throw new Error(`Monthly memory review ${reason} (model=${request.model}, status=${status ?? "unknown"}, remainingMs=${remainingMs})`);
+  }
+  throw new Error("Monthly memory review exhausted model attempts");
+}
 
 export async function runMonthlyMemoryReview(env: Env, namespace: string, month: string, deadlineAt: number) {
   const cursor = `monthly_memory_review:${namespace}`;
   const model = readDreamModel(env);
-  if (!model || !isDreamEnabled(env) || Date.now() + 30_000 >= deadlineAt) return { ran: false, proposals: 0 };
+  if (!model || !isDreamEnabled(env) || Date.now() + MIN_MODEL_BUDGET_MS >= deadlineAt) return { ran: false, proposals: 0 };
   const previous = await readCursor(env.DB, cursor);
   if (previous && previous >= month) return { ran: false, proposals: 0 };
 
@@ -26,8 +52,13 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
     WHERE m.namespace=? AND m.status='active' AND m.pinned=0 AND COALESCE(m.version_status, 'current')='current'
       AND m.type IN ('fact','event','preference','relationship','boundary','habit','decision','note','world_fact')
       AND length(m.content) <= 1500 AND (lc.valid_until IS NULL OR julianday(lc.valid_until) > julianday('now'))
-      AND NOT EXISTS (SELECT 1 FROM memory_candidates c, json_each(c.provenance, '$.monthly_review.entries') e
-        WHERE c.namespace=m.namespace AND c.status='pending' AND c.source=? AND json_extract(e.value, '$.id')=m.id)`;
+      AND NOT EXISTS (SELECT 1 FROM memory_candidates c,
+        json_each(CASE WHEN json_valid(c.provenance) THEN
+          CASE WHEN json_type(c.provenance, '$.monthly_review.entries') = 'array'
+            THEN json_extract(c.provenance, '$.monthly_review.entries') ELSE '[]' END
+          ELSE '[]' END) e
+        WHERE c.namespace=m.namespace AND c.status='pending' AND c.source=?
+          AND CASE WHEN e.type = 'object' THEN json_extract(e.value, '$.id') END = m.id)`;
   const total = await env.DB.prepare(`SELECT COUNT(*) AS count ${eligible}`).bind(namespace, DREAM_MONTHLY_REVIEW_SOURCE)
     .first<{ count: number }>();
   const pages = Math.ceil((total?.count ?? 0) / ROW_LIMIT);
@@ -48,7 +79,7 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
 
   const pending = [];
   if (offered.size) {
-    const result = await callDreamModelJson(env, {
+    const result = await requestMonthlyProposals(env, {
       model,
       stream: false,
       ...dreamOutputLimit(env, model),
@@ -60,10 +91,13 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
       ].join("\n") }, { role: "user", content: JSON.stringify([...offered.values()].map(row => ({
         id: row.id, type: row.type, content: row.content, valid_as_of: row.valid_as_of, valid_until: row.valid_until
       }))) }]
-    }, Math.min(DREAM_MODEL_TIMEOUT_MS, deadlineAt - Date.now()));
+    }, deadlineAt);
     const text = result.parsed?.choices?.[0]?.message?.content;
     const response = typeof text === "string" ? extractJsonObject(text) as { proposals?: unknown } | null : null;
-    if (!result.ok || !Array.isArray(response?.proposals)) throw new Error("Monthly memory review returned no proposal list.");
+    if (!Array.isArray(response?.proposals)) {
+      console.error("monthly memory review: model failed", { model, reason: "model_invalid_json", status: result.status, remainingMs: deadlineAt - Date.now() });
+      throw new Error("Monthly memory review returned no proposal list.");
+    }
     const used = new Set<string>();
     for (const raw of response.proposals) {
       if (pending.length >= PROPOSAL_LIMIT) break;

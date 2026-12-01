@@ -1,3 +1,4 @@
+import { listActiveDiaryJobDates } from "../db/diaryJobs";
 import {
   bindDeleteDailyLogsInRangeStatement,
   bindUpsertWeeklyLogStatement,
@@ -441,7 +442,9 @@ export async function runWeeklyRollup(
   // got their turn. Queue only the unwritten weeks. With deletion on, finished weeks keep
   // their place so processWeek clears their leftover dailies as before.
   const settledWeeks = shouldDeleteDailies(env) ? new Set<string>() : await listSettledWeeks(env.DB, { namespace });
-  const eligibleWeeks = weeksWithDailies.filter((range) => !settledWeeks.has(range.week));
+  const activeDiaryDates = dryRun ? [] : await listActiveDiaryJobDates(env.DB, namespace);
+  const eligibleWeeks = weeksWithDailies.filter((range) => !settledWeeks.has(range.week) &&
+    !activeDiaryDates.some(date => date >= range.monday && date <= range.sunday));
   const weeksToProcess = eligibleWeeks.slice(0, MAX_WEEKS_PER_RUN);
   const details: WeeklyRollupWeekDetail[] = [];
 

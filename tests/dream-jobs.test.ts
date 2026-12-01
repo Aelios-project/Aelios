@@ -154,9 +154,9 @@ test("atomic admission blocks concurrent same-namespace clicks, even force on an
   assert.equal((await handleDreamRun(request({ background: true, namespace: "other-space" }), env)).status, 202);
 });
 
-test("background dry-run and legacy requests remain synchronous and never enqueue", async () => {
+test("legacy requests including previews remain synchronous and never enqueue", async () => {
   delete env.MEMORY_QUEUE;
-  for (const body of [{ background: true, dry_run: true }, {}, { background: "true" }]) {
+  for (const body of [{ dry_run: true }, {}, { background: "true" }]) {
     const response = await handleDreamRun(request(body), env);
     assert.equal(response.status, 200);
     const payload = await response.json() as any;
@@ -165,6 +165,48 @@ test("background dry-run and legacy requests remain synchronous and never enqueu
   }
   assert.equal(sent.length, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM dream_runs").get()?.n, 0);
+});
+
+test("background preview returns 202 and keeps its result available after completion", async () => {
+  env.ENABLE_DREAM = "true";
+  sqlite.prepare(`INSERT INTO messages (id,conversation_id,namespace,role,content,created_at) VALUES
+    ('preview-message','thread','test-space','user','Synthetic preview input','2026-01-10T10:00:00.000Z')`).run();
+  env.AI = { async run(_model: string, input: { messages: Array<{ content: string }> }) {
+    const prompt = input.messages.at(-1)?.content ?? "";
+    return { response: prompt.startsWith("You are Aelios's nightly Dream memory organizer")
+      ? { title: "Preview title", summary: "Synthetic preview", memories_to_add: [], memories_to_update: [], memories_to_delete: [] }
+      : { memories: [] } };
+  } } as unknown as Ai;
+  const response = await handleDreamRun(request({ background: true, dry_run: true }), env);
+  assert.equal(response.status, 202);
+  const job = sent[0];
+  assert.deepEqual(job, { type: "dream_run", runId: job.runId, namespace: "test-space", dateLabel: "2026-01-10", force: false, dryRun: true });
+  assert.equal(row(job.runId).reason, "dry_run");
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    if (sql.includes("UPDATE dream_runs") && sql.includes("model = ?")) {
+      assert.ok(sqlite.prepare("SELECT 1 FROM memory_events WHERE id=?").get(`evt_dream_preview:${job.runId}`));
+      assert.equal(row(job.runId).status, "running");
+    }
+    return prepare(sql);
+  };
+  await handleQueueMessage(job, env);
+  assert.equal(row(job.runId).status, "skipped");
+  assert.equal(row(job.runId).reason, "dry_run");
+  for (const table of ["processing_cursors", "daily_log", "memory_candidates"]) {
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n, 0);
+  }
+  async function preview(namespace: string, key: string) {
+    const status = await handleDreamStatus(new Request(`https://synthetic.test/v1/dream/status?namespace=${namespace}&preview_run_id=${job.runId}`, {
+      headers: { authorization: `Bearer ${key}` }
+    }), env);
+    assert.equal(status.status, 200);
+    return (await status.json() as any).data.latest_preview;
+  }
+  assert.equal((await preview("test-space", "synthetic-owner")).proposal.title, "Preview title");
+  assert.equal(await preview("other-space", "synthetic-owner"), null);
+  env.IM_API_KEY = "synthetic-pinned";
+  assert.equal(await preview("test-space", "synthetic-pinned"), undefined);
 });
 
 test("background rejects invalid dates before persisting or enqueueing", async () => {
@@ -336,7 +378,7 @@ test("home status reads the anchor date and latest daytime result without queryi
   assert.equal(home.rolling.backlog, undefined);
   queries = 0;
   const history = (await status()).data;
-  assert.equal(queries, 16);
+  assert.equal(queries, 17);
   assert.deepEqual(history.dream_runs.map((item: DreamRunRow) => item.id), ["older", "latest"]);
   assert.equal(history.followups[older].diary.reason, "model_timeout");
 });

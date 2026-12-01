@@ -1,11 +1,12 @@
 import { authenticate } from "../../auth/apiKey";
 import { countKeptDiarySources, listRecentDailyLogs, listRecentMonthlyLogs, listRecentWeeklyLogs } from "../../db/v2";
-import { runDiaryWriter } from "../../memory/diaryWriter";
+import { describeDiaryJob, listRecentDiaryJobs } from "../../db/diaryJobs";
+import { enqueueDiaryJob, rewriteDiarySynchronously } from "../../memory/diaryJobs";
 import { runMonthlyRollup } from "../../memory/monthlyRollup";
 import { approveWeeklyRollup, runWeeklyRollup } from "../../memory/weeklyRollup";
 import type { Env } from "../../types";
 import { json, openAiError } from "../../utils/json";
-import { readBoolean, readJsonObject, readString } from "../../utils/request";
+import { readBoolean, readJsonObject, readString, resolveNamespace } from "../../utils/request";
 import { STARMAP_HTML } from "./starmap";
 import { ADMIN_HTML } from "./ui";
 
@@ -38,14 +39,18 @@ export async function handleDiaryAdmin(request: Request, env: Env): Promise<Resp
   }
 
   const url = new URL(request.url);
-  const namespace = readString(url.searchParams.get("namespace")) || auth.profile.namespace;
+  const namespace = resolveNamespace(auth.profile, url.searchParams.get("namespace"));
   const parsedLimit = Number(url.searchParams.get("limit") || 30);
   const limit = Number.isFinite(parsedLimit) ? parsedLimit : 30;
 
-  const [dailyRows, weeklies, monthlies] = await Promise.all([
+  const [dailyRows, weeklies, monthlies, jobs] = await Promise.all([
     listRecentDailyLogs(env.DB, { namespace, limit }),
     listRecentWeeklyLogs(env.DB, { namespace, limit }),
-    listRecentMonthlyLogs(env.DB, { namespace, limit })
+    listRecentMonthlyLogs(env.DB, { namespace, limit }),
+    listRecentDiaryJobs(env.DB, { namespace, limit: 20 }).catch((error) => {
+      console.warn("admin diary: job status could not be read", { namespace, error });
+      return [];
+    })
   ]);
   const dates = dailyRows.map((row) => row.date).sort();
   // 数不出来就不给这个字段，后台退回只显示挂了几条原文，别误报"已清理"。
@@ -64,7 +69,8 @@ export async function handleDiaryAdmin(request: Request, env: Env): Promise<Resp
       limit,
       dailies,
       weeklies,
-      monthlies
+      monthlies,
+      jobs: jobs.map(job => describeDiaryJob(job))
     }
   });
 }
@@ -78,10 +84,8 @@ export async function handleDiaryRewriteAdmin(request: Request, env: Env): Promi
 
   const url = new URL(request.url);
   const body = await readJsonObject(request);
-  const namespace =
-    readString(url.searchParams.get("namespace")) ||
-    (body ? readString(body.namespace) : null) ||
-    auth.profile.namespace;
+  const requestedNamespace = readString(url.searchParams.get("namespace")) || readString(body?.namespace);
+  const namespace = resolveNamespace(auth.profile, requestedNamespace);
   const date =
     readString(url.searchParams.get("date")) || (body ? readString(body.date) : null);
 
@@ -90,14 +94,19 @@ export async function handleDiaryRewriteAdmin(request: Request, env: Env): Promi
   }
 
   try {
-    const stats = await runDiaryWriter(env, namespace, date);
-    return json({
-      data: {
-        namespace,
-        date,
-        stats
-      }
-    });
+    if (body?.background === true) {
+      const result = await enqueueDiaryJob(env, { namespace, dateLabel: date, trigger: "manual" });
+      if (!result.ok) return json({ ok: false, error: result.error, data: { job_id: result.jobId } }, { status: result.status });
+      const details = result.alreadyActive
+        ? { job_id: result.job?.id ?? null, status: result.job?.status ?? "queued", job: result.job }
+        : { job_id: result.jobId, status: "queued" };
+      return json({ data: { namespace, date, already_active: result.alreadyActive, ...details } }, { status: 202 });
+    }
+    const result = await rewriteDiarySynchronously(env, { namespace, dateLabel: date });
+    if (!result.ok) return json({
+      ok: false, error: "A diary job is already active for this date.", data: { namespace, date, active_job: result.job }
+    }, { status: 409 });
+    return json({ data: { namespace, date, stats: result.stats } });
   } catch (error) {
     return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

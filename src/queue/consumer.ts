@@ -1,4 +1,6 @@
+import { runDiaryJob } from "../memory/diaryJobs";
 import { runDreamJob } from "../memory/dream/jobs";
+import { runNightlyNamespace } from "../memory/dream/nightly";
 import { runMemoryRetention } from "../memory/retention";
 import type { Env, QueueMessage } from "../types";
 import { persistExchange } from "../gateway/record";
@@ -22,6 +24,12 @@ export async function handleQueueMessage(message: QueueMessage, env: Env, redeli
     }
     case "dream_run":
       await runDreamJob(env, message);
+      return;
+    case "nightly_namespace":
+      await runNightlyNamespace(env, message);
+      return;
+    case "diary_write":
+      await runDiaryJob(env, message);
       return;
     case "retention":
       await runMemoryRetention(env, message.namespace);
