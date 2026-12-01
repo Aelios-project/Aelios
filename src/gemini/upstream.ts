@@ -13,6 +13,24 @@ export function readGeminiSafetyMode(env: Env): GeminiSafetyMode {
   return env.GEMINI_SAFETY_SETTINGS?.trim().toLowerCase() === "off" ? "off" : "unset";
 }
 
+export function isGeminiWireEscapeEnabled(env: Env): boolean {
+  return env.GEMINI_WIRE_ESCAPE?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Escape non-ASCII code units in serialized JSON as \uXXXX (RFC 8259).
+ * JSON syntax is ASCII, so only string literals are affected. Parsing restores
+ * the original text, including characters represented by surrogate pairs.
+ */
+export function escapeJsonNonAscii(json: string): string {
+  let out = "";
+  for (let i = 0; i < json.length; i++) {
+    const code = json.charCodeAt(i);
+    out += code > 0x7F ? `\\u${code.toString(16).padStart(4, "0")}` : json[i];
+  }
+  return out;
+}
+
 export function extractGeminiNativeModel(model: string): string {
   return model.trim().replace(/^google-ai-studio\//i, "").replace(/^models\//i, "");
 }
@@ -36,8 +54,11 @@ export async function callGeminiNativeUpstream(env: Env, url: string, headers: H
   const payload = toGeminiNativeRequest(body, {
     nativeModel: options.nativeModel, safetyMode: readGeminiSafetyMode(env), extras: options.extras
   });
+  const serialized = JSON.stringify(payload);
   const upstream = await fetch(url, {
-    method: "POST", headers, body: JSON.stringify(payload), signal: options.signal, redirect: "manual"
+    method: "POST", headers,
+    body: isGeminiWireEscapeEnabled(env) ? escapeJsonNonAscii(serialized) : serialized,
+    signal: options.signal, redirect: "manual"
   });
   // Clients match Google's original signature rejection text to decide whether to replay the history.
   if (!upstream.ok) return upstream;

@@ -10,6 +10,7 @@ import { validateSettings } from "../src/gateway/settings";
 import { forgetRestRefusals } from "../src/gateway/upstream";
 import { buildGeminiThinkingConfig, sanitizeGeminiSchema } from "../src/gemini/toNative";
 import { mapGeminiUsage } from "../src/gemini/fromNative";
+import { escapeJsonNonAscii } from "../src/gemini/upstream";
 import { lexicalOverlapScore, shapeRecallQuery } from "../src/memory/queryShape";
 import { classifyProvider } from "../src/proxy/resolveModel";
 
@@ -317,6 +318,34 @@ test("uses Google defaults for unset and sends five BLOCK_NONE settings only for
     "CIVIC_INTEGRITY"].map(category => ({ category: `HARM_CATEGORY_${category}`, threshold: "BLOCK_NONE" })));
   assert.deepEqual(validateSettings({ GEMINI_SAFETY_SETTINGS: "UNSET" }), { GEMINI_SAFETY_SETTINGS: "unset" });
   assert.throws(() => validateSettings({ GEMINI_SAFETY_SETTINGS: "disabled" }), /GEMINI_SAFETY_SETTINGS/);
+});
+
+test("escapes non-ASCII JSON characters without changing the parsed value", () => {
+  const value = { text: "项目用 Cloudflare 吗？🎉", plain: "ascii only", nested: ["café", ""] };
+  const escaped = escapeJsonNonAscii(JSON.stringify(value));
+  assert.ok([...escaped].every(char => char.charCodeAt(0) < 128));
+  assert.deepEqual(JSON.parse(escaped), value);
+  const ascii = JSON.stringify({ text: "plain" });
+  assert.equal(escapeJsonNonAscii(ascii), ascii);
+});
+
+test("sends the native request with Unicode escapes only when the escape setting is on", async () => {
+  const raw: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    raw.push(String(init?.body));
+    return Response.json(normal);
+  };
+  const input = { ...CHAT, messages: [{ role: "user", content: "项目用 Cloudflare 吗？" }] };
+  configure(GATEWAY, { ...NATIVE, GEMINI_WIRE_ESCAPE: "true" });
+  assert.equal((await send(input)).response.status, 200);
+  assert.equal(raw.length, 1);
+  assert.ok([...raw[0]].every(char => char.charCodeAt(0) < 128));
+  assert.ok(raw[0].includes("\\u9879\\u76ee"));
+  assert.ok(JSON.stringify(JSON.parse(raw[0])).includes("项目用 Cloudflare 吗？"));
+  configure(GATEWAY, NATIVE);
+  assert.equal((await send(input)).response.status, 200);
+  assert.equal(raw.length, 2);
+  assert.ok(raw[1].includes("项目用 Cloudflare 吗？"));
 });
 
 const usageMetadata = { promptTokenCount: 19, cachedContentTokenCount: 8, candidatesTokenCount: 12,
