@@ -1,5 +1,4 @@
-export const ADMIN_SCRIPT_STATE = String.raw`<script>
-function memoryAdmin() {
+export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
   // 设置一项项排队存，连点两个开关也不会互相盖掉。放在外面，不进 Alpine 的响应式。
   let settingsQueue = Promise.resolve();
   // 导入聊天记录时读出来的整份消息和切好的段，可能上万条，放在外面不进响应式，页面上只显示数。

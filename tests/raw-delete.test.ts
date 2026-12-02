@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import worker from "../src/index";
 import { invalidateSettingsCache } from "../src/gateway/config";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_APP_SCRIPT, ADMIN_HTML } from "../src/api/admin/ui";
 
 // 删一句原话：报错、乱码、突然拒答这种，在后台首页「今天的对话」里删掉，整理、日记和召回都读不到。
 (crypto.subtle as any).timingSafeEqual = (a: Uint8Array, b: Uint8Array) => timingSafeEqual(a, b);
@@ -77,9 +77,8 @@ test("only DELETE, only with a key that may write", async () => {
 test("the home page's chats have a delete button that asks first, then drops the line from the list", async () => {
   assert.match(ADMIN_HTML, /deleteRaw\(message\)"/);
   assert.match(ADMIN_HTML, /deleteRaw\(message, 'withdraw'\)"/);
-  const script = (ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/) as RegExpMatchArray)[1];
   let answer = false;
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: () => null, setItem() {} },
     location: { origin: "https://aelios.test" },
     document: { documentElement: { dataset: {} } },

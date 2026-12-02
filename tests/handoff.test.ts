@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import worker from "../src/index";
 import { invalidateSettingsCache } from "../src/gateway/config";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_APP_SCRIPT, ADMIN_HTML } from "../src/api/admin/ui";
 import { readHandoff, saveResidentHandoff, writeHandoff } from "../src/db/v2/handoff";
 import { KEY_PROFILES } from "../src/config/keyProfiles";
 
@@ -208,9 +208,7 @@ test("storage failure does not acknowledge a new letter or erase the previous ha
 });
 
 test("admin editor preserves a conflicting draft and ignores responses after switching spaces", async () => {
-  const match = ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/);
-  assert.ok(match);
-  const app = runInNewContext(`${match[1]}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: () => null, setItem() {} }, location: { origin: "https://aelios.test" },
     document: { documentElement: { dataset: {} } }, window: { setTimeout() {}, confirm: () => true }
   });

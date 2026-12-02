@@ -163,6 +163,9 @@ async function readWranglerConfig() {
 }
 
 function build(release, outdir) {
+  const assets = spawnSync("npm", ["run", "build:admin-assets"], { cwd: root, encoding: "utf8" });
+  if (assets.error) throw assets.error;
+  if (assets.status !== 0) throw new Error(`admin assets build failed\n${assets.stdout}\n${assets.stderr}`);
   rmSync(outdir, { recursive: true, force: true });
   const result = spawnSync("npx", ["wrangler", "deploy", "--dry-run", "--outdir", outdir,
     "--define", `__AELIOS_RELEASE__:${JSON.stringify(release)}`], {

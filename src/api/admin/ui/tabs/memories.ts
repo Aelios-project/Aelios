@@ -78,7 +78,7 @@ export const ADMIN_TAB_MEMORIES = `      <!-- ===== 记忆库：重要 + 珍贵 
                   <button type="button" @click="memory.open = !memory.open" class="mem-head" :aria-expanded="memory.open ? 'true' : 'false'">
                     <span class="mem-text">
                       <span x-show="isScopedDecision(memory)" class="mb-1 inline-flex"><span class="chip t-decision" x-text="decisionBadge(memory)"></span></span>
-                      <span class="block" :class="memory.open ? '' : 'line-clamp-2'" x-text="memory.content"></span>
+                      <span :class="memory.open ? 'block' : 'line-clamp-2'" x-text="memory.content"></span>
                       <span x-show="memory.current_state && memory.current_state.status === 'outdated'" class="mt-1 block text-xs" style="color: var(--warn)" x-text="outdatedNotice(memory)"></span>
                     </span>
                     <span class="mem-col"><span class="chip" :class="typeChipClass(memory.type)" x-text="typeLabel(memory.type)"></span></span>

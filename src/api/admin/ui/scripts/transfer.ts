@@ -585,7 +585,4 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
       return this.candidates.length;
     }
   };
-}
-</script>
-</body>
-</html>`;
+}`;

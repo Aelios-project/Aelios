@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import worker from "../src/index";
 import { invalidateSettingsCache } from "../src/gateway/config";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_APP_SCRIPT, ADMIN_HTML } from "../src/api/admin/ui";
 import { runMemoryRetention } from "../src/memory/retention";
 
 // The notebook: named pages both assistants read and rewrite, kept apart from memories,
@@ -224,9 +224,8 @@ test("retention leaves old pages alone", async () => {
 });
 
 test("the admin panel opens, saves, deletes and clears pages through the REST routes", async () => {
-  const script = (ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/) as RegExpMatchArray)[1];
   const confirms: string[] = [];
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: () => null, setItem() {} },
     location: { origin: "https://aelios.test" },
     document: { documentElement: { dataset: {} } },

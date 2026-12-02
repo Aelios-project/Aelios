@@ -9,16 +9,7 @@ export const STARMAP_HEAD = `<!doctype html>
 <link rel="icon" type="image/webp" href="${BRAND_LOGO_DARK_DATA_URI}">
 <link rel="apple-touch-icon" sizes="128x128" href="${BRAND_APPLE_TOUCH_ICON_DATA_URI}">`;
 
-export const STARMAP_BODY = `<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-  }
-}
-</script>
-</head>
-<body>
+export const STARMAP_BODY = `<body>
 <canvas id="c"></canvas>
 <div class="topbar">
   <a class="back-link" href="/admin" title="返回控制台">‹ 控制台</a>
@@ -72,11 +63,4 @@ export const STARMAP_BODY = `<script type="importmap">
 </div>
 <div class="empty-banner" id="errorBanner" hidden></div>
 <div class="skip-hint" id="skipHint">点击或拖拽跳过开场</div>
-<div class="caption">汉江是她 · 长江是我们 · 城是攒下的重要</div>
-
-<script type="module">`;
-
-export const STARMAP_TAIL = `</script>
-</body>
-</html>
-`;
+<div class="caption">汉江是她 · 长江是我们 · 城是攒下的重要</div>`;

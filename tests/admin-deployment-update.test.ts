@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_APP_SCRIPT } from "../src/api/admin/ui";
 import worker from "../src/index";
 
 Object.assign(crypto.subtle, { timingSafeEqual });
@@ -443,11 +443,9 @@ test("one browser-bound GitHub registration supports later updates with fresh re
 });
 
 test("the header offers an update only when needed and polls until the Worker reports up to date", async () => {
-  const script = ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/)?.[1];
-  assert.ok(script);
   const storage = new Map([["aelios.admin.apiKey", "owner-test"]]);
   const timers = new Map<number, () => Promise<void>>();
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: (key: string) => storage.get(key) ?? null },
     location: { origin: "https://aelios.test" },
     window: { setTimeout(next: () => Promise<void>) { timers.set(1, next); return 1; }, clearTimeout(id: number) { timers.delete(id); } }
@@ -483,8 +481,6 @@ test("the header offers an update only when needed and polls until the Worker re
 });
 
 test("the header sends the manifest to GitHub and clears the callback marker on return", async () => {
-  const script = ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/)?.[1];
-  assert.ok(script);
   const notices: string[] = [];
   const navigations: string[] = [];
   const field = { name: "", type: "", value: "" };
@@ -493,8 +489,9 @@ test("the header sends the manifest to GitHub and clears the callback marker on 
     append(input: typeof field) { assert.equal(input, field); },
     submit() { navigations.push(this.action); }
   };
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: (key: string) => key === "aelios.admin.apiKey" ? "owner-test" : null },
+    window: {},
     URL,
     location: { origin, search: "?update-github=connected", href: `${origin}/admin?update-github=connected` },
     history: { replaceState(_state: null, _title: string, url: string) { navigations.push(url); } },
