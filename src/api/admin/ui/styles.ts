@@ -1,6 +1,6 @@
 import { BRAND_LOGO_DARK_DATA_URI, BRAND_LOGO_LIGHT_DATA_URI } from "./components/brandLogo";
 
-export const ADMIN_STYLES = `<style>
+export const ADMIN_CUSTOM_CSS = `
   /* ===== 色板：白天是晨昏渐变，夜里是深空星野。整页颜色都从这组变量来 ===== */
   :root {
     color-scheme: light;
@@ -353,5 +353,4 @@ export const ADMIN_STYLES = `<style>
     .sky *, .breathe { animation: none !important; }
     *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
   }
-</style>
-</head>`;
+`;

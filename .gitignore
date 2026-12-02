@@ -5,6 +5,8 @@ node_modules/
 .wrangler-secrets.json
 backups/
 dist/
+/src/api/admin/assets.generated.ts
+/src/api/admin/assets.generated.ts.*
 
 # build-process analysis files
 .analysis-cache.md

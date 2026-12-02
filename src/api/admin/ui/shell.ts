@@ -4,9 +4,6 @@ import {
   BRAND_LOGO_DARK_DATA_URI,
   BRAND_LOGO_LIGHT_DATA_URI
 } from "./components/brandLogo";
-import { chatParseBrowserScript } from "../../../memory/transfer/chatParse";
-
-const CHAT_PARSE_SCRIPT = chatParseBrowserScript();
 
 export const ADMIN_HEAD = `<!doctype html>
 <html lang="zh-CN">
@@ -31,13 +28,7 @@ export const ADMIN_HEAD = `<!doctype html>
   root.lang = lang === 'en' ? 'en' : 'zh-CN';
   root.dataset.theme = theme === 'dark' ? 'dark' : 'light';
 })();
-</script>
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-// Tailwind 只用来排版；它自带的重置会盖掉下面按钮、输入框的颜色，关掉，用这里自己的一小段重置。
-tailwind.config = { corePlugins: { preflight: false } };
-</script>
-<script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>`;
+</script>`;
 
 export const ADMIN_BODY_START = `<body>
 <div class="sky" aria-hidden="true"><span class="l a"></span><span class="l b"></span><span class="l c"></span><span class="shoot s1"></span><span class="shoot s2"></span></div>
@@ -208,8 +199,4 @@ export const ADMIN_OVERLAYS = `  <!-- 在页面外层：放在卡片里的话，
     </section>
   </div>
 
-</div>
-
-<script>
-${CHAT_PARSE_SCRIPT}
-</script>`;
+</div>`;

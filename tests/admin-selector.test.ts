@@ -1,14 +1,13 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { ADMIN_HTML } from '../src/api/admin/ui';
+import { ADMIN_APP_SCRIPT, ADMIN_HTML } from '../src/api/admin/ui';
 import { describeSettings } from '../src/gateway/settings';
 import type { Env } from '../src/types';
 
 function panel(preferences: Record<string, string> = {}) {
   const storage = new Map(Object.entries(preferences));
-  const script = ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/)![1];
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value) },
     location: { origin: 'https://aelios.test' }, URLSearchParams,

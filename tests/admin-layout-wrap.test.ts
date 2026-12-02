@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_CUSTOM_CSS, ADMIN_HTML } from "../src/api/admin/ui";
 
 test("admin panels and responsive grids constrain horizontal width on mobile", () => {
-  assert.match(ADMIN_HTML, /\.panel\s*\{[^}]*min-width:\s*0;/);
-  assert.match(ADMIN_HTML, /\.wrap-anywhere\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
-  assert.match(ADMIN_HTML, /\.journal\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(ADMIN_CUSTOM_CSS, /\.panel\s*\{[^}]*min-width:\s*0;/);
+  assert.match(ADMIN_CUSTOM_CSS, /\.wrap-anywhere\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
+  assert.match(ADMIN_CUSTOM_CSS, /\.journal\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   assert.match(ADMIN_HTML, /class="grid grid-cols-1 gap-5 lg:grid-cols-\[minmax\(0,1fr\)_340px\] lg:items-start"/);
   assert.match(ADMIN_HTML, /class="grid grid-cols-1 gap-5 lg:grid-cols-\[minmax\(0,1fr\)_360px\] lg:items-start"/);
   assert.match(ADMIN_HTML, /class="grid grid-cols-1 gap-6 lg:grid-cols-\[180px_minmax\(0,1fr\)\] lg:items-start"/);

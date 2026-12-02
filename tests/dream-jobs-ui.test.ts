@@ -1,14 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { ADMIN_HTML } from "../src/api/admin/ui";
+import { ADMIN_APP_SCRIPT, ADMIN_CUSTOM_CSS, ADMIN_HTML } from "../src/api/admin/ui";
 
 function panel(confirmAnswer = true) {
-  const script = ADMIN_HTML.match(/<script>\s*(function memoryAdmin\(\)[\s\S]*?)<\/script>/)?.[1];
-  assert.ok(script);
   let sequence = 0;
   const timers = new Map<number, () => void>();
-  const app = runInNewContext(`${script}\nmemoryAdmin()`, {
+  const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem() { return null; }, setItem() {} },
     location: { origin: "https://synthetic.test" },
     document: { documentElement: { dataset: {} } },
@@ -250,7 +248,7 @@ test("the home page shows the latest daytime writes and leaves recovered failure
   assert.match(app.homeRollingSummary(), /原话留给夜间整理/);
   assert.equal(app.homeRollingWarning(), "");
   assert.match(ADMIN_HTML, /id="daytime-dream"/);
-  assert.match(ADMIN_HTML, /原话已留给夜间抽取/);
+  assert.match(ADMIN_APP_SCRIPT, /原话已留给夜间抽取/);
   const homeHtml = ADMIN_HTML.slice(ADMIN_HTML.indexOf("<!-- ===== 首页 ====="), ADMIN_HTML.indexOf("<!-- ===== 待审 ====="));
   const statsEnd = homeHtml.indexOf("<!-- ===== 首页 =====") >= 0 ? homeHtml.indexOf("</div>\n\n        <section x-show=\"home.status?.rolling") : -1;
   assert.ok(statsEnd > homeHtml.indexOf('<div class="stats">'), "Daytime Dream should sit below the stats grid");
@@ -361,7 +359,7 @@ test("close-out needs confirmation and is never offered for a task that is not s
 });
 
 test("the straight aurora bar on the stat cards is clipped to their rounded corners", () => {
-  assert.match(ADMIN_HTML, /\.dream-stat \{[^}]*position: relative;[^}]*overflow: hidden;/);
+  assert.match(ADMIN_CUSTOM_CSS, /\.dream-stat \{[^}]*position: relative;[^}]*overflow: hidden;/);
 });
 
 test("the diary rewrite button reports a background refusal without replacing the entry", async () => {

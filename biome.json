@@ -9,7 +9,8 @@
 			"!**/docs",
 			"!**/scripts/eval",
 			"!**/src/api/admin/ui.ts",
-			"!**/src/api/admin/starmap.ts"
+			"!**/src/api/admin/starmap.ts",
+			"!**/src/api/admin/assets.generated.ts"
 		]
 	},
 	"assist": { "actions": { "source": { "organizeImports": "off" } } },

@@ -1,4 +1,4 @@
-export const STARMAP_STYLES = `<style>
+export const STARMAP_CUSTOM_CSS = `
   :root {
     color-scheme: dark;
     --bg: #04050c;
@@ -246,4 +246,4 @@ export const STARMAP_STYLES = `<style>
       height: 34px;
     }
   }
-</style>`;
+`;

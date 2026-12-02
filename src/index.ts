@@ -1,5 +1,7 @@
 import {
+  ADMIN_ASSETS_PREFIX,
   handleAdmin,
+  handleAdminAsset,
   handleDiaryAdmin,
   handleDiaryRewriteAdmin,
   handleMonthlyRollupAdmin,
@@ -70,6 +72,9 @@ export default {
   async fetch(request: Request, deployed: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
+    if (url.pathname.startsWith(ADMIN_ASSETS_PREFIX)) return handleAdminAsset(request, url.pathname);
+    if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/memory-admin")) return handleAdmin();
+    if (request.method === "GET" && url.pathname === "/admin/starmap") return handleStarmap();
     if (request.method === "GET" && url.pathname === "/admin/gateway") return new Response(null, { status: 302, headers: { location: "/admin", "cache-control": "no-store" } });
     // The admin endpoints report and edit the deployed values, so they run before the overrides.
     if (url.pathname === "/api/admin/update" || url.pathname.startsWith("/api/admin/update/")) {
@@ -100,14 +105,6 @@ export default {
       const protocol = GATEWAY_ENDPOINTS[route.endpoint];
       if (protocol && request.method === "POST") return handleGateway(request, env, ctx, protocol, route.slug);
       if (route.endpoint === "models" && request.method === "GET") return handleModels(request, env, route.slug, ctx);
-    }
-
-    if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/memory-admin")) {
-      return handleAdmin();
-    }
-
-    if (request.method === "GET" && url.pathname === "/admin/starmap") {
-      return handleStarmap();
     }
 
     if (request.method === "POST" && url.pathname === "/admin/weekly-rollup") {
