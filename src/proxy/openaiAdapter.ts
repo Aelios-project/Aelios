@@ -3,6 +3,7 @@ import { assembledToOpenAIChatMessages } from "../assembler/toOpenAI";
 import { callChatGptChat, isChatGptModel } from "../chatgpt/internal";
 import { ACCOUNT_DEFAULT_GATEWAY, resolveGatewayId, restBase, unknownProvider } from "../gateway/upstream";
 import type { Env, OpenAIChatRequest, OpenAIChatResponse } from "../types";
+import { logUpstreamFailure, readUpstreamError, upstreamIds } from "../utils/upstreamLog";
 
 /** Workers AI models run through the AI binding; their own output default can be as low as 256 tokens. */
 export function isWorkersAiModel(model: string): boolean {
@@ -249,6 +250,7 @@ export async function callOpenAICompat(env: Env, body: OpenAIChatRequest, waitUn
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      logUpstreamFailure({ provider: "workers-ai", model: workersAiModel, stage: "network", status: 500, code: "workers_ai_error", message });
       return new Response(JSON.stringify({ error: { message, type: "workers_ai_error" } }), {
         status: 500,
         headers: { "content-type": "application/json" }
@@ -266,7 +268,13 @@ export async function callOpenAICompat(env: Env, body: OpenAIChatRequest, waitUn
       body: JSON.stringify(body),
       signal
     });
-  return onRestIfUnknownProvider(env, body, gatewayId, response, signal);
+  const answered = await onRestIfUnknownProvider(env, body, gatewayId, response, signal);
+  // Background callers (Dream, relations, triggers) often just skip a failed call; this line is where the reason lands.
+  if (!answered.ok) {
+    logUpstreamFailure({ provider: answered.headers.get("cf-aig-provider") || "ai-gateway", model: body.model, stage: "response",
+      status: answered.status, ...await readUpstreamError(answered), ...upstreamIds(answered.headers) });
+  }
+  return answered;
 }
 
 /**

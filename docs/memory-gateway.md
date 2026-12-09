@@ -59,6 +59,7 @@ Aelios 负责身份识别、单轮记忆召回与对话记录，客户端工具�
 - 托管工具（文件搜索、代码解释器、远端 MCP）、`previous_response_id`、`n > 1` 与音频输入会在发出前返回 `400`，函数工具与联网搜索正常支持。
 - 图片生成（`image_generation`）照传给上游，由套餐决定接不接（OpenAI 的预览限制里写着不支持；被拒时把上游的 `400` 原样交给客户端，`tools` 不会被丢掉重试）。接了时，Chat Completions 的流式 chunk 在 `delta.images`、非流式在 `message.images` 里带 `[{ type: "image_url", image_url: { url: "data:image/<格式>;base64,…" } }]`（OpenRouter 的写法），只给完成的图，不给 `partial_image`；记录与召回不含图片数据。Responses 客户端原样拿到 `image_generation_call`；Anthropic Messages 协议仍只接自定义工具与联网搜索。
 - 首条内容事件之前的上游失败返回真实 HTTP 状态码，流开始后的错误以流内 error 事件传递。
+- 每次失败（上游非 2xx、首条内容前的流内失败、登录态拿不到令牌、网络错误或超时）都会在 Workers Logs 写一行 `upstream call failed`（`console.warn`），字段为 `provider`、`model`、`stage`（`response` / `stream` / `auth` / `network`）、`status`、上游的 `code` / `type` / `param`、`message`（去密钥与邮箱、截到 160 字符；401 不记文字）、`request_id` / `cf_ray`、学习轮次 `round` 与该轮发送次数 `sends`（401 强制刷新后重试为 2），以及请求进入 Cloudflare 的 `colo` / `country`（取自 `request.cf`，后台任务没有）。不记令牌、Cookie、鉴权头、账号 ID、邮箱、消息内容或完整上游响应。AI Gateway、中转与 Gemini 原生线路的非 2xx 回答也写同一行（多 `aig_log_id`）。D1 的 `gateway_exchanges` 只记 `http_status` 与 `completion_status`，失败原因只在日志里。
 - 会话缓存亲和度读取 `x-aelios-session-id`（兼容 Codex 的 `session-id`），两者均缺失时读取请求体中的 `prompt_cache_key`，与已认证的记忆空间和助手代号哈希后同时写入上游 `session-id` 与 `prompt_cache_key`。
 
 ### GPT 模型召回位置与提示词缓存

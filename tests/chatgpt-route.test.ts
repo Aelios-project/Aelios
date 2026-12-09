@@ -15,6 +15,8 @@ import { callOpenAICompat } from "../src/proxy/openaiAdapter";
 import { callModelWithRetry, ModelCallError } from "../src/utils/modelCall";
 import { TOKEN_URL, resetOAuthCaches } from "../src/chatgpt/oauth";
 import { ensureConnection, saveSession, seal } from "../src/chatgpt/store";
+import { errorResponse, readFailure } from "../src/chatgpt/errors";
+import { MESSAGE_LIMIT } from "../src/utils/upstreamLog";
 
 (crypto.subtle as any).timingSafeEqual = (a: Uint8Array, b: Uint8Array) => timingSafeEqual(a, b);
 
@@ -1322,4 +1324,108 @@ test("model test: a chatgpt/ model is tried on the plan route with the plan toke
   assert.equal(asked.filter(item => item.url.includes("upstream.test")).length, 0, "the CF upstream is never touched");
   await Promise.all(pending);
   assert.equal(queue.length, 0);
+});
+
+/** Runs `work` with console.warn captured, and returns the "upstream call failed" lines it wrote. */
+async function failureLines(work: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+  const original = console.warn;
+  const lines: Record<string, unknown>[] = [];
+  console.warn = (...args: unknown[]) => { if (args[0] === "upstream call failed") lines.push(args[1] as Record<string, unknown>); };
+  try { await work(); } finally { console.warn = original; }
+  return lines;
+}
+/** A gateway request the way Cloudflare hands it over: with `request.cf` naming where it came in. */
+function postFrom(where: { colo: string; country: string }, body: any) {
+  const request = new Request("https://aelios.test/v1/chat/completions", { method: "POST",
+    headers: { authorization: "Bearer owner-key", "content-type": "application/json" }, body: JSON.stringify(body) });
+  Object.defineProperty(request, "cf", { value: where });
+  return worker.fetch(request, env, ctx);
+}
+const PROMPT = "please remember my-private-words-7731 for later";
+const FORBIDDEN = ["access-live", "refresh-live", "owner-key", "cf-token-must-not-leak", "Bearer", "owner@example.com",
+  "oaiapp_route", "user-1", "my-private-words-7731", "sk-abcdefghijklmnopqrstuvwxyz0123"];
+
+test("a refused ChatGPT call logs one line with what the upstream said and where the request came in, and the caller's answer is unchanged", async () => {
+  await signIn();
+  const upstreamBody = { error: { code: "unsupported_country_region_territory", type: "request_forbidden", param: "input",
+    message: `Country, region, or territory not supported. Contact owner@example.com with sk-abcdefghijklmnopqrstuvwxyz0123. ${"x".repeat(200)} ${PROMPT}` } };
+  answer = () => new Response(JSON.stringify(upstreamBody), { status: 403,
+    headers: { "x-request-id": "req_region", "cf-ray": "8f00aa-SIN", "set-cookie": "__cf_bm=cookie-must-not-leak" } });
+  let reply!: Response;
+  const lines = await failureLines(async () => { reply = await postFrom({ colo: "SIN", country: "SG" },
+    { model: "chatgpt/gpt-test", stream: true, messages: [{ role: "user", content: PROMPT }] }); });
+
+  // What the caller gets is what errorResponse has always built from this failure.
+  assert.equal(reply.status, 403);
+  assert.equal(reply.headers.get("x-request-id"), "req_region");
+  const expected = errorResponse(await readFailure(new Response(JSON.stringify(upstreamBody), { status: 403, headers: { "x-request-id": "req_region" } })));
+  assert.deepEqual(await reply.json(), await expected.json());
+
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  const line = lines[0];
+  assert.deepEqual({ ...line, message: undefined }, { provider: "chatgpt", model: "gpt-test", stage: "response", status: 403,
+    code: "unsupported_country_region_territory", type: "request_forbidden", param: "input", request_id: "req_region",
+    cf_ray: "8f00aa-SIN", round: 0, sends: 1, colo: "SIN", country: "SG", message: undefined });
+  const message = String(line.message);
+  assert.ok(message.startsWith("Country, region, or territory not supported."), message);
+  assert.ok(message.length <= MESSAGE_LIMIT + 1, `message cut to ${MESSAGE_LIMIT}: ${message.length}`);
+  const logged = JSON.stringify(lines);
+  for (const secret of [...FORBIDDEN, "cookie-must-not-leak"]) assert.ok(!logged.includes(secret), `log must not contain ${secret}`);
+});
+
+test("a 401 that survives the refresh logs both sends and no message; a missing sign-in logs the auth stage", async () => {
+  await signIn({ refreshedAgo: 3600_000 });
+  answer = () => new Response(JSON.stringify({ detail: "token access-live rejected" }), { status: 401 });
+  let lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].status, 401);
+  assert.equal(lines[0].sends, 2);
+  assert.equal(lines[0].message, undefined, "a 401's wording can echo the credential");
+  assert.ok(!("colo" in lines[0]), "no request.cf, no location");
+
+  sqlite.prepare("UPDATE chatgpt_connection SET status = 'needs_login'").run();
+  lines = await failureLines(async () => { assert.equal((await chat({ stream: false })).status, 503); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "auth");
+  assert.equal(lines[0].code, "chatgpt_needs_login");
+  for (const secret of FORBIDDEN) assert.ok(!JSON.stringify(lines).includes(secret), `log must not contain ${secret}`);
+});
+
+test("a failure before the first content event and a network error are logged too", async () => {
+  await signIn();
+  answer = () => sseResponse([{ type: "response.created", response: { id: "r" } },
+    { type: "response.failed", response: { status: "failed", error: { code: "subscription_sharing_usage_unavailable", message: "meter down" } } }]);
+  let lines = await failureLines(async () => { assert.equal((await chat({ stream: true })).status, 503); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "stream");
+  assert.equal(lines[0].code, "subscription_sharing_usage_unavailable");
+  assert.equal(lines[0].request_id, "req_test");
+
+  answer = () => { throw new TypeError("fetch failed"); };
+  lines = await failureLines(async () => { assert.equal((await chat({ stream: false })).status, 502); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "network");
+  assert.equal(lines[0].code, "TypeError");
+});
+
+test("a non-OK answer from the CF upstream is logged and passed on byte for byte", async () => {
+  const original = globalThis.fetch;
+  const refusal = JSON.stringify({ error: { code: "rate_limited", type: "rate_limit_error", message: `slow down ${PROMPT}` } });
+  globalThis.fetch = async (input: any, init: any) => String(input).includes("upstream.test") && !String(input).endsWith("/models")
+    ? new Response(refusal, { status: 429, headers: { "content-type": "application/json", "cf-aig-log-id": "log_1", "cf-ray": "8f00bb-HKG" } })
+    : original(input, init);
+  try {
+    let reply!: Response;
+    const lines = await failureLines(async () => { reply = await postFrom({ colo: "HKG", country: "HK" },
+      { model: "openai/gpt-4o", messages: [{ role: "user", content: "hi" }] }); });
+    assert.equal(reply.status, 429);
+    assert.equal(await reply.text(), refusal);
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    assert.equal(lines[0].provider, "openai");
+    assert.equal(lines[0].code, "rate_limited");
+    assert.equal(lines[0].type, "rate_limit_error");
+    assert.equal(lines[0].aig_log_id, "log_1");
+    assert.equal(lines[0].colo, "HKG");
+    assert.equal(lines[0].country, "HK");
+  } finally { globalThis.fetch = original; }
 });
