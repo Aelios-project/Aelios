@@ -3,36 +3,37 @@
 // What the line may carry:
 // - status, the provider and model, where the request came into Cloudflare (`request.cf` colo/country), the
 //   upstream's request ids, and the attempt (round / sends);
-// - the upstream's `code`, `type` and `param` only when each is a short identifier (letters, digits, `_.:-[]/`, at
+// - the upstream's `code`, `type` and `param` only when each is a short identifier (letters, digits, `_.:@-[]/`, at
 //   most 80 characters) with nothing in it that looks like a key or an id; anything else is logged as "[unrecognized]";
-// - the upstream's free-text message only for the codes in SAFE_MESSAGE_CODES, whose wording is a fixed sentence that
-//   does not quote the request, and then redacted first and cut to MESSAGE_LIMIT characters. For every other failure
-//   (and always for a 401) the text itself is never logged: only `message_hint`, one word from a fixed list saying
-//   what kind of failure the text describes, and `message_chars`, its length.
+// - never the upstream's free-text message. No provider promises a fixed wording (OpenAI's rate-limit sentence names
+//   the organization and project, and a relay can send any text under any code), so the log carries only
+//   `message_hint`, one word from a fixed list saying what kind of failure the text describes, and `message_chars`.
 // Never tokens, cookies, credential headers, account ids, emails, the caller's messages, or the upstream body.
 // Logging never changes or breaks the response: the body is read from a clone, at most READ_LIMIT bytes, with a
-// deadline, every step is guarded, and where the caller has `waitUntil` the read happens after the answer is returned.
+// deadline, and every step is guarded. The read runs alongside the answer going back, never in front of it, when the
+// caller has `waitUntil`; without it (some background jobs) a failed call waits for it, at most READ_TIMEOUT_MS.
 import { redactSecrets } from "./redact";
 
-/** An allowed upstream message is cut to this many characters, after redaction. */
-export const MESSAGE_LIMIT = 160;
 /** At most this much of a failed answer's body is read for the log. */
 export const READ_LIMIT = 4096;
 /** And for at most this long. */
 export const READ_TIMEOUT_MS = 1000;
 const FIELD_LIMIT = 80;
 
-/** Codes whose message is a fixed sentence from the provider, never an echo of the request. */
-const SAFE_MESSAGE_CODES = new Set([
-  "subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
-  "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable",
-  "subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
-  "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
-  "unsupported_country_region_territory", "insufficient_quota", "rate_limit_exceeded"
-]);
+/**
+ * One piece of a run looks like a generated id or key, not a word: very long, long hex with a digit (account ids,
+ * hashes), or a mix of digits and both cases (base62 tokens). Codes such as `chatpass_v2_scope_not_authorized` and
+ * model names such as `claude-3-7-sonnet-20250219-thinking-high` are made of short or lower-case pieces and stay.
+ */
+function opaquePiece(piece: string): boolean {
+  if (piece.length >= 24) return true;
+  if (piece.length >= 16 && /^[0-9a-f]+$/i.test(piece) && /\d/.test(piece)) return true;
+  return piece.length >= 12 && /\d/.test(piece) && /[a-z]/.test(piece) && /[A-Z]/.test(piece);
+}
+const opaqueRun = (run: string) => run.split(/[_.-]/).some(opaquePiece) ? "[id]" : run;
 
-/** Credential formats the shared redaction list does not cover, plus the ids an upstream can quote back. */
-const LOG_PATTERNS: [RegExp, string | ((match: string) => string)][] = [
+/** Credential and account-id formats the shared redaction list does not cover. */
+const CREDENTIAL_PATTERNS: [RegExp, string][] = [
   [/\bsk-[A-Za-z0-9_-]{16,}/g, "[REDACTED]"],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED]"],
   [/\bcf[a-z]{1,4}_[A-Za-z0-9_-]{16,}/g, "[REDACTED]"],
@@ -42,16 +43,20 @@ const LOG_PATTERNS: [RegExp, string | ((match: string) => string)][] = [
   [/\b(access_token|refresh_token|id_token|token|api[_-]?key|secret|password|session)\s*[:=]\s*["']?[^\s"'&,;]{6,}["']?/gi, "$1=[REDACTED]"],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]"],
   [/\/accounts\/[^/\s?"']+/gi, "/accounts/[id]"],
-  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[id]"],
-  // Anything long, opaque and with a digit in it: 32-hex account ids, bare 40-character API tokens, JWT pieces.
-  // Long words joined by underscores (the providers' error codes) have no digits and stay.
-  [/[A-Za-z0-9_-]{32,}/g, match => /\d/.test(match) ? "[id]" : match]
+  // OpenAI organization and project ids, as its rate-limit sentence names them.
+  [/\borg-[A-Za-z0-9]{8,}/g, "[id]"],
+  [/\bproj_[A-Za-z0-9]{8,}/g, "[id]"],
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[id]"]
 ];
 
-/** Secrets and ids out of a piece of upstream text. Redaction runs on the whole text, before anything is cut. */
-export function scrubForLog(text: string): string {
+/**
+ * Secrets and ids out of a piece of upstream text. Redaction runs on the whole text, before anything is cut.
+ * `opaque: false` keeps generated-looking strings (for the upstream's own request ids, which are meant to be quoted).
+ */
+export function scrubForLog(text: string, options: { opaque?: boolean } = {}): string {
   let out = redactSecrets(text);
-  for (const [pattern, replacement] of LOG_PATTERNS) out = out.replace(pattern, replacement as string);
+  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) out = out.replace(pattern, replacement);
+  if (options.opaque !== false) out = out.replace(/[A-Za-z0-9_.-]{12,}/g, opaqueRun);
   return out;
 }
 
@@ -64,11 +69,14 @@ export function identifierForLog(value: unknown): string | undefined {
   return text;
 }
 
-/** A request id the upstream put in a header: its own opaque id, kept as it is when it is a short plain token. */
-function headerIdForLog(value: string | null | undefined): string | undefined {
+/**
+ * A request id the upstream put in a header. It is the provider's own opaque id, meant to be quoted back to it, so
+ * only the credential and account-id patterns apply, not the generated-string rule.
+ */
+export function headerIdForLog(value: string | null | undefined): string | undefined {
   const text = value?.trim();
   if (!text) return undefined;
-  return text.length <= 100 && IDENTIFIER_RE.test(text) ? text : "[unrecognized]";
+  return text.length <= 100 && IDENTIFIER_RE.test(text) && scrubForLog(text, { opaque: false }) === text ? text : "[unrecognized]";
 }
 
 /** What kind of failure a message describes, as one word from a fixed list; never any of its text. */
@@ -112,8 +120,10 @@ export interface UpstreamFailure {
   code?: unknown;
   type?: unknown;
   param?: unknown;
-  /** The upstream's (or the error's) text. Logged only under the SAFE_MESSAGE_CODES rule above. */
+  /** The upstream's (or the error's) text. Never logged itself: only its kind and length. */
   message?: string | null;
+  /** The failed answer's full size when only its head was read. */
+  body_bytes?: number;
   request_id?: string | null;
   cf_ray?: string | null;
   aig_log_id?: string | null;
@@ -124,14 +134,9 @@ export interface UpstreamFailure {
   origin?: RequestOrigin;
 }
 
-/** The message as the log may carry it: the text for a safe code, otherwise only its kind and length. */
-function messageFields(message: string | null | undefined, code: string | undefined, status: number | undefined): Record<string, unknown> {
-  if (!message) return {};
-  if (status !== 401 && code && SAFE_MESSAGE_CODES.has(code)) {
-    const text = scrubForLog(message).replace(/\s+/g, " ").trim();
-    return { message: text.length > MESSAGE_LIMIT ? `${text.slice(0, MESSAGE_LIMIT)}…` : text };
-  }
-  return { message_hint: messageHint(message), message_chars: message.length };
+/** The message as the log may carry it: only its kind and length. */
+function messageFields(message: string | null | undefined): Record<string, unknown> {
+  return message ? { message_hint: messageHint(message), message_chars: message.length } : {};
 }
 
 /** Writes the line. Never throws. */
@@ -141,7 +146,7 @@ export function logUpstreamFailure(failure: UpstreamFailure): void {
     const line: Record<string, unknown> = {
       provider: identifierForLog(failure.provider), model: identifierForLog(failure.model), stage: failure.stage,
       status: failure.status, code, type: identifierForLog(failure.type), param: identifierForLog(failure.param),
-      ...messageFields(failure.message, code, failure.status),
+      ...messageFields(failure.message), body_bytes: failure.body_bytes,
       request_id: headerIdForLog(failure.request_id), cf_ray: headerIdForLog(failure.cf_ray),
       aig_log_id: headerIdForLog(failure.aig_log_id),
       round: failure.round, sends: failure.sends, colo: failure.origin?.colo, country: failure.origin?.country
@@ -159,9 +164,9 @@ export function upstreamIds(headers: Headers): Pick<UpstreamFailure, "request_id
   };
 }
 
-/** The first READ_LIMIT bytes of a body, giving up after READ_TIMEOUT_MS. Never throws. */
-async function readHead(body: ReadableStream<Uint8Array> | null): Promise<string> {
-  if (!body) return "";
+/** The first READ_LIMIT bytes of a body, giving up after READ_TIMEOUT_MS, and whether there was more. Never throws. */
+async function readHead(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; truncated: boolean }> {
+  if (!body) return { text: "", truncated: false };
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -183,8 +188,8 @@ async function readHead(body: ReadableStream<Uint8Array> | null): Promise<string
       offset += piece.length;
       if (offset >= all.length) break;
     }
-    return new TextDecoder().decode(all);
-  } catch { return ""; }
+    return { text: new TextDecoder().decode(all), truncated: size >= READ_LIMIT };
+  } catch { return { text: "", truncated: false }; }
   finally {
     if (timer) clearTimeout(timer);
     reader?.cancel().catch(() => undefined);
@@ -194,12 +199,23 @@ async function readHead(body: ReadableStream<Uint8Array> | null): Promise<string
 /**
  * The error fields of a failed answer in any of the shapes the providers use (OpenAI `{error:{code,type,param,message}}`,
  * Anthropic `{type:"error", error:{type,message}}`, Google `{error:{code,status,message}}`, Cloudflare `{errors:[…]}`,
- * or bare text), from the first READ_LIMIT bytes of `body`. Never throws.
+ * or bare text), from the first READ_LIMIT bytes of `body`. A JSON body longer than that cannot be parsed, so its
+ * fields are picked out of the head where they are whole; `declaredBytes` (Content-Length) is then reported as the
+ * true size. Never throws.
  */
-export async function readUpstreamError(body: ReadableStream<Uint8Array> | null): Promise<Pick<UpstreamFailure, "code" | "type" | "param" | "message">> {
-  const text = await readHead(body);
+export async function readUpstreamError(body: ReadableStream<Uint8Array> | null, declaredBytes?: number | null):
+    Promise<Pick<UpstreamFailure, "code" | "type" | "param" | "message" | "body_bytes">> {
+  const { text, truncated } = await readHead(body);
+  const size = truncated && declaredBytes && declaredBytes > 0 ? { body_bytes: declaredBytes } : {};
   let parsed: unknown = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+  if (truncated && parsed === null && /^\s*[[{]/.test(text)) {
+    const field = (name: string) => {
+      const match = new RegExp(`"${name}"\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|(-?\\d{1,10}))`).exec(text);
+      return match ? match[1] ?? match[2] ?? null : null;
+    };
+    return { code: field("code"), type: field("type") ?? field("status"), param: field("param"), message: field("message"), ...size };
+  }
   const root = Array.isArray(parsed) ? parsed[0] : parsed;
   const record = root && typeof root === "object" ? root as Record<string, unknown> : null;
   const listed = Array.isArray(record?.errors) ? record.errors[0] : null;
@@ -210,14 +226,14 @@ export async function readUpstreamError(body: ReadableStream<Uint8Array> | null)
     code: str(error?.code) ?? str(record?.code),
     type: str(error?.type) ?? str(error?.status),
     param: str(error?.param),
-    message: str(error?.message) ?? str(record?.detail) ?? str(record?.error) ?? (record ? null : text)
+    message: str(error?.message) ?? str(record?.detail) ?? str(record?.error) ?? (record ? null : text), ...size
   };
 }
 
 /**
  * Logs a non-OK answer without touching it: the body is read from a clone, bounded, and the caller's response is
- * returned exactly as it came. With `waitUntil` the read runs after the answer goes out; without it, it is awaited,
- * bounded by READ_LIMIT and READ_TIMEOUT_MS. Never throws, whatever state the body is in.
+ * returned exactly as it came. With `waitUntil` the read runs alongside the answer going back and does not hold it;
+ * without it, it is awaited, bounded by READ_LIMIT and READ_TIMEOUT_MS. Never throws, whatever state the body is in.
  */
 export async function logFailedResponse(response: Response, base: Omit<UpstreamFailure, "status" | "stage">,
     waitUntil?: (promise: Promise<unknown>) => void): Promise<void> {
@@ -228,8 +244,9 @@ export async function logFailedResponse(response: Response, base: Omit<UpstreamF
     const ids = upstreamIds(response.headers);
     const provider = response.headers.get("cf-aig-provider") || base.provider;
     const status = response.status;
+    const declared = Number(response.headers.get("content-length")) || null;
     const work = (async () => {
-      const fields = copy ? await readUpstreamError(copy.body) : {};
+      const fields = copy ? await readUpstreamError(copy.body, declared) : {};
       logUpstreamFailure({ ...base, provider, stage: "response", status, ...fields, ...ids });
     })().catch(() => undefined);
     if (waitUntil) {

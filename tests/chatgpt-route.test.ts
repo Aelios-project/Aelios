@@ -15,7 +15,6 @@ import { callOpenAICompat } from "../src/proxy/openaiAdapter";
 import { callModelWithRetry, ModelCallError } from "../src/utils/modelCall";
 import { TOKEN_URL, resetOAuthCaches } from "../src/chatgpt/oauth";
 import { ensureConnection, saveSession, seal } from "../src/chatgpt/store";
-import { MESSAGE_LIMIT } from "../src/utils/upstreamLog";
 
 (crypto.subtle as any).timingSafeEqual = (a: Uint8Array, b: Uint8Array) => timingSafeEqual(a, b);
 
@@ -1362,12 +1361,12 @@ test("a refused ChatGPT call logs one line with what the upstream said and where
     + 'connects from. (Country, region, or territory not supported)","type":"invalid_request_error","code":"unsupported_country_region_territory",'
     + '"param":null,"request_id":"req_region"}}');
   assert.deepEqual(lines, [{ provider: "chatgpt", model: "gpt-test", stage: "response", status: 403,
-    code: "unsupported_country_region_territory", type: "request_forbidden", message: "Country, region, or territory not supported",
+    code: "unsupported_country_region_territory", type: "request_forbidden", message_hint: "region", message_chars: 43,
     request_id: "req_region", cf_ray: "8f00aa-SIN", round: 0, sends: 1, colo: "SIN", country: "SG" }]);
   assertClean(lines);
 });
 
-test("upstream text that is not a known fixed sentence never reaches the log, even when short; an allowed one is redacted first", async () => {
+test("upstream text never reaches the log, however short or well known its code; only its kind and length do", async () => {
   await signIn();
   answer = () => new Response(JSON.stringify({ error: { code: "invalid_value", type: "invalid_request_error", param: "input[0].content",
     message: `Invalid value '${PROMPT}' for account 0123456789abcdef0123456789abcdef` } }), { status: 400 });
@@ -1386,14 +1385,14 @@ test("upstream text that is not a known fixed sentence never reaches the log, ev
   assert.equal(lines[0].param, "[unrecognized]");
   assertClean(lines);
 
-  const key = "sk-proj-abc_def_ghijklmnopqrstuvwxyz012345";
-  answer = () => new Response(JSON.stringify({ error: { code: "insufficient_quota",
-    message: `Quota exceeded for ${key} owner@example.com account 0123456789abcdef0123456789abcdef ${"y".repeat(300)}` } }), { status: 429 });
+  // OpenAI's own rate-limit sentence names the organization and project; none of it is logged.
+  const sentence = "Rate limit reached for gpt-4o in organization org-AbCdEfGhIjKlMnOpQrStUvWx on tokens per min (TPM): "
+    + "Limit 30000, Used 28000, Requested 5000. Please try again in 6s. Visit https://platform.openai.com/account/rate-limits to learn more.";
+  answer = () => new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", type: "tokens", param: null, message: sentence } }), { status: 429 });
   lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
-  const message = String(lines[0].message);
-  assert.ok(message.startsWith("Quota exceeded for [REDACTED] [email] account [id]"), message);
-  assert.ok(message.length <= MESSAGE_LIMIT + 1);
-  assert.ok(!message.includes("sk-") && !message.includes("_def"), "the key is removed whole, not cut and left half");
+  assert.deepEqual(lines, [{ provider: "chatgpt", model: "gpt-test", stage: "response", status: 429, code: "rate_limit_exceeded",
+    type: "tokens", message_hint: "rate_limit", message_chars: sentence.length, round: 0, sends: 1 }]);
+  assert.ok(!JSON.stringify(lines).includes("org-"));
   assertClean(lines);
 });
 
@@ -1425,7 +1424,7 @@ test("a refusal after a learning retry is logged with its round", async () => {
   assert.equal(lines.length, 1, "the learned 400 is not a failure to the caller");
   assert.equal(lines[0].round, 1);
   assert.equal(lines[0].sends, 1);
-  assert.equal(lines[0].message, "Usage is unavailable.");
+  assert.equal(lines[0].message_hint, "unavailable");
 });
 
 test("a failure before the first content event and a network error are logged; a caller hanging up is not", async () => {

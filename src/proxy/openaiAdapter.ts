@@ -253,7 +253,7 @@ export async function callOpenAICompat(env: Env, body: OpenAIChatRequest, waitUn
       // Workers AI errors start with a numeric code ("3036: …"); the code is logged, the text only as its kind,
       // since a validation error can quote the input.
       logUpstreamFailure({ provider: "workers-ai", model: workersAiModel, stage: "response", status: 500,
-        code: /^\s*(\d{3,6})\b/.exec(message)?.[1] ?? "workers_ai_error", message });
+        code: /^\s*(?:[A-Za-z][\w ]{0,30}:\s*)?(\d{3,6})\b/.exec(message)?.[1] ?? "workers_ai_error", message });
       return new Response(JSON.stringify({ error: { message, type: "workers_ai_error" } }), {
         status: 500,
         headers: { "content-type": "application/json" }

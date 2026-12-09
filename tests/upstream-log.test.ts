@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { identifierForLog, logFailedResponse, logUpstreamFailure, READ_LIMIT, readUpstreamError, scrubForLog } from "../src/utils/upstreamLog";
+import { headerIdForLog, identifierForLog, logFailedResponse, logUpstreamFailure, READ_LIMIT, readUpstreamError, scrubForLog } from "../src/utils/upstreamLog";
+import { callOpenAICompat } from "../src/proxy/openaiAdapter";
 
 async function captured(work: () => Promise<unknown> | unknown): Promise<Record<string, unknown>[]> {
   const original = console.warn;
@@ -27,6 +28,8 @@ test("credential formats and ids are removed whole, before anything is cut", () 
     ["GET /accounts/acct-name-1/ai/run 404", "acct-name-1"],
     ["user 123e4567-e89b-12d3-a456-426614174000 not found", "123e4567"],
     ["mail owner@example.com please", "owner@example.com"],
+    ["Rate limit reached for gpt-4o in organization org-AbCdEfGhIjKlMnOpQrStUvWx on tokens per min", "org-AbC"],
+    ["Rate limit reached in project proj_AbCdEfGhIjKlMnOpQrStUvWx on requests per min", "proj_AbC"],
     ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U end", "eyJ"]
   ];
   for (const [text, secret] of cases) assert.ok(!scrubForLog(text).includes(secret), `${secret} left in: ${scrubForLog(text)}`);
@@ -40,6 +43,38 @@ test("code, type and param are logged only as short identifiers", () => {
   assert.equal(identifierForLog("please remember this"), "[unrecognized]");
   assert.equal(identifierForLog("sk-proj-abc_def_ghijklmnopqrstuvwxyz"), "[unrecognized]");
   assert.equal(identifierForLog("x".repeat(81)), "[unrecognized]");
+  // Real codes and dated model names are not mistaken for ids.
+  for (const name of ["chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
+    "claude-3-7-sonnet-20250219-thinking-high", "gemini-2.5-flash-preview-09-2025", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"]) {
+    assert.equal(identifierForLog(name), name);
+  }
+  assert.equal(identifierForLog("0123456789abcdef0123456789abcdef"), "[unrecognized]");
+  assert.equal(identifierForLog("org-AbCdEfGhIjKlMnOpQrStUvWx"), "[unrecognized]");
+});
+
+test("header request ids are kept as the provider's own, but not when they carry a credential or an email", () => {
+  assert.equal(headerIdForLog("req_0123456789abcdef0123456789abcdef"), "req_0123456789abcdef0123456789abcdef");
+  assert.equal(headerIdForLog("8f00aa1234567890-SIN"), "8f00aa1234567890-SIN");
+  assert.equal(headerIdForLog("sk-proj-AbC_dEf-123_ghijklmnopqrstuvwxyz"), "[unrecognized]");
+  assert.equal(headerIdForLog("owner@example.com"), "[unrecognized]");
+});
+
+test("a JSON error longer than the read limit still gives its code, and its true size", async () => {
+  const long = JSON.stringify({ error: { code: "context_length_exceeded", type: "invalid_request_error", param: "messages",
+    message: `This model's maximum context length is 8192 tokens. ${"z".repeat(6000)}` } });
+  const fields = await readUpstreamError(new Response(long).body, long.length);
+  assert.equal(fields.code, "context_length_exceeded");
+  assert.equal(fields.type, "invalid_request_error");
+  assert.equal(fields.param, "messages");
+  assert.equal(fields.body_bytes, long.length);
+});
+
+test("a Workers AI failure logs its numeric code even behind a prefix, never its text", async () => {
+  const lines = await captured(() => callOpenAICompat({ AI: { async run() { throw new Error("AiError: 3036: daily allocation used for my-private-words"); } } } as any,
+    { model: "workers-ai/@cf/meta/llama-3.1-8b-instruct", messages: [{ role: "user", content: "hi" }] } as any));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].code, "3036");
+  assert.ok(!JSON.stringify(lines).includes("my-private-words"));
 });
 
 test("error fields are read from each provider's shape", async () => {
@@ -85,7 +120,7 @@ test("logging never breaks the response: a used body, a clone that throws, a con
   } finally { console.warn = original; }
 });
 
-test("with waitUntil the answer is not held: the read happens after it is handed back, on a copy", async () => {
+test("with waitUntil the answer is not held: the copy is read alongside it, not in front of it", async () => {
   const pending: Promise<unknown>[] = [];
   const response = new Response(JSON.stringify({ error: { code: "insufficient_quota", message: "You exceeded your current quota." } }), { status: 429 });
   const lines = await captured(async () => {
@@ -94,5 +129,7 @@ test("with waitUntil the answer is not held: the read happens after it is handed
     assert.equal(await response.text(), JSON.stringify({ error: { code: "insufficient_quota", message: "You exceeded your current quota." } }));
     await Promise.all(pending);
   });
-  assert.equal(lines[0].message, "You exceeded your current quota.");
+  assert.equal(lines[0].code, "insufficient_quota");
+  assert.equal(lines[0].message, undefined);
+  assert.equal(lines[0].message_hint, "quota");
 });
