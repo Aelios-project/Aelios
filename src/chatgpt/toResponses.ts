@@ -3,6 +3,9 @@
 //   - store:false and stream:true on every HTTP request; the whole history goes in `input`.
 //   - system text goes in `instructions` or developer messages; a {role:"system"} item is rejected.
 //   - the fields in UNSUPPORTED_FIELDS and the hosted tools in UNSUPPORTED_TOOLS are not accepted.
+//   - image_generation is listed there too, but is passed on rather than refused here, so a caller that offers it
+//     learns from the plan itself whether it is taken (a refusal comes back as the plan's own 400). A picture it makes
+//     reaches chat callers as `images` on the chunk or message (fromResponses.ts).
 // The chat and messages mappings were cross-checked against QuantumNous/new-api's relaykit (chat / Claude <->
 // responses), which agrees on instructions, function_call / function_call_output pairing, tool_choice, image and
 // document sources. One deliberate difference: Responses treats function tools as strict unless told otherwise and
@@ -20,7 +23,7 @@ export const UNSUPPORTED_FIELDS = [
   "service_tier", "stream_options"
 ];
 export const UNSUPPORTED_TOOLS = new Set([
-  "image_generation", "file_search", "code_interpreter", "computer", "computer_use", "computer_use_preview", "mcp", "tool_search"
+  "file_search", "code_interpreter", "computer", "computer_use", "computer_use_preview", "mcp", "tool_search"
 ]);
 /** Chat fields with nothing to map to; dropped, and named in the normalization report. */
 const CHAT_DROPPED = [

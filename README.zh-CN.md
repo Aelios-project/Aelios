@@ -215,7 +215,7 @@ git push
 2. 授权后浏览器跳转到无法打开的 `127.0.0.1` 地址，复制地址栏完整 URL 粘贴回 `/admin` 并点击 **完成登录**。
 3. 模型名写成 `chatgpt/<模型名>`（点 **测试** 查看账号可用型号），在助手主模型中加入 `chatgpt/*` 即可启用记忆。
 
-令牌使用由 `CHATBOX_API_KEY` 派生的密钥加密存储在 D1 中（更换 `CHATBOX_API_KEY` 后需重新登录）。Chat Completions、Anthropic Messages 与 Responses 客户端均可走这条线路，支持函数工具与联网搜索，托管工具（生图、文件搜索、代码解释器、远端 MCP）不受支持。`DREAM_MODEL` 与 `DIARY_MODEL` 也可填 `chatgpt/<模型名>`，用量计入套餐限额。GPT 模型的召回注入位置与提示词缓存细节见 [docs/memory-gateway.md](docs/memory-gateway.md)。
+令牌使用由 `CHATBOX_API_KEY` 派生的密钥加密存储在 D1 中（更换 `CHATBOX_API_KEY` 后需重新登录）。Chat Completions、Anthropic Messages 与 Responses 客户端均可走这条线路，支持函数工具与联网搜索，托管工具（文件搜索、代码解释器、远端 MCP）不受支持。生图工具 `image_generation` 不在 Aelios 这里拦下，而是交给套餐：套餐接了，Chat Completions 客户端在 chunk 或 message 的 `images`（`[{ type: "image_url", image_url: { url: "data:…" } }]`）里拿到图；套餐不接，客户端收到套餐自己的 `400`。`DREAM_MODEL` 与 `DIARY_MODEL` 也可填 `chatgpt/<模型名>`，用量计入套餐限额。GPT 模型的召回注入位置与提示词缓存细节见 [docs/memory-gateway.md](docs/memory-gateway.md)。
 
 ### 在 Claude 官方 App、Claude Code、Codex 里用 MCP 记忆
 

@@ -593,7 +593,6 @@ test("signed out, signed in without the plan, or needing a new sign-in: a clear 
 test("requests ChatGPT plan usage cannot take are refused up front: nothing is sent, nothing is recorded", async () => {
   await signIn();
   const refusals: [string, any, RegExp][] = [
-    ["/v1/responses", { input: "hi", tools: [{ type: "image_generation" }] }, /image_generation/],
     ["/v1/responses", { input: "hi", tools: [{ type: "mcp", server_label: "x" }] }, /mcp/],
     ["/v1/responses", { input: "hi", previous_response_id: "resp_1" }, /previous_response_id/],
     ["/v1/responses", { input: [{ type: "item_reference", id: "i" }] }, /item/],
@@ -619,6 +618,59 @@ test("web search and function tools go through; hosted-tool names are matched ex
   assert.equal(reply.status, 200);
   await reply.text();
   assert.deepEqual(openai()[0].body.tools.map((tool: any) => tool.type), ["web_search", "function", "custom"]);
+});
+
+test("image_generation is passed on to the plan, and its picture reaches chat callers as images, streamed or not", async () => {
+  await signIn();
+  const picture = Buffer.from("not really a png").toString("base64");
+  const image = { type: "image_generation_call", id: "ig_1", status: "completed", output_format: "webp", revised_prompt: "a cat", result: picture };
+  answer = () => sseResponse([
+    { type: "response.created", response: { id: "resp_img" } },
+    { type: "response.output_text.delta", delta: "Here " },
+    { type: "response.image_generation_call.partial_image", item_id: "ig_1", partial_image_b64: "cGFydA==" },
+    { type: "response.output_item.done", output_index: 1, item: image },
+    { type: "response.output_text.delta", delta: "it is" },
+    { type: "response.output_item.done", output_index: 0, item: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Here it is" }] } },
+    { type: "response.completed", response: { id: "resp_img", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 2 } } }]);
+  const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }, { type: "image_generation" }];
+  const streamed = await chat({ stream: true, tools });
+  assert.equal(streamed.status, 200);
+  const parts = chunks(await streamed.text());
+  await Promise.all(pending);
+  assert.deepEqual(openai()[0].body.tools.map((tool: any) => tool.type), ["function", "image_generation"]);
+  const url = `data:image/webp;base64,${picture}`;
+  assert.deepEqual(parts.flatMap(part => part.choices[0]?.delta?.images ?? []), [{ type: "image_url", image_url: { url } }], "the finished picture once, not the partial one");
+  assert.equal(parts.map(part => part.choices[0]?.delta?.content ?? "").join(""), "Here it is");
+  assert.equal(parts.find(part => part.choices[0]?.finish_reason).choices[0].finish_reason, "stop");
+  const recorded = queue.find(event => event.type === "exchange" || event.messages);
+  assert.ok(!JSON.stringify(queue).includes(picture), `the picture is not recorded: ${JSON.stringify(recorded ?? queue).slice(0, 200)}`);
+
+  const whole = await (await chat({ stream: false, tools })).json() as any;
+  assert.deepEqual(whole.choices[0].message.images, [{ type: "image_url", image_url: { url } }]);
+  assert.equal(whole.choices[0].message.content, "Here it is");
+
+  // A stream with no deltas still hands over the picture from the final response.
+  answer = () => sseResponse([{ type: "response.completed", response: { id: "resp_q", status: "completed",
+    output: [{ ...image, output_format: undefined }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "drawn" }] }] } }]);
+  const quiet = chunks(await (await chat({ stream: true, tools })).text());
+  assert.deepEqual(quiet.flatMap(part => part.choices[0]?.delta?.images ?? []), [{ type: "image_url", image_url: { url: `data:image/png;base64,${picture}` } }]);
+
+  const native = await responses({ stream: true, tools: [{ type: "image_generation" }] });
+  assert.equal(native.status, 200);
+  assert.match(await native.text(), /image_generation_call/);
+});
+
+test("when the plan refuses image_generation the caller gets the plan's own 400, with what it named", async () => {
+  await signIn();
+  answer = body => body.tools?.some((tool: any) => tool.type === "image_generation")
+    ? new Response(JSON.stringify({ error: { code: "subscription_sharing_unsupported_capability", param: "tools", message: "Image generation is not supported." } }), { status: 400 })
+    : sseResponse(textEvents("fine"));
+  const refused = await chat({ stream: true, tools: [{ type: "image_generation" }] });
+  assert.equal(refused.status, 400);
+  const error = ((await refused.json()) as any).error;
+  assert.deepEqual([error.code, error.param], ["subscription_sharing_unsupported_capability", "tools"]);
+  assert.equal(openai().length, 1, "tools carry the request's meaning: never dropped and retried here");
+  assert.equal((await chat({ stream: true })).status, 200);
 });
 
 test("other models are untouched: they still go to the CF upstream with the CF token", async () => {
