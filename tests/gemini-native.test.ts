@@ -477,3 +477,18 @@ test("preserves prompt and candidate block reasons without recording a normal em
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM gateway_exchanges WHERE completion_status = 'incomplete'").get()?.n, 8);
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM messages WHERE role = 'assistant'").get()?.n, 0);
 });
+
+test("a refused native Gemini call is logged with Google's code and status, and passed on unchanged", async () => {
+  const raw = '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}';
+  mockUpstream(() => new Response(raw, { status: 400, headers: { "content-type": "application/json", "cf-aig-log-id": "log_g" } }));
+  const original = console.warn;
+  const lines: unknown[] = [];
+  console.warn = (...args: unknown[]) => { if (args[0] === "upstream call failed") lines.push(args[1]); };
+  let result: Awaited<ReturnType<typeof send>>;
+  try { result = await send({ ...CHAT, stream: true }); } finally { console.warn = original; }
+  assert.equal(result.response.status, 400);
+  assert.equal(result.text, raw);
+  assert.deepEqual(lines, [{ provider: "google-ai-studio", model: GEMINI_MODEL, stage: "response", status: 400, code: "400",
+    type: "FAILED_PRECONDITION", message_hint: "region", message_chars: 47, aig_log_id: "log_g" }]);
+  assert.ok(!JSON.stringify(lines).includes(GOOGLE_KEY) && !JSON.stringify(lines).includes(CLIENT_KEY));
+});

@@ -12,6 +12,8 @@ export interface ApiFailure {
   message: string;
   param: string | null;
   requestId: string | null;
+  /** The upstream error's `type`, kept for the failure log only; the client's body is built from the code and status. */
+  type?: string | null;
   /** The upstream's `Retry-After`, passed on as it came so a client can honor it. */
   retryAfter?: string | null;
 }
@@ -115,6 +117,7 @@ export async function readFailure(response: Response): Promise<ApiFailure> {
     message: typeof error?.message === "string" ? error.message : typeof body?.detail === "string" ? body.detail
       : typeof body?.error === "string" ? body.error : (text && !body ? text.slice(0, 200) : ""),
     param: typeof error?.param === "string" ? error.param : null,
+    type: typeof error?.type === "string" ? error.type : null,
     requestId: response.headers.get("x-request-id"), retryAfter: response.headers.get("retry-after")
   };
 }
@@ -137,7 +140,8 @@ export function failureFromEvent(event: Body, requestId: string | null = null): 
   return {
     status: known?.status ?? statusForCode(code), code,
     message: typeof source.message === "string" ? source.message : "ChatGPT ended the response with an error.",
-    param: typeof source.param === "string" ? source.param : null, requestId
+    param: typeof source.param === "string" ? source.param : null, requestId,
+    type: typeof source.type === "string" ? source.type : null
   };
 }
 export const STREAM_ENDED: ApiFailure = {

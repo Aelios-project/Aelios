@@ -1323,3 +1323,175 @@ test("model test: a chatgpt/ model is tried on the plan route with the plan toke
   await Promise.all(pending);
   assert.equal(queue.length, 0);
 });
+
+/** Runs `work` with console.warn captured (including what it hands to waitUntil), and returns the "upstream call failed" lines. */
+async function failureLines(work: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+  const original = console.warn;
+  const lines: Record<string, unknown>[] = [];
+  console.warn = (...args: unknown[]) => { if (args[0] === "upstream call failed") lines.push(args[1] as Record<string, unknown>); };
+  try { await work(); await Promise.all(pending); } finally { console.warn = original; }
+  return lines;
+}
+/** A gateway request the way Cloudflare hands it over: with `request.cf` naming where it came in. */
+function postFrom(where: { colo: string; country: string }, body: any) {
+  const request = new Request("https://aelios.test/v1/chat/completions", { method: "POST",
+    headers: { authorization: "Bearer owner-key", "content-type": "application/json" }, body: JSON.stringify(body) });
+  Object.defineProperty(request, "cf", { value: where });
+  return worker.fetch(request, env, ctx);
+}
+const PROMPT = "please remember my-private-words-7731 for later";
+const FORBIDDEN = ["access-live", "refresh-live", "owner-key", "cf-token-must-not-leak", "Bearer", "owner@example.com",
+  "oaiapp_route", "user-1", "my-private-words-7731", "proj-abc", "cookie-must-not-leak"];
+function assertClean(lines: Record<string, unknown>[]) {
+  const logged = JSON.stringify(lines);
+  for (const secret of FORBIDDEN) assert.ok(!logged.includes(secret), `log must not contain ${secret}: ${logged}`);
+}
+
+test("a refused ChatGPT call logs one line with what the upstream said and where the request came in; the caller's bytes are unchanged", async () => {
+  await signIn();
+  answer = () => new Response(JSON.stringify({ error: { code: "unsupported_country_region_territory", type: "request_forbidden",
+    param: null, message: "Country, region, or territory not supported" } }), { status: 403,
+    headers: { "x-request-id": "req_region", "cf-ray": "8f00aa-SIN", "set-cookie": "__cf_bm=cookie-must-not-leak" } });
+  let reply!: Response;
+  const lines = await failureLines(async () => { reply = await postFrom({ colo: "SIN", country: "SG" },
+    { model: "chatgpt/gpt-test", stream: true, messages: [{ role: "user", content: PROMPT }] }); });
+  assert.equal(reply.status, 403);
+  assert.equal(reply.headers.get("x-request-id"), "req_region");
+  assert.equal(await reply.text(), '{"error":{"message":"ChatGPT refused the request. It can be a region or policy restriction on where this Worker '
+    + 'connects from. (Country, region, or territory not supported)","type":"invalid_request_error","code":"unsupported_country_region_territory",'
+    + '"param":null,"request_id":"req_region"}}');
+  assert.deepEqual(lines, [{ provider: "chatgpt", model: "gpt-test", stage: "response", status: 403,
+    code: "unsupported_country_region_territory", type: "request_forbidden", message_hint: "region", message_chars: 43,
+    request_id: "req_region", cf_ray: "8f00aa-SIN", round: 0, sends: 1, colo: "SIN", country: "SG" }]);
+  assertClean(lines);
+});
+
+test("upstream text never reaches the log, however short or well known its code; only its kind and length do", async () => {
+  await signIn();
+  answer = () => new Response(JSON.stringify({ error: { code: "invalid_value", type: "invalid_request_error", param: "input[0].content",
+    message: `Invalid value '${PROMPT}' for account 0123456789abcdef0123456789abcdef` } }), { status: 400 });
+  let lines = await failureLines(async () => { assert.equal((await chat({ stream: false })).status, 400); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].message, undefined);
+  assert.equal(lines[0].message_hint, "invalid_request");
+  assert.equal(lines[0].param, "input[0].content");
+  assertClean(lines);
+
+  // A relay that puts prose into code/type/param gets "[unrecognized]", not its words.
+  answer = () => new Response(JSON.stringify({ error: { code: `bad ${PROMPT}`, type: "sk-proj-abc_def_ghijklmnopqrstuvwx", param: "a".repeat(90) } }), { status: 400 });
+  lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
+  assert.equal(lines[0].code, "[unrecognized]");
+  assert.equal(lines[0].type, "[unrecognized]");
+  assert.equal(lines[0].param, "[unrecognized]");
+  assertClean(lines);
+
+  // OpenAI's own rate-limit sentence names the organization and project; none of it is logged.
+  const sentence = "Rate limit reached for gpt-4o in organization org-AbCdEfGhIjKlMnOpQrStUvWx on tokens per min (TPM): "
+    + "Limit 30000, Used 28000, Requested 5000. Please try again in 6s. Visit https://platform.openai.com/account/rate-limits to learn more.";
+  answer = () => new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", type: "tokens", param: null, message: sentence } }), { status: 429 });
+  lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
+  assert.deepEqual(lines, [{ provider: "chatgpt", model: "gpt-test", stage: "response", status: 429, code: "rate_limit_exceeded",
+    type: "tokens", message_hint: "rate_limit", message_chars: sentence.length, round: 0, sends: 1 }]);
+  assert.ok(!JSON.stringify(lines).includes("org-"));
+  assertClean(lines);
+});
+
+test("a 401 that survives the refresh logs both sends and no text; a missing sign-in logs the auth stage", async () => {
+  await signIn({ refreshedAgo: 3600_000 });
+  answer = () => new Response(JSON.stringify({ error: { code: "subscription_sharing_invalid_user", message: "token access-live rejected" } }), { status: 401 });
+  let lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].status, 401);
+  assert.equal(lines[0].sends, 2);
+  assert.equal(lines[0].message, undefined, "a 401's wording can echo the credential");
+  assert.ok(!("colo" in lines[0]), "no request.cf, no location");
+  assertClean(lines);
+
+  sqlite.prepare("UPDATE chatgpt_connection SET status = 'needs_login'").run();
+  lines = await failureLines(async () => { assert.equal((await chat({ stream: false })).status, 503); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "auth");
+  assert.equal(lines[0].code, "chatgpt_needs_login");
+  assertClean(lines);
+});
+
+test("a refusal after a learning retry is logged with its round", async () => {
+  await signIn();
+  answer = (_body, _headers, nth) => nth === 1
+    ? new Response(JSON.stringify({ error: { code: "subscription_sharing_unsupported_capability", param: "reasoning", message: "no" } }), { status: 400 })
+    : new Response(JSON.stringify({ error: { code: "subscription_sharing_usage_unavailable", message: "Usage is unavailable." } }), { status: 503 });
+  const lines = await failureLines(async () => { assert.equal((await chat({ stream: false, reasoning_effort: "high" })).status, 503); });
+  assert.equal(lines.length, 1, "the learned 400 is not a failure to the caller");
+  assert.equal(lines[0].round, 1);
+  assert.equal(lines[0].sends, 1);
+  assert.equal(lines[0].message_hint, "unavailable");
+});
+
+test("a failure before the first content event and a network error are logged; a caller hanging up is not", async () => {
+  await signIn();
+  answer = () => sseResponse([{ type: "response.created", response: { id: "r" } },
+    { type: "response.failed", response: { status: "failed", error: { code: "subscription_sharing_usage_unavailable", message: "meter down" } } }]);
+  let lines = await failureLines(async () => { assert.equal((await chat({ stream: true })).status, 503); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "stream");
+  assert.equal(lines[0].code, "subscription_sharing_usage_unavailable");
+  assert.equal(lines[0].request_id, "req_test");
+
+  answer = () => { throw new TypeError("fetch failed"); };
+  lines = await failureLines(async () => { assert.equal((await chat({ stream: false })).status, 502); });
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].stage, "network");
+  assert.equal(lines[0].code, "TypeError");
+  assert.equal(lines[0].message_hint, "network");
+
+  answer = () => { throw new Error(`D1 said no about ${PROMPT}`); };
+  lines = await failureLines(async () => { await (await chat({ stream: false })).text(); });
+  assert.equal(lines[0].stage, "internal");
+  assertClean(lines);
+
+  const hangUp = new AbortController();
+  answer = () => { hangUp.abort(); throw new DOMException("aborted", "AbortError"); };
+  lines = await failureLines(async () => {
+    const request = new Request("https://aelios.test/v1/chat/completions", { method: "POST", signal: hangUp.signal,
+      headers: { authorization: "Bearer owner-key", "content-type": "application/json" },
+      body: JSON.stringify({ model: "chatgpt/gpt-test", messages: [{ role: "user", content: "hi" }] }) });
+    await worker.fetch(request, env, ctx).catch(() => undefined);
+  });
+  assert.equal(lines.length, 0, "the client went away; nothing failed upstream");
+});
+
+test("a non-OK answer from the CF upstream is logged after it is returned, and passed on byte for byte", async () => {
+  const original = globalThis.fetch;
+  const refusal = JSON.stringify({ error: { code: "rate_limited", type: "rate_limit_error", message: `Rate limit reached ${PROMPT}` } });
+  globalThis.fetch = async (input: any, init: any) => String(input).includes("upstream.test") && !String(input).endsWith("/models")
+    ? new Response(refusal, { status: 429, headers: { "content-type": "application/json", "cf-aig-log-id": "log_1", "cf-ray": "8f00bb-HKG" } })
+    : original(input, init);
+  try {
+    let reply!: Response;
+    const lines = await failureLines(async () => { reply = await postFrom({ colo: "HKG", country: "HK" },
+      { model: "openai/gpt-4o", messages: [{ role: "user", content: "hi" }] }); });
+    assert.equal(reply.status, 429);
+    assert.equal(await reply.text(), refusal);
+    assert.deepEqual(lines, [{ provider: "openai", model: "openai/gpt-4o", stage: "response", status: 429, code: "rate_limited",
+      type: "rate_limit_error", message_hint: "rate_limit", message_chars: `Rate limit reached ${PROMPT}`.length, cf_ray: "8f00bb-HKG",
+      aig_log_id: "log_1", colo: "HKG", country: "HK" }]);
+    assertClean(lines);
+  } finally { globalThis.fetch = original; }
+});
+
+test("a background model call that fails is logged with what the upstream said, and the caller gets the same answer", async () => {
+  const refusal = JSON.stringify({ errors: [{ code: 2003, message: `Rate limited while reading ${PROMPT}` }] });
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(refusal, { status: 429, headers: { "cf-aig-log-id": "log_bg" } });
+  try {
+    let reply!: Response;
+    const lines = await failureLines(async () => {
+      reply = await callOpenAICompat({ ...env, AI: undefined, AI_GATEWAY_BASE_URL: "https://gateway.test/v1/acct/gw" },
+        { model: "openai/gpt-4o", messages: [{ role: "user", content: PROMPT }] } as any);
+    });
+    assert.equal(reply.status, 429);
+    assert.equal(await reply.text(), refusal);
+    assert.deepEqual(lines, [{ provider: "ai-gateway", model: "openai/gpt-4o", stage: "response", status: 429, code: "2003",
+      message_hint: "rate_limit", message_chars: `Rate limited while reading ${PROMPT}`.length, aig_log_id: "log_bg" }]);
+  } finally { globalThis.fetch = original; }
+});

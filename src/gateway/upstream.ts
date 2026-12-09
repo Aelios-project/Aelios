@@ -11,6 +11,7 @@ import { MODEL_PREFIX, RESPONSES_URL } from "../chatgpt/client";
 import { callChatGptUpstream } from "../chatgpt/upstream";
 import { toChatGptRequest } from "../chatgpt/toResponses";
 import { sha256Hex } from "../utils/hash";
+import { logFailedResponse, requestOrigin } from "../utils/upstreamLog";
 
 export { forgetRejectedThoughtSignatures, rejectedThoughtSignatures } from "./gemini-signatures";
 
@@ -351,6 +352,12 @@ function preStrippedToolFields(env: Env): string[] {
   return usable;
 }
 
+/** The failure log line for a non-OK answer from AI Gateway, a relay or Gemini; the response itself is passed on untouched. */
+function logGatewayFailure(response: Response, provider: string, model: string, original: Request, ctx?: ExecutionContext): Promise<void> {
+  return logFailedResponse(response, { provider, model, origin: requestOrigin(original) },
+    ctx ? promise => ctx.waitUntil(promise) : undefined);
+}
+
 export async function callGatewayUpstream(env: Env, protocol: Protocol, original: Request,
   prepared: PreparedRequest, payload: Body, ctx?: ExecutionContext, recall = ""): Promise<Response> {
   let { route } = prepared;
@@ -368,14 +375,17 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
     const sessionId = prepared.chatgptScope && typeof hint === "string" && hint.trim()
       ? await sha256Hex(JSON.stringify([prepared.chatgptScope, hint])) : undefined;
     return callChatGptUpstream(env, protocol, original.signal,
-      { model: route.model, requestedModel: prepared.requestedModel, removed: prepared.removed, sessionId, recall }, body,
+      { model: route.model, requestedModel: prepared.requestedModel, removed: prepared.removed, sessionId, recall,
+        origin: requestOrigin(original) }, body,
       ctx ? promise => ctx.waitUntil(promise) : undefined);
   }
   if (route.transport === "google-native") {
-    return callGeminiNativeUpstream(env, route.url, headers, body, {
+    const answered = await callGeminiNativeUpstream(env, route.url, headers, body, {
       nativeModel: route.model, requestedModel: prepared.requestedModel, stream: body.stream === true,
       extras: prepared.geminiExtras, signal: original.signal
     });
+    await logGatewayFailure(answered, "google-ai-studio", route.model, original, ctx);
+    return answered;
   }
   const learned = rejectedToolFields.get(route.url);
   if (learned) for (const field of learned) stripToolField(body, field);
@@ -458,5 +468,6 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
       response = await send();
     }
   }
+  await logGatewayFailure(response, providerOf(prepared.requestedModel) || "upstream", route.model, original, ctx);
   return response;
 }
