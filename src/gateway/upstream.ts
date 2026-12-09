@@ -11,7 +11,7 @@ import { MODEL_PREFIX, RESPONSES_URL } from "../chatgpt/client";
 import { callChatGptUpstream } from "../chatgpt/upstream";
 import { toChatGptRequest } from "../chatgpt/toResponses";
 import { sha256Hex } from "../utils/hash";
-import { logUpstreamFailure, readUpstreamError, requestOrigin, upstreamIds } from "../utils/upstreamLog";
+import { logFailedResponse, requestOrigin } from "../utils/upstreamLog";
 
 export { forgetRejectedThoughtSignatures, rejectedThoughtSignatures } from "./gemini-signatures";
 
@@ -353,10 +353,9 @@ function preStrippedToolFields(env: Env): string[] {
 }
 
 /** The failure log line for a non-OK answer from AI Gateway, a relay or Gemini; the response itself is passed on untouched. */
-async function logGatewayFailure(response: Response, provider: string, model: string, original: Request): Promise<void> {
-  if (response.ok) return;
-  logUpstreamFailure({ provider: response.headers.get("cf-aig-provider") || provider, model, stage: "response",
-    status: response.status, ...await readUpstreamError(response), ...upstreamIds(response.headers), origin: requestOrigin(original) });
+function logGatewayFailure(response: Response, provider: string, model: string, original: Request, ctx?: ExecutionContext): Promise<void> {
+  return logFailedResponse(response, { provider, model, origin: requestOrigin(original) },
+    ctx ? promise => ctx.waitUntil(promise) : undefined);
 }
 
 export async function callGatewayUpstream(env: Env, protocol: Protocol, original: Request,
@@ -385,7 +384,7 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
       nativeModel: route.model, requestedModel: prepared.requestedModel, stream: body.stream === true,
       extras: prepared.geminiExtras, signal: original.signal
     });
-    await logGatewayFailure(answered, "google-ai-studio", route.model, original);
+    await logGatewayFailure(answered, "google-ai-studio", route.model, original, ctx);
     return answered;
   }
   const learned = rejectedToolFields.get(route.url);
@@ -469,6 +468,6 @@ export async function callGatewayUpstream(env: Env, protocol: Protocol, original
       response = await send();
     }
   }
-  await logGatewayFailure(response, providerOf(prepared.requestedModel) || "upstream", route.model, original);
+  await logGatewayFailure(response, providerOf(prepared.requestedModel) || "upstream", route.model, original, ctx);
   return response;
 }

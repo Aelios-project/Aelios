@@ -55,6 +55,13 @@ function authFailure(error: ChatGptAuthError, protocol: Protocol): Response {
   return Response.json(body, { status: error.status, headers: noStore });
 }
 
+/** What fetch throws when the call cannot be made or runs out of time; D1, decryption and parsing errors are not this. */
+function isNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
+  return error.name === "TypeError" && /fetch|network|connect|socket|dns|reset/i.test(error.message);
+}
+
 /** The failure log line for this route; the caller's response is built separately and is not changed by it. */
 function logFailure(target: ChatGptTarget, failure: ApiFailure, stage: "response" | "stream", round: number, sends?: number,
     cfRay?: string | null): void {
@@ -105,10 +112,13 @@ export async function callChatGptUpstream(env: Env, protocol: Protocol, signal: 
         code: `chatgpt_${error.kind}`, message: error.message, round, sends: trace.sends, origin: target.origin });
       return authFailure(error, protocol);
     }
-    // Network failure, timeout or the caller hanging up: logged here, then handled by the caller as before.
-    logUpstreamFailure({ provider: "chatgpt", model: target.model, stage: "network",
-      code: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : String(error),
-      round, sends: trace.sends, origin: target.origin });
+    // The caller hanging up is not a failure worth a line. Anything else is logged (kind only, never the text) and
+    // then handled by the caller as before.
+    if (!signal?.aborted) {
+      logUpstreamFailure({ provider: "chatgpt", model: target.model, stage: isNetworkError(error) ? "network" : "internal",
+        code: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : String(error),
+        round, sends: trace.sends, origin: target.origin });
+    }
     throw error;
   }
   if (!upstream?.body) {
