@@ -56,7 +56,8 @@ Aelios 负责身份识别、单轮记忆召回与对话记录，客户端工具�
 
 - 该线路直接请求 `https://api.openai.com/v1/responses`（强制 `store: false`、`stream: true`），绕过 Cloudflare AI Gateway 与 `CLOUDFLARE_API_TOKEN`。
 - Chat Completions、Anthropic Messages 与 Responses 客户端均可使用。前两种协议在网关内双向转换为 Responses（包含工具调用与思考摘要），随后按常规主模型完成召回与记录。
-- 托管工具（图片生成、文件搜索、代码解释器、远端 MCP）、`previous_response_id`、`n > 1` 与音频输入会在发出前返回 `400`，函数工具与联网搜索正常支持。
+- 托管工具（文件搜索、代码解释器、远端 MCP）、`previous_response_id`、`n > 1` 与音频输入会在发出前返回 `400`，函数工具与联网搜索正常支持。
+- 图片生成（`image_generation`）照传给上游，由套餐决定接不接（OpenAI 的预览限制里写着不支持；被拒时把上游的 `400` 原样交给客户端，`tools` 不会被丢掉重试）。接了时，Chat Completions 的流式 chunk 在 `delta.images`、非流式在 `message.images` 里带 `[{ type: "image_url", image_url: { url: "data:image/<格式>;base64,…" } }]`（OpenRouter 的写法），只给完成的图，不给 `partial_image`；记录与召回不含图片数据。Responses 客户端原样拿到 `image_generation_call`；Anthropic Messages 协议仍只接自定义工具与联网搜索。
 - 首条内容事件之前的上游失败返回真实 HTTP 状态码，流开始后的错误以流内 error 事件传递。
 - 会话缓存亲和度读取 `x-aelios-session-id`（兼容 Codex 的 `session-id`），两者均缺失时读取请求体中的 `prompt_cache_key`，与已认证的记忆空间和助手代号哈希后同时写入上游 `session-id` 与 `prompt_cache_key`。
 

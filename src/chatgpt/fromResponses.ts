@@ -67,13 +67,26 @@ function summaryText(item: Body): string {
 const toolArguments = (item: Body): string =>
   typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {});
 
+/**
+ * A finished image_generation call as the picture chat callers read: `{ type: "image_url", image_url: { url } }` with
+ * a data URL, the shape OpenRouter puts in `images` on a chat message or chunk. null until it has its result.
+ */
+export function chatImage(item: Body): Body | null {
+  if (item.type !== "image_generation_call" || typeof item.result !== "string" || !item.result) return null;
+  const format = typeof item.output_format === "string" && /^(png|jpeg|webp)$/.test(item.output_format) ? item.output_format : "png";
+  return { type: "image_url", image_url: { url: `data:image/${format};base64,${item.result}` } };
+}
+
 /** A finished Responses object as one chat.completion. */
 export function chatCompletionFromResponse(response: Body, model: string): Body {
   let content = "";
   const reasoning: string[] = [];
   const toolCalls: Body[] = [];
+  const images: Body[] = [];
   for (const item of Array.isArray(response.output) ? response.output : []) {
     if (!object(item)) continue;
+    const image = chatImage(item);
+    if (image) images.push(image);
     if (item.type === "message") {
       for (const part of Array.isArray(item.content) ? item.content : []) {
         if (!object(part)) continue;
@@ -90,6 +103,7 @@ export function chatCompletionFromResponse(response: Body, model: string): Body 
   const message: Body = { role: "assistant", content: content || (toolCalls.length ? null : "") };
   if (reasoning.length) message.reasoning_content = reasoning.join("\n\n");
   if (toolCalls.length) message.tool_calls = toolCalls;
+  if (images.length) message.images = images;
   const usage = chatUsage(response.usage);
   return {
     id: `chatcmpl-${String(response.id || crypto.randomUUID()).replace(/^resp_/, "")}`,
@@ -180,6 +194,9 @@ export class ChatStreamTranslator {
       }
     } else if (type === "response.reasoning_summary_part.added") {
       if (this.reasoningSeen && Number(event.summary_index) > 0) out.push(this.chunk({ reasoning_content: "\n\n" }));
+    } else if (type === "response.output_item.done" && object(event.item) && event.item.type === "image_generation_call") {
+      const image = chatImage(event.item);
+      if (image) { this.start(out); out.push(this.chunk({ images: [image] })); }
     } else if (type === "response.output_item.added" || type === "response.output_item.done") {
       if (object(event.item) && event.item.type === "function_call") {
         const tool = this.toolAt(event, true) as Tool;
@@ -224,6 +241,9 @@ export class ChatStreamTranslator {
       } else if (item.type === "reasoning") {
         const text = summaryText(item);
         if (text) { this.start(out); out.push(this.chunk({ reasoning_content: text })); }
+      } else if (chatImage(item)) {
+        this.start(out);
+        out.push(this.chunk({ images: [chatImage(item)] }));
       } else if (item.type === "function_call") {
         this.flush({ index: this.nextTool++, callId: String(item.call_id || item.id || ""), name: String(item.name || ""),
           args: toolArguments(item), opened: false, sentArgs: 0 }, out, true);
