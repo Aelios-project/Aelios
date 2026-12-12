@@ -33,7 +33,8 @@ import { DREAM_BACKGROUND_BUDGET_MS } from "./dream/nightly";
 import { DREAM_MODEL_TIMEOUT_MS } from "./dream/modelCall";
 import { loadSpeakersForNamespace } from "./speakers";
 
-const MAX_QUEUE_DELAY_SECONDS = 86_400;
+// Cloudflare Queues caps delaySeconds at 12 hours.
+const MAX_QUEUE_DELAY_SECONDS = 43_200;
 const LEASE_WAKEUP_BUFFER_SECONDS = 5;
 
 interface DiaryDate {

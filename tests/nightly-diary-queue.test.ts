@@ -306,6 +306,54 @@ test("a lost recovery send leaves the same job available to the next sweep", asy
   assert.deepEqual(takeDiaryMessages(sent), [job]);
 });
 
+test("recovery leaves jobs started over 48 hours ago to the stale timeout, which starts a clean job", async t => {
+  let calls = 0;
+  const { env, sqlite, sent } = fixture(t, prompt => { calls += 1; return groundedReply(prompt); });
+  env.DIARY_SEGMENT_MESSAGES = "10";
+  seedMessages(sqlite, "default", DATE, 15);
+  await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "manual" });
+  const [first] = takeDiaryMessages(sent.splice(0));
+  await runDiaryJob(env, first);
+  assert.equal(calls, 2);
+  assert.ok(await claimDiaryJobLease(env.DB, { id: first.jobId, leaseToken: "stopped", stage: "merge" }));
+  const started = new Date(Date.now() - 49 * 60 * 60_000).toISOString();
+  sqlite.prepare("UPDATE diary_jobs SET started_at=?, updated_at='2000-01-01', lease_until='2000-01-01' WHERE id=?")
+    .run(started, first.jobId);
+  const row = sqlite.prepare("SELECT * FROM diary_jobs WHERE id=?");
+  const before = { ...row.get(first.jobId) };
+  sent.length = 0;
+  assert.deepEqual(await recoverExpiredDiaryJobs(env), { scanned: 0, requeued: 0, skippedDisabled: 0 });
+  env.ENABLE_DIARY_WRITER = "false";
+  assert.deepEqual(await recoverExpiredDiaryJobs(env, { namespace: "default", limit: 50 }),
+    { scanned: 0, requeued: 0, skippedDisabled: 0 });
+  delete env.ENABLE_DIARY_WRITER;
+  assert.deepEqual(sent, []);
+  assert.deepEqual({ ...row.get(first.jobId) }, before);
+  assert.equal(calls, 2);
+
+  const next = await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "backfill" });
+  assert.ok(next.ok && !next.alreadyActive && next.jobId !== first.jobId);
+  assert.deepEqual({ ...sqlite.prepare("SELECT phase, status, reason, lease_token, segment_notes_json FROM diary_jobs WHERE id=?")
+    .get(first.jobId) }, { phase: "done", status: "error", reason: "stale_timeout", lease_token: null, segment_notes_json: null });
+  assert.deepEqual(takeDiaryMessages(sent).map(job => [job.jobId, job.stage]), [[next.jobId, "segment"]]);
+  assert.deepEqual({ ...sqlite.prepare("SELECT phase, status, completed_segments, segment_notes_json FROM diary_jobs WHERE id=?")
+    .get(next.jobId) }, { phase: "queued", status: "queued", completed_segments: 0, segment_notes_json: null });
+});
+
+test("a wakeup for a lease far in the future is clamped to the 12-hour queue delay limit", async t => {
+  const { env, sqlite, sent } = fixture(t);
+  await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "manual" });
+  const [job] = takeDiaryMessages(sent.splice(0));
+  assert.ok(await claimDiaryJobLease(env.DB, { id: job.jobId, leaseToken: "stopped", stage: "segment" }));
+  sqlite.prepare("UPDATE diary_jobs SET lease_until='2999-01-01T00:00:00.000Z' WHERE id=?").run(job.jobId);
+  const delays: (number | undefined)[] = [];
+  env.MEMORY_QUEUE = { async send(_body: QueueMessage, options?: QueueSendOptions) {
+    delays.push(options?.delaySeconds);
+  } } as unknown as Env["MEMORY_QUEUE"];
+  await runDiaryJob(env, job);
+  assert.deepEqual(delays, [43_200]);
+});
+
 for (const entry of ["queue delivery", "expired lease sweep"]) {
   test(`disabling the diary writer before merge prevents model calls on ${entry}`, async t => {
     let calls = 0;

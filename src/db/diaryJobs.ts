@@ -7,6 +7,8 @@ export type DiaryJobTrigger = "cron" | "manual" | "backfill";
 
 export const DIARY_JOB_STALE_MS = 20 * 60_000;
 const DIARY_JOB_UNLEASED_RECOVER_MS = 5 * 60_000;
+// Recovery only resumes recent jobs; older stuck jobs are left to stale_timeout so they cannot loop or rewrite old diaries.
+const DIARY_JOB_RECOVERY_MAX_AGE_MS = 48 * 60 * 60_000;
 const DIARY_JOB_LEASE_MS = 16 * 60_000;
 const ACTIVE = "status IN ('queued', 'running')";
 const CLEAR_LEASE = "lease_token=NULL, lease_until=NULL";
@@ -144,7 +146,12 @@ export async function clearDiaryJobWakeup(db: D1Database, id: string, reservatio
 }
 
 const RECOVERABLE = `${ACTIVE} AND phase<>'done' AND ((lease_until IS NOT NULL AND lease_until<=?)
-  OR (lease_until IS NULL AND updated_at<=?))`;
+  OR (lease_until IS NULL AND updated_at<=?)) AND started_at>?`;
+
+function recoverableBindings(now: number): string[] {
+  return [new Date(now).toISOString(), new Date(now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString(),
+    new Date(now - DIARY_JOB_RECOVERY_MAX_AGE_MS).toISOString()];
+}
 
 export async function listRecoverableDiaryJobs(db: D1Database, input: {
   namespace?: string; limit?: number; now?: number;
@@ -154,7 +161,7 @@ export async function listRecoverableDiaryJobs(db: D1Database, input: {
   const limit = Math.min(Math.max(Math.floor(input.limit ?? 20), 1), 50);
   const { results } = await db.prepare(`SELECT * FROM diary_jobs WHERE ${RECOVERABLE}
     ${scope.length ? "AND namespace=?" : ""} ORDER BY updated_at, id LIMIT ?`)
-    .bind(new Date(now).toISOString(), new Date(now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString(), ...scope, limit)
+    .bind(...recoverableBindings(now), ...scope, limit)
     .all<DiaryJobRow>();
   return results;
 }
@@ -162,11 +169,9 @@ export async function listRecoverableDiaryJobs(db: D1Database, input: {
 export async function requeueExpiredDiaryJob(db: D1Database, input: {
   id: string; expectedUpdatedAt: string; now: number;
 }): Promise<boolean> {
-  const now = new Date(input.now).toISOString();
-  const cutoff = new Date(input.now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString();
   const result = await db.prepare(`UPDATE diary_jobs SET status='queued', ${CLEAR_LEASE}, updated_at=?
     WHERE id=? AND updated_at=? AND ${RECOVERABLE}`)
-    .bind(now, input.id, input.expectedUpdatedAt, now, cutoff).run();
+    .bind(new Date(input.now).toISOString(), input.id, input.expectedUpdatedAt, ...recoverableBindings(input.now)).run();
   return result.meta.changes === 1;
 }
 
