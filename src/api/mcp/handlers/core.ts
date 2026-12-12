@@ -28,6 +28,8 @@ import { getIsoWeekLabelForDateLabel } from "../../../memory/weeklyRollup";
 import { traceMemorySource } from "../../../memory/memorySource";
 import { getYesterdayDateLabel } from "../../../memory/dreamDates";
 import type { Env, KeyProfile } from "../../../types";
+import { redactMemorySecrets } from "../../../utils/redact";
+import { cleanMessageText } from "../../../utils/sanitize";
 import { formatDateLabel } from "../../../utils/time";
 import {
   readMessages,
@@ -77,7 +79,8 @@ async function callNotebook(
     return textToolResult({ data: { name, deleted: true } });
   }
 
-  const content = readString(args.content);
+  const raw = readString(args.content);
+  const content = raw && redactMemorySecrets(cleanMessageText(raw, "memory")).trim();
   if (!content) return toolError("content is required");
   const write = action === "write" ? writeNotebookPage : appendNotebookPage;
   const { page, created } = await write(db, { namespace, name, content });
@@ -126,8 +129,10 @@ export async function handleCoreTool(
     const namespace = resolveNamespace(profile, args.namespace);
     try {
       if (action === "read") return textToolResult({ data: await readHandoff(env.DB, namespace), writing_guide: HANDOFF_GUIDE });
+      const content = action === "delete" ? null : validateHandoff(typeof args.content === "string"
+        ? redactMemorySecrets(cleanMessageText(args.content, "memory")) : args.content);
       return textToolResult({ data: await writeHandoff(env.DB, {
-        namespace, content: action === "delete" ? null : validateHandoff(args.content),
+        namespace, content,
         expectedRevision: handoffRevision(args.expected_revision), source: "mcp"
       }) });
     } catch (error) {
