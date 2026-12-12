@@ -42,6 +42,7 @@ import { handleModelCatalog, handleModelTest, handleModels } from "./api/models"
 import { handleRelationsGraph } from "./api/relations";
 import { getTargetDigestDateLabel } from "./memory/dreamDates";
 import { readDreamTimeZone } from "./memory/dreamEnv";
+import { recoverExpiredDiaryJobs } from "./memory/diaryJobs";
 import { runNightlyNamespace } from "./memory/dream/nightly";
 import { runGithubDailyTrigger } from "./memory/dream/rollupPhase";
 import { handleQueueMessage } from "./queue/consumer";
@@ -277,6 +278,7 @@ export default {
     }
 
     ctx.waitUntil(keepChatGptAlive(deployed));
+    ctx.waitUntil(recoverExpiredDiaryJobs(env).catch((error) => console.error("scheduled diary recovery failed", error)));
     if (env.CHAT_ARCHIVE_RETENTION_DAYS) {
       ctx.waitUntil(pruneChatArchive(env.DB, env.CHAT_ARCHIVE_RETENTION_DAYS).catch((error) =>
         console.error("chat archive retention failed", error)

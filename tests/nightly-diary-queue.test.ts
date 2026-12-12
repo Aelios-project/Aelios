@@ -3,12 +3,13 @@ import { timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { handleDiaryAdmin, handleDiaryRewriteAdmin } from "../src/api/admin/handlers";
+import { claimDiaryJobLease } from "../src/db/diaryJobs";
 import { readDreamFollowup, recordDreamFollowup } from "../src/db/dreamFollowup";
 import { searchMemoriesByText } from "../src/db/memories";
 import { getDailyLog, upsertDailyLog } from "../src/db/v2/logs";
 import { invalidateSettingsCache } from "../src/gateway/config";
 import worker from "../src/index";
-import { enqueueDiaryJob, runDiaryJob } from "../src/memory/diaryJobs";
+import { enqueueDiaryJob, recoverExpiredDiaryJobs, runDiaryJob } from "../src/memory/diaryJobs";
 import { DreamModelTimeoutError } from "../src/memory/dream/modelCall";
 import { runMonthlyMemoryReview } from "../src/memory/dream/monthlyReview";
 import { runNightlyNamespace } from "../src/memory/dream/nightly";
@@ -187,6 +188,151 @@ test("failed merge handoff can resume directly from the segment checkpoint", asy
   assert.equal(segmentCalls, 2);
   assert.equal((await getDailyLog(env.DB, { namespace: "default", date: DATE }))?.title, JOURNAL);
 });
+
+test("early redelivery schedules a single wakeup and resumes a crashed consumer from its checkpoint", async t => {
+  let calls = 0;
+  const { env, sqlite, sent } = fixture(t, prompt => { calls += 1; return groundedReply(prompt); });
+  env.DIARY_SEGMENT_MESSAGES = "10";
+  seedMessages(sqlite, "default", DATE, 15);
+  await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "manual" });
+  const [first] = takeDiaryMessages(sent);
+  await runDiaryJob(env, first, { deadlineAt: Date.now() + 180_000 });
+  assert.equal(calls, 1);
+  const [continuation] = takeDiaryMessages(sent.splice(1));
+  assert.equal(continuation.stage, "segment");
+  assert.ok(await claimDiaryJobLease(env.DB, { id: first.jobId, leaseToken: "stopped", stage: "segment" }));
+  const wakeups: { body: QueueMessage; delay?: number }[] = [];
+  const queue = env.MEMORY_QUEUE;
+  env.MEMORY_QUEUE = { async send(body: QueueMessage, options?: QueueSendOptions) {
+    wakeups.push({ body, delay: options?.delaySeconds });
+  } } as unknown as Env["MEMORY_QUEUE"];
+  let ack = 0;
+  let retry = 0;
+  const deliver = (body: QueueMessage) => worker.queue({ messages: [{ body, attempts: 2,
+    ack() { ack += 1; }, retry() { retry += 1; } }] } as unknown as MessageBatch<QueueMessage>, env);
+  await deliver(continuation);
+  await deliver(continuation);
+  assert.equal(wakeups.length, 1);
+  assert.ok((wakeups[0].delay ?? 0) >= 16 * 60);
+  assert.deepEqual([ack, retry, calls], [2, 0, 1]);
+  sqlite.prepare("UPDATE processing_cursors SET updated_at='2000-01-01' WHERE name=?").run(`diary_wakeup:${first.jobId}`);
+  await deliver(continuation);
+  assert.equal(wakeups.length, 2);
+  sqlite.prepare("UPDATE diary_jobs SET lease_until='2000-01-01' WHERE id=?").run(first.jobId);
+  env.MEMORY_QUEUE = queue;
+  await deliver(wakeups[0].body);
+  assert.equal(calls, 2, "the completed first segment is reused");
+  const merge = takeDiaryMessages(sent).at(-1);
+  assert.equal(merge?.stage, "merge");
+  await deliver(merge);
+  await deliver(wakeups[1].body);
+  assert.deepEqual([ack, retry, calls], [6, 0, 3]);
+  assert.equal((await getDailyLog(env.DB, { namespace: "default", date: DATE }))?.title, JOURNAL);
+  assert.equal(sqlite.prepare("SELECT value FROM processing_cursors WHERE name=?").get(`diary_wakeup:${first.jobId}`), undefined);
+});
+
+test("nightly requeues an expired merge under its original id and keeps its checkpoint", async t => {
+  let calls = 0;
+  const { env, sqlite, sent } = fixture(t, prompt => { calls += 1; return groundedReply(prompt); });
+  const date = getTargetDigestDateLabel("UTC");
+  env.DIARY_SEGMENT_MESSAGES = "10";
+  seedMessages(sqlite, "default", date, 15);
+  await enqueueDiaryJob(env, { namespace: "default", dateLabel: date, trigger: "cron" });
+  const [first] = takeDiaryMessages(sent.splice(0));
+  await runDiaryJob(env, first);
+  assert.equal(calls, 2);
+  assert.ok(await claimDiaryJobLease(env.DB, { id: first.jobId, leaseToken: "stopped", stage: "merge" }));
+  const row = sqlite.prepare("SELECT phase, status, segment_notes_json FROM diary_jobs WHERE id=?");
+  const notes = row.get(first.jobId)?.segment_notes_json;
+  sqlite.prepare("UPDATE diary_jobs SET updated_at='2000-01-01', lease_until='2000-01-01' WHERE id=?").run(first.jobId);
+  sent.length = 0;
+  await runNightlyNamespace(env, { type: "nightly_namespace", namespace: "default", dateLabel: date });
+  const jobs = takeDiaryMessages(sent);
+  assert.deepEqual(jobs.map(job => [job.jobId, job.stage]), [[first.jobId, "merge"]]);
+  assert.deepEqual({ ...row.get(first.jobId) }, { phase: "merging", status: "queued", segment_notes_json: notes });
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 0);
+  await handleQueueMessage(jobs[0], env);
+  assert.equal(calls, 3);
+  assert.equal((await getDailyLog(env.DB, { namespace: "default", date }))?.title, JOURNAL);
+});
+
+test("a failed nightly recovery send leaves the checkpoint active and the same job retryable", async t => {
+  let calls = 0;
+  const { env, sqlite, sent } = fixture(t, prompt => { calls += 1; return groundedReply(prompt); });
+  const date = getTargetDigestDateLabel("UTC");
+  env.DIARY_SEGMENT_MESSAGES = "10";
+  seedMessages(sqlite, "default", date, 15);
+  await enqueueDiaryJob(env, { namespace: "default", dateLabel: date, trigger: "cron" });
+  const [first] = takeDiaryMessages(sent.splice(0));
+  await runDiaryJob(env, first);
+  assert.equal(calls, 2);
+  assert.ok(await claimDiaryJobLease(env.DB, { id: first.jobId, leaseToken: "stopped", stage: "merge" }));
+  const row = sqlite.prepare("SELECT phase, status, segment_notes_json FROM diary_jobs WHERE id=?");
+  const notes = row.get(first.jobId)?.segment_notes_json;
+  sqlite.prepare("UPDATE diary_jobs SET updated_at='2000-01-01', lease_until='2000-01-01' WHERE id=?").run(first.jobId);
+  sent.length = 0;
+  const queue = env.MEMORY_QUEUE;
+  const failed: QueueMessage[] = [];
+  env.MEMORY_QUEUE = { async send(message: QueueMessage) {
+    failed.push(message);
+    throw new Error("synthetic lost recovery");
+  } } as unknown as Env["MEMORY_QUEUE"];
+  await runNightlyNamespace(env, { type: "nightly_namespace", namespace: "default", dateLabel: date });
+  assert.deepEqual(failed.map(message => message.type === "diary_write" && [message.jobId, message.stage]), [[first.jobId, "merge"]]);
+  assert.deepEqual({ ...row.get(first.jobId) }, { phase: "merging", status: "queued", segment_notes_json: notes });
+  env.MEMORY_QUEUE = queue;
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 1);
+  const jobs = takeDiaryMessages(sent);
+  assert.deepEqual(jobs.map(job => [job.jobId, job.stage]), [[first.jobId, "merge"]]);
+  assert.deepEqual({ ...row.get(first.jobId) }, { phase: "merging", status: "queued", segment_notes_json: notes });
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 0);
+  await handleQueueMessage(jobs[0], env);
+  assert.equal(calls, 3);
+  assert.equal((await getDailyLog(env.DB, { namespace: "default", date }))?.title, JOURNAL);
+});
+
+test("a lost recovery send leaves the same job available to the next sweep", async t => {
+  const { env, sqlite, sent } = fixture(t);
+  const { ok } = await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "manual" });
+  assert.ok(ok);
+  const [job] = takeDiaryMessages(sent.splice(0));
+  sqlite.prepare("UPDATE diary_jobs SET updated_at='2000-01-01' WHERE id=?").run(job.jobId);
+  const queue = env.MEMORY_QUEUE;
+  env.MEMORY_QUEUE = { async send() { throw new Error("synthetic lost recovery"); } } as unknown as Env["MEMORY_QUEUE"];
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 0);
+  env.MEMORY_QUEUE = queue;
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 1);
+  assert.equal((await recoverExpiredDiaryJobs(env)).requeued, 0);
+  assert.deepEqual(takeDiaryMessages(sent), [job]);
+});
+
+for (const entry of ["queue delivery", "expired lease sweep"]) {
+  test(`disabling the diary writer before merge prevents model calls on ${entry}`, async t => {
+    let calls = 0;
+    const { env, sqlite, sent } = fixture(t, prompt => { calls += 1; return groundedReply(prompt); });
+    env.DIARY_SEGMENT_MESSAGES = "10";
+    seedMessages(sqlite, "default", DATE, 15);
+    await enqueueDiaryJob(env, { namespace: "default", dateLabel: DATE, trigger: "manual" });
+    await runDiaryJob(env, takeDiaryMessages(sent)[0]);
+    const merge = takeDiaryMessages(sent).at(-1);
+    assert.equal(merge?.stage, "merge");
+    assert.equal(calls, 2);
+    env.ENABLE_DIARY_WRITER = "false";
+    sent.length = 0;
+    if (entry === "queue delivery") await handleQueueMessage(merge, env);
+    else {
+      assert.ok(await claimDiaryJobLease(env.DB, { id: merge.jobId, leaseToken: "stopped", stage: "merge" }));
+      sqlite.prepare("UPDATE diary_jobs SET lease_until='2000-01-01' WHERE id=?").run(merge.jobId);
+      assert.equal((await recoverExpiredDiaryJobs(env)).skippedDisabled, 1);
+    }
+    assert.equal(calls, 2);
+    assert.equal(sent.length, 0);
+    assert.equal(await getDailyLog(env.DB, { namespace: "default", date: DATE }), null);
+    assert.deepEqual({ ...sqlite.prepare("SELECT phase, status, reason, segment_notes_json FROM diary_jobs WHERE id=?").get(merge.jobId) },
+      { phase: "done", status: "skipped", reason: "disabled", segment_notes_json: null });
+    assert.equal((await readDreamFollowup(env.DB, "default", DATE))?.diary?.status, "off");
+  });
+}
 
 test("nightly queues missing dates and review-only drafts within seven days, protecting their originals", async t => {
   const { env, sqlite, sent } = fixture(t);
