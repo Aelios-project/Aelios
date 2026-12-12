@@ -34,9 +34,11 @@ export interface AssembledSurface {
 }
 
 function escapeSurfaceText(text: string): string {
+  // Joiners beside ASCII can hide a delimiter; joiners inside emoji stay.
   return stripInvisibleMarkers(text)
-    .replace(/\[(?=\s*\/?\s*Aelios\s*记忆)/gi, "〔")
-    .replace(/<(?=\s*\/?\s*(?:system(?:[-_][\w-]+)?|[\w-]+[-_]reminder|hook[-_][\w-]+)(?=[\s/>]))/gi, "‹");
+    .replace(/‍(?=[\w<>/[\]-])|(?<=[\w<>/[\]-])‍/g, "")
+    .replace(/[[［【](?=\s*[/／]?\s*Aelios\s*记忆)/gi, "〔")
+    .replace(/<(?=\s*\/?\s*(?:system(?:[-_][\w-]+)?|[\w-]+[-_]reminder|hook[-_][\w-]+)(?=[\s/>]|$))/gi, "‹");
 }
 
 function truncateEntry(text: string, maxChars: number): string {

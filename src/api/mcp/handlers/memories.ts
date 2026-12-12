@@ -26,6 +26,7 @@ import {
 } from "../../../memory/vectorStore";
 import type { Env, KeyProfile } from "../../../types";
 import { newId } from "../../../utils/ids";
+import { cleanMemoryWrite } from "../../../utils/sanitize";
 import {
   readBoolean,
   readMessages,
@@ -290,7 +291,8 @@ export async function handleMemoryTool(
   if (name === "memory_pin") {
     if (!hasScope(profile, "memory:write")) return toolError("Missing memory:write scope");
     if (!isV2Enabled(env)) return toolError(`${requested} requires MEMORY_LIFECYCLE_ENABLED=true`);
-    const content = readString(args.content);
+    const raw = readString(args.content);
+    const content = raw && cleanMemoryWrite(raw);
     if (!content) return toolError("content is required");
     const precious = await createPrecious(env.DB, {
       namespace: resolveNamespace(profile, args.namespace),
@@ -303,8 +305,10 @@ export async function handleMemoryTool(
   if (name === "glossary_set") {
     if (!hasScope(profile, "memory:write")) return toolError("Missing memory:write scope");
     if (!isV2Enabled(env)) return toolError(`${requested} requires MEMORY_LIFECYCLE_ENABLED=true`);
-    const term = readString(args.term);
-    const definition = readString(args.definition);
+    const rawTerm = readString(args.term);
+    const rawDefinition = readString(args.definition);
+    const term = rawTerm && cleanMemoryWrite(rawTerm);
+    const definition = rawDefinition && cleanMemoryWrite(rawDefinition);
     if (!term) return toolError("term is required");
     if (!definition) return toolError("definition is required");
     const row = await upsertGlossary(env.DB, {
@@ -321,7 +325,8 @@ export async function handleMemoryTool(
     if (!hasScope(profile, "memory:write")) return toolError("Missing memory:write scope");
     if (!isV2Enabled(env)) return toolError("memory_upsert requires MEMORY_LIFECYCLE_ENABLED=true");
     const factKey = readString(args.fact_key);
-    const content = readString(args.content);
+    const raw = readString(args.content);
+    const content = raw && cleanMemoryWrite(raw);
     if (!factKey) return toolError("fact_key is required");
     if (!content) return toolError("content is required");
     try {

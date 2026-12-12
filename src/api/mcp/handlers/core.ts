@@ -29,7 +29,7 @@ import { traceMemorySource } from "../../../memory/memorySource";
 import { getYesterdayDateLabel } from "../../../memory/dreamDates";
 import type { Env, KeyProfile } from "../../../types";
 import { redactMemorySecrets } from "../../../utils/redact";
-import { cleanMessageText } from "../../../utils/sanitize";
+import { cleanMemoryWrite, cleanMessageText } from "../../../utils/sanitize";
 import { formatDateLabel } from "../../../utils/time";
 import {
   readMessages,
@@ -80,7 +80,7 @@ async function callNotebook(
   }
 
   const raw = readString(args.content);
-  const content = raw && redactMemorySecrets(cleanMessageText(raw, "memory")).trim();
+  const content = raw && cleanMemoryWrite(raw);
   if (!content) return toolError("content is required");
   const write = action === "write" ? writeNotebookPage : appendNotebookPage;
   const { page, created } = await write(db, { namespace, name, content });

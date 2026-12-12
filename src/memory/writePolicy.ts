@@ -2,8 +2,7 @@ import { fetchMemoriesWithLifecycleByIds, type MemoryWithLifecycle } from "../db
 import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
 import { getActiveMemoryByFactKey, insertMemoryVersion, isHandAuthorSource, supersedeMemory, type NewMemoryVersion } from "../db/v2/memories";
 import type { Env, MessageRecord } from "../types";
-import { redactMemorySecrets } from "../utils/redact";
-import { cleanMessageText } from "../utils/sanitize";
+import { cleanMemoryWrite } from "../utils/sanitize";
 import { readNumber } from "../utils/request";
 import { reviewMemoryMatches } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
@@ -162,7 +161,7 @@ async function replaceById(env: Env, input: WriteInput, id: string, judgedTarget
 }
 
 export async function writeMemory(env: Env, proposed: WriteInput): Promise<MemoryWriteResult> {
-  const content = redactMemorySecrets(cleanMessageText(proposed.content, "memory")).trim();
+  const content = cleanMemoryWrite(proposed.content);
   if (!content) throw new Error("content is required");
   if (!proposed.replaces && Array.from(content).length > MEMORY_CREATE_LIMIT) {
     throw new Error(`Memory content holds at most ${MEMORY_CREATE_LIMIT} characters.`);

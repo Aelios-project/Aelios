@@ -31,7 +31,7 @@ export function redactSecrets(text: string): string {
 
 const MEMORY_SECRET_PATTERNS = [
   /Bearer\s+[a-zA-Z0-9\-._~+/]{20,}=*/gi,
-  /sk-[a-zA-Z0-9_-]{20,}/g,
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g,
   /ghp_[a-zA-Z0-9]{20,}/g,
   /-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g,
   /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g
