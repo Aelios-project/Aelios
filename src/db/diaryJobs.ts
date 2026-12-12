@@ -6,6 +6,7 @@ export type DiaryJobPhase = "queued" | "segmenting" | "merging" | "done";
 export type DiaryJobTrigger = "cron" | "manual" | "backfill";
 
 export const DIARY_JOB_STALE_MS = 20 * 60_000;
+const DIARY_JOB_UNLEASED_RECOVER_MS = 5 * 60_000;
 const DIARY_JOB_LEASE_MS = 16 * 60_000;
 const ACTIVE = "status IN ('queued', 'running')";
 const CLEAR_LEASE = "lease_token=NULL, lease_until=NULL";
@@ -114,6 +115,70 @@ export async function listActiveDiaryJobDates(db: D1Database, namespace: string)
   return results.map(row => row.date_label);
 }
 
+function diaryWakeupCursorName(id: string): string {
+  return `diary_wakeup:${id}`;
+}
+
+export async function reserveDiaryJobWakeup(db: D1Database, input: {
+  id: string; marker: string; expiresAt: string; now: string;
+}): Promise<boolean> {
+  // The cursor timestamp is an expiry so a lost send cannot suppress all future wakeups.
+  const result = await db.prepare(`INSERT INTO processing_cursors (name, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+    WHERE value<>excluded.value OR updated_at<=?`)
+    .bind(diaryWakeupCursorName(input.id), input.marker, input.expiresAt, input.now).run();
+  return result.meta.changes === 1;
+}
+
+export function bindClearDiaryJobWakeup(db: D1Database, id: string): D1PreparedStatement {
+  return db.prepare("DELETE FROM processing_cursors WHERE name=?").bind(diaryWakeupCursorName(id));
+}
+
+export async function clearDiaryJobWakeup(db: D1Database, id: string, reservation?: {
+  marker: string; expiresAt: string;
+}): Promise<void> {
+  await (reservation
+    ? db.prepare("DELETE FROM processing_cursors WHERE name=? AND value=? AND updated_at=?")
+      .bind(diaryWakeupCursorName(id), reservation.marker, reservation.expiresAt)
+    : bindClearDiaryJobWakeup(db, id)).run();
+}
+
+const RECOVERABLE = `${ACTIVE} AND phase<>'done' AND ((lease_until IS NOT NULL AND lease_until<=?)
+  OR (lease_until IS NULL AND updated_at<=?))`;
+
+export async function listRecoverableDiaryJobs(db: D1Database, input: {
+  namespace?: string; limit?: number; now?: number;
+}): Promise<DiaryJobRow[]> {
+  const now = input.now ?? Date.now();
+  const scope = input.namespace === undefined ? [] : [input.namespace];
+  const limit = Math.min(Math.max(Math.floor(input.limit ?? 20), 1), 50);
+  const { results } = await db.prepare(`SELECT * FROM diary_jobs WHERE ${RECOVERABLE}
+    ${scope.length ? "AND namespace=?" : ""} ORDER BY updated_at, id LIMIT ?`)
+    .bind(new Date(now).toISOString(), new Date(now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString(), ...scope, limit)
+    .all<DiaryJobRow>();
+  return results;
+}
+
+export async function requeueExpiredDiaryJob(db: D1Database, input: {
+  id: string; expectedUpdatedAt: string; now: number;
+}): Promise<boolean> {
+  const now = new Date(input.now).toISOString();
+  const cutoff = new Date(input.now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString();
+  const result = await db.prepare(`UPDATE diary_jobs SET status='queued', ${CLEAR_LEASE}, updated_at=?
+    WHERE id=? AND updated_at=? AND ${RECOVERABLE}`)
+    .bind(now, input.id, input.expectedUpdatedAt, now, cutoff).run();
+  return result.meta.changes === 1;
+}
+
+export async function restoreRequeuedDiaryJobTimestamp(db: D1Database, input: {
+  id: string; requeuedAt: string; now: number;
+}): Promise<void> {
+  // Retry on the next sweep while keeping the checkpoint active for nightly backfill.
+  const retryableAt = new Date(input.now - DIARY_JOB_UNLEASED_RECOVER_MS).toISOString();
+  await db.prepare(`UPDATE diary_jobs SET updated_at=? WHERE id=? AND status='queued'
+    AND lease_token IS NULL AND updated_at=?`).bind(retryableAt, input.id, input.requeuedAt).run();
+}
+
 export async function claimDiaryJobLease(db: D1Database, input: DiaryJobLease & {
   stage: "segment" | "merge";
 }): Promise<boolean> {
@@ -175,6 +240,7 @@ export function bindFinishDiaryJob(db: D1Database, input: DiaryJobFinish): D1Pre
 
 export async function finishDiaryJob(db: D1Database, input: DiaryJobFinish): Promise<boolean> {
   const result = await bindFinishDiaryJob(db, input).run();
+  if (result.meta.changes === 1) await clearDiaryJobWakeup(db, input.id);
   return result.meta.changes === 1;
 }
 
@@ -201,5 +267,6 @@ export async function failQueuedDiaryJob(db: D1Database, input: { id: string; re
   const now = nowIso();
   const result = await db.prepare(`UPDATE diary_jobs SET phase='done', status='error', reason=?, error=?, updated_at=?, finished_at=?
     WHERE id=? AND status='queued'`).bind(input.reason, input.error, now, now, input.id).run();
+  if (result.meta.changes === 1) await clearDiaryJobWakeup(db, input.id);
   return result.meta.changes === 1;
 }

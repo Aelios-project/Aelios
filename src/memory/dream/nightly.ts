@@ -3,6 +3,7 @@ import { readDreamFollowup } from "../../db/dreamFollowup";
 import { readCursor, writeCursor } from "../../db/retention";
 import { getDailyLog, getFoldedWeek, getWeeklyLog } from "../../db/v2";
 import type { Env, NightlyNamespaceQueueMessage } from "../../types";
+import { recoverExpiredDiaryJobs } from "../diaryJobs";
 import { isDiaryWriterEnabled, runDiaryWriter } from "../diaryWriter";
 import { getDateLabelsLookback } from "../dreamDates";
 import { isDreamEnabled, readDreamTimeZone } from "../dreamEnv";
@@ -151,6 +152,7 @@ export async function runNightlyNamespace(env: Env, message: NightlyNamespaceQue
     }
   }
 
+  await perform("diary_recovery", () => recoverExpiredDiaryJobs(env, { namespace, limit: 50 }));
   await perform("dream", () => runNightlyDream(env, namespace, dateLabel, dreamUntil, { deferDiaryToQueue }));
   await perform("dream_catchup", () => runNightlyCatchup(env, namespace, dateLabel, catchupUntil, { deferDiaryToQueue }));
   if (isDiaryWriterEnabled(env)) {

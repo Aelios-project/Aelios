@@ -578,6 +578,7 @@ export async function runDiaryMergeStep(env: Env, input: DiaryDraftContext & Dia
   segmentCount: number;
   commit?: DiaryCommit;
 }): Promise<DiaryWriterStats> {
+  if (!isDiaryWriterEnabled(env)) return { enabled: false, date: input.dateLabel, ran: false, reason: "disabled" };
   if (await hasRevokedDiaryInputs(env.DB, input.namespace, diaryInputs(input))) {
     return { enabled: true, date: input.dateLabel, ran: false, reason: "sources_revoked" };
   }
