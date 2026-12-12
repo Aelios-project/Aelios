@@ -1,6 +1,11 @@
 import type { OpenAIChatMessage } from "../types";
 
 const ENVELOPE_MARKER_RE = /\b(?:from|sender|sender_id|msg_id|message_id)\s*=/i;
+const INVISIBLE_CHARS_RE = /[\u{E0000}-\u{E007F}\uFEFF\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u061C\u00AD]/gu;
+
+export function stripInvisibleMarkers(text: string): string {
+  return text.replace(INVISIBLE_CHARS_RE, "");
+}
 
 function decodeBasicEntities(text: string): string {
   return text.replace(/&(?:lt|gt|amp|quot|#39);/g, (entity) => ({
@@ -40,12 +45,6 @@ function isInstructionBlock(tag: string): boolean {
   return /^(system|local|command|agent|task|hook)[-_]/.test(name);
 }
 
-function isUnclosedInstructionWrapper(tag: string): boolean {
-  const name = tag.toLowerCase();
-  if (name === "time_reminder" || name === "time-reminder") return false;
-  return isInstructionBlock(name);
-}
-
 function unwrapTransportEnvelopes(text: string): string {
   const closed = /<([a-zA-Z][\w:-]*)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi;
   let out = "";
@@ -71,18 +70,19 @@ function unwrapTransportEnvelopes(text: string): string {
   return out;
 }
 
-function stripInstructionBlocks(text: string): string {
+function stripInstructionBlocks(text: string, isBlock = isInstructionBlock): string {
   let out = text.replace(/<([a-zA-Z][\w:-]*)\b[^>]*\/>/gi, (full, tag) =>
-    isInstructionBlock(tag) ? "" : full
+    isBlock(tag) ? "" : full
   );
   out = out.replace(/<([a-zA-Z][\w:-]*)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (full, tag) =>
-    isInstructionBlock(tag) ? "" : full
+    isBlock(tag) ? "" : full
   );
 
   const open = /<([a-zA-Z][\w:-]*)\b[^>]*>/gi;
   for (let match = open.exec(out); match; match = open.exec(out)) {
     if (match[0].endsWith("/>")) continue;
-    if (!isUnclosedInstructionWrapper(match[1])) continue;
+    const name = match[1].toLowerCase();
+    if (name === "time_reminder" || name === "time-reminder" || !isBlock(name)) continue;
     const after = out.slice(match.index + match[0].length);
     if (hasCloseTag(after, match[1])) continue;
     out = out.slice(0, match.index);
@@ -113,7 +113,11 @@ function dropMachineProse(text: string): string {
  * Ordinary prose that happens to mention `<message>` or the word recap is
  * left untouched.
  */
-export function cleanMessageText(input: string): string {
+export function cleanMessageText(input: string, mode: "message" | "memory" = "message"): string {
+  // Memory can contain Markdown hard breaks and intentional blank lines.
+  if (mode === "memory") {
+    return stripInstructionBlocks(stripInvisibleMarkers(input), (name) => name.toLowerCase() === "system" || isInstructionBlock(name));
+  }
   let text = input.replace(/\r\n/g, "\n").trim();
   if (!text) return "";
 
