@@ -1,6 +1,7 @@
 import { upsertMemoryByFactKey } from "../db/v2";
 import type { Env } from "../types";
 import { sha256Hex } from "../utils/hash";
+import { neutralizeMemoryTags } from "../utils/sanitize";
 import { upsertMemoryFts } from "./fts";
 
 export type RememberKind = "save" | "probe" | "recollect";
@@ -60,7 +61,8 @@ export async function captureRememberNow(
   const classified = classifyRememberUtterance(input.userText);
   if (classified?.kind !== "save" || !classified.content) return { wrote: false };
 
-  const content = classified.content;
+  // The user's own words from the chat, possibly with pasted text: neutralize forged tags only (lossless).
+  const content = neutralizeMemoryTags(classified.content);
   // Idempotent on exact verbatim text only. Topic versioning is Dream's job.
   const factKey = `verbatim:${(await sha256Hex(content.toLowerCase())).slice(0, 24)}`;
   const result = await upsertMemoryByFactKey(env, {

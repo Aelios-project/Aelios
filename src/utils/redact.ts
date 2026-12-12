@@ -29,15 +29,42 @@ export function redactSecrets(text: string): string {
   return result;
 }
 
+// Memory writes only. redactSecrets above stays as it is for its existing callers (perception cache, message paths).
+// Every rule has a left boundary so a credential prefix inside an ordinary word does not match, and each starts at
+// most once per run of token characters, which keeps the scan linear.
 const MEMORY_SECRET_PATTERNS = [
-  /Bearer\s+[a-zA-Z0-9\-._~+/]{20,}=*/gi,
+  // No /i, and the token needs a digit or a capital: "bearer token-based-authentication-flow." stays prose.
+  /(?<![A-Za-z0-9])[Bb]earer\s+(?=[a-z._~+/-]*[A-Z0-9])[A-Za-z0-9\-._~+/]{20,}=*/g,
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g,
-  /ghp_[a-zA-Z0-9]{20,}/g,
-  /-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g,
-  /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g
+  /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}/g,
+  /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}/g,
+  /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_-])eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g
 ];
 
+const PRIVATE_KEY_BEGIN_RE = /-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g;
+const PRIVATE_KEY_END_RE = /-----END\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g;
+
+// BEGIN … END without a lazy [\s\S]*? scan: once a BEGIN finds no END after it, no later BEGIN can, so stop there.
+function redactPrivateKeys(text: string): string {
+  if (!text.includes("PRIVATE")) return text;
+  let out = "";
+  let cursor = 0;
+  PRIVATE_KEY_BEGIN_RE.lastIndex = 0;
+  for (let begin = PRIVATE_KEY_BEGIN_RE.exec(text); begin; begin = PRIVATE_KEY_BEGIN_RE.exec(text)) {
+    PRIVATE_KEY_END_RE.lastIndex = begin.index + begin[0].length;
+    if (!PRIVATE_KEY_END_RE.exec(text)) break;
+    out += `${text.slice(cursor, begin.index)}[REDACTED]`;
+    cursor = PRIVATE_KEY_END_RE.lastIndex;
+    PRIVATE_KEY_BEGIN_RE.lastIndex = cursor;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
 export function redactMemorySecrets(text: string): string {
+  text = redactPrivateKeys(text);
   for (const pattern of MEMORY_SECRET_PATTERNS) text = text.replace(pattern, "[REDACTED]");
   return text;
 }

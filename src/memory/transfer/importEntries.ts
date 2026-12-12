@@ -12,6 +12,7 @@ import { importOrigin } from "../provenance";
 import { createImportCandidate, createPrecious, upsertMemoryByFactKey } from "../../db/v2";
 import type { Env } from "../../types";
 import { sha256Hex } from "../../utils/hash";
+import { cleanMemoryField, cleanMemoryWrite } from "../../utils/sanitize";
 import { findSimilarActiveMemory } from "../dedupGate";
 import type { ImportEntry } from "./memoryText";
 
@@ -135,6 +136,13 @@ async function findExactPrecious(env: Env, namespace: string, contents: string[]
   return found;
 }
 
+function cleanImportEntry(entry: ImportEntry): ImportEntry {
+  let content = "";
+  try { content = cleanMemoryWrite(entry.content); } catch { /* too long: reported as failed below */ }
+  const factKey = entry.factKey === null ? null : cleanMemoryField(entry.factKey) || null;
+  return { ...entry, content, factKey, tags: entry.tags.map(cleanMemoryField).filter(Boolean) };
+}
+
 /**
  * 导一小批条目 (后台页面一次送二十来条，D1 一次请求能做的子请求有限)。
  * startIndex 是这批第一条在整份里的序号，回报里的 index 用整份的序号。
@@ -152,8 +160,10 @@ export async function importMemoryEntries(
   const counts = emptyCounts();
   const items: EntryImportItem[] = [];
   const start = input.startIndex ?? 0;
-  const memoryEntries = input.entries.filter((entry) => entry.kind !== "precious");
-  const preciousEntries = input.entries.filter((entry) => entry.kind === "precious");
+  // Imported text comes from elsewhere (another assistant's export): the full memory gate, before any dedup lookup.
+  const entries = input.entries.map((entry) => cleanImportEntry(entry));
+  const memoryEntries = entries.filter((entry) => entry.kind !== "precious");
+  const preciousEntries = entries.filter((entry) => entry.kind === "precious");
 
   const [exact, byKey, exactPrecious, pending] = await Promise.all([
     findExactActive(env, input.namespace, memoryEntries.map((entry) => entry.content)),
@@ -167,9 +177,10 @@ export async function importMemoryEntries(
     items.push(item);
   };
 
-  for (const [offset, entry] of input.entries.entries()) {
+  for (const [offset, entry] of entries.entries()) {
     const index = start + offset;
     try {
+      if (!entry.content) throw new Error("content is empty after cleaning");
       const createdAt = entryCreatedAt(entry);
 
       if (entry.kind === "precious") {

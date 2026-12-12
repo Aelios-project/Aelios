@@ -1,7 +1,7 @@
 // LMC-5 surface(): readable notes, not a JSON dump.
 // A single markdown list is what actually gets used; models treat JSON blobs as debris.
 
-import { cleanMessageText, stripInvisibleMarkers } from "../utils/sanitize";
+import { cleanMessageText, neutralizeMemoryTags, stripInvisibleMarkers } from "../utils/sanitize";
 
 export interface SurfaceEntry {
   kind: string;
@@ -35,10 +35,9 @@ export interface AssembledSurface {
 
 function escapeSurfaceText(text: string): string {
   // Joiners beside ASCII can hide a delimiter; joiners inside emoji stay.
-  return stripInvisibleMarkers(text)
-    .replace(/‍(?=[\w<>/[\]-])|(?<=[\w<>/[\]-])‍/g, "")
-    .replace(/[[［【](?=\s*[/／]?\s*Aelios\s*记忆)/gi, "〔")
-    .replace(/<(?=\s*\/?\s*(?:system(?:[-_][\w-]+)?|[\w-]+[-_]reminder|hook[-_][\w-]+)(?=[\s/>]|$))/gi, "‹");
+  return neutralizeMemoryTags(stripInvisibleMarkers(text)
+    .replace(/\u200D(?=[\w<>/[\]-])|(?<=[\w<>/[\]-])\u200D/g, "")
+    .replace(/[[［【](?=\s*(?:[/／]\s*)?Aelios\s*记忆)/gi, "〔"));
 }
 
 function truncateEntry(text: string, maxChars: number): string {

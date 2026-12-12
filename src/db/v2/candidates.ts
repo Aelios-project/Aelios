@@ -3,6 +3,7 @@ import { sha256Hex } from "../../utils/hash";
 import { storedMemoryType } from "../../memory/canonicalTypes";
 import { newId } from "../../utils/ids";
 import { nowIso } from "../../utils/time";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 
 export interface MemoryCandidateRow {
   provenance?: string | null;
@@ -46,9 +47,11 @@ export interface CreateMemoryCandidateInput {
 
 export async function createMemoryCandidate(
   db: D1Database,
-  input: CreateMemoryCandidateInput,
+  proposed: CreateMemoryCandidateInput,
   guard?: D1PreparedStatement
 ): Promise<MemoryCandidateRow> {
+  // Candidates are model-written (dream, rolling extraction): forged tags neutralized before ids and dedup use the text.
+  const input = { ...proposed, content: neutralizeMemoryTags(proposed.content) };
   // 幂等闸：同一 namespace 下已有等价的 pending 候选就直接复用，不再入队。
   // dream 每晚重跑会对同一目标反复提删除/更新提案，没有这道闸队列会被灌满重复项。
   const observed = input.provenance?.creation_mode === "dream_derived";
@@ -96,7 +99,7 @@ export function bindMemoryCandidateInsert(db: D1Database, input: CreateMemoryCan
     provenance: JSON.stringify(input.provenance) ?? null,
     namespace: input.namespace,
     type: storedMemoryType(input.type, "note", input.allowWorldFact),
-    content: input.content,
+    content: neutralizeMemoryTags(input.content),
     fact_key: input.factKey ?? null,
     confidence: input.confidence ?? 0.5,
     importance: input.importance ?? 0.5,

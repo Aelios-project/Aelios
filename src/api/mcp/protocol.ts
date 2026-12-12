@@ -1,5 +1,6 @@
 import type { KeyProfile, Scope } from "../../types";
 import { json } from "../../utils/json";
+import { neutralizeMemoryTagsDeep, neutralizeMemoryTags } from "../../utils/sanitize";
 
 export type JsonRpcId = string | number | null;
 
@@ -42,7 +43,11 @@ export function rpcError(id: JsonRpcId | undefined, code: number, message: strin
   };
 }
 
-export function textToolResult(data: unknown): Record<string, unknown> {
+// Every tool result goes back into a model's context, and stored text from before the memory gate was never
+// neutralized: forged system tags are turned harmless here (wake_up, recall, notebook, handoff, read_diary, lists…).
+// Text is otherwise returned word for word; a notebook page read and written back unchanged stays the same.
+export function textToolResult(raw: unknown): Record<string, unknown> {
+  const data = neutralizeMemoryTagsDeep(raw);
   return {
     content: [
       {
@@ -56,7 +61,7 @@ export function textToolResult(data: unknown): Record<string, unknown> {
 
 export function toolError(message: string): Record<string, unknown> {
   return {
-    content: [{ type: "text", text: message }],
+    content: [{ type: "text", text: neutralizeMemoryTags(message) }],
     isError: true
   };
 }

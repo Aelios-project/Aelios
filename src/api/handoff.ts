@@ -4,6 +4,7 @@ import { HANDOFF_GUIDE, HandoffError, handoffRevision, readHandoff, validateHand
 import type { Env } from "../types";
 import { json, openAiError } from "../utils/json";
 import { readJsonObject, resolveNamespace } from "../utils/request";
+import { neutralizeMemoryTags } from "../utils/sanitize";
 
 export async function handleHandoffApi(request: Request, env: Env): Promise<Response> {
   const auth = await authenticate(request, env);
@@ -21,7 +22,9 @@ export async function handleHandoffApi(request: Request, env: Env): Promise<Resp
       if (!body) return openAiError("Request body must be a JSON object", 400);
       const data = await writeHandoff(env.DB, {
         namespace: resolveNamespace(auth.profile, body.namespace ?? url.searchParams.get("namespace")),
-        content: request.method === "DELETE" ? null : validateHandoff(body.content),
+        // Admin page and API keys share this route: neutralize forged tags only (lossless), no redaction.
+        content: request.method === "DELETE" ? null
+          : validateHandoff(typeof body.content === "string" ? neutralizeMemoryTags(body.content) : body.content),
         expectedRevision: handoffRevision(body.expected_revision), source: "human"
       });
       return json({ data }, { headers });

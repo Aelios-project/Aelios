@@ -12,6 +12,10 @@ import {
 import type { Env } from "../types";
 import { json, openAiError } from "../utils/json";
 import { readJsonObject, readString, resolveNamespace } from "../utils/request";
+import { neutralizeMemoryTags } from "../utils/sanitize";
+
+// Admin page and API keys share these routes: neutralize forged tags only (lossless), no redaction.
+const neutralizeText = (value: string | undefined) => (value === undefined ? undefined : neutralizeMemoryTags(value));
 
 // 小本本：面板「更多 → 小本本」用。MCP 那边是 notebook 工具，按页名读写；这里按 id。
 export async function handleNotebookApi(request: Request, env: Env): Promise<Response> {
@@ -39,8 +43,8 @@ export async function handleNotebookApi(request: Request, env: Env): Promise<Res
     if (request.method === "POST" && !id) {
       const body = await readJsonObject(request);
       if (!body) return openAiError("Request body must be a JSON object", 400);
-      const name = readString(body.name);
-      const content = readString(body.content);
+      const name = neutralizeText(readString(body.name));
+      const content = neutralizeText(readString(body.content));
       if (!name || !content) return openAiError("name and content are required", 400);
       const { page, created } = await writeNotebookPage(env.DB, {
         namespace: resolveNamespace(auth.profile, body.namespace ?? url.searchParams.get("namespace")),
@@ -56,8 +60,8 @@ export async function handleNotebookApi(request: Request, env: Env): Promise<Res
       const page = await updateNotebookPage(env.DB, {
         namespace: resolveNamespace(auth.profile, body.namespace ?? url.searchParams.get("namespace")),
         id,
-        name: readString(body.name),
-        content: readString(body.content)
+        name: neutralizeText(readString(body.name)),
+        content: neutralizeText(readString(body.content))
       });
       if (!page) return openAiError("Notebook page not found", 404);
       return json({ data: page });

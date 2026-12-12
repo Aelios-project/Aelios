@@ -2,43 +2,6 @@ import type { OpenAIChatMessage } from "../types";
 import { redactMemorySecrets } from "./redact";
 
 const ENVELOPE_MARKER_RE = /\b(?:from|sender|sender_id|msg_id|message_id)\s*=/i;
-const INVISIBLE_CHARS_RE = /[\u{E0000}-\u{E007F}\uFEFF\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u061C\u00AD]/gu;
-
-export function stripInvisibleMarkers(text: string): string {
-  return text.replace(INVISIBLE_CHARS_RE, "");
-}
-
-const MEMORY_TAG_RE = /<(\/?)\s*(system(?:[-_][\w-]+)?|[\w-]+[-_]reminder)(?=[\s/>])[^<>]*>/gi;
-
-// Memory writes drop only complete forged blocks (open tag … matching close tag). A lone opening tag is prose about
-// the tag and stays; recall escapes it. Repeats so a block rebuilt from another block's leftovers goes too.
-function stripClosedSystemBlocks(text: string): string {
-  for (let round = 0; round < 5; round++) {
-    const tags = Array.from(text.matchAll(MEMORY_TAG_RE), (match) => ({
-      start: match.index, end: match.index + match[0].length, name: match[2].toLowerCase(),
-      close: match[1] === "/", self: match[1] !== "/" && match[0].endsWith("/>")
-    }));
-    const nextClose: number[] = [];
-    const seen = new Map<string, number>();
-    for (let i = tags.length - 1; i >= 0; i--) {
-      nextClose[i] = seen.get(tags[i].name) ?? -1;
-      if (tags[i].close) seen.set(tags[i].name, i);
-    }
-    let out = "";
-    let cursor = 0;
-    for (let i = 0; i < tags.length; i++) {
-      const tag = tags[i];
-      if (tag.close || tag.start < cursor) continue;
-      const end = tag.self ? tag.end : nextClose[i] >= 0 ? tags[nextClose[i]].end : -1;
-      if (end < 0) continue;
-      out += text.slice(cursor, tag.start);
-      cursor = end;
-    }
-    if (cursor === 0) return text;
-    text = out + text.slice(cursor);
-  }
-  return text;
-}
 
 function decodeBasicEntities(text: string): string {
   return text.replace(/&(?:lt|gt|amp|quot|#39);/g, (entity) => ({
@@ -129,11 +92,6 @@ function stripInstructionBlocks(text: string): string {
   return out;
 }
 
-/** Model-written memory text: forged system blocks and hidden characters out, long credentials redacted. */
-export function cleanMemoryWrite(text: string): string {
-  return redactMemorySecrets(cleanMessageText(text, "memory")).trim();
-}
-
 /** Channel/harness status lines. Not speech — the send itself is in the tool call. */
 function isDeliveryReceipt(line: string): boolean {
   const compact = line.replace(/\s+/g, "");
@@ -156,9 +114,7 @@ function dropMachineProse(text: string): string {
  * Ordinary prose that happens to mention `<message>` or the word recap is
  * left untouched.
  */
-export function cleanMessageText(input: string, mode: "message" | "memory" = "message"): string {
-  // Memory can contain Markdown hard breaks and intentional blank lines.
-  if (mode === "memory") return stripClosedSystemBlocks(stripInvisibleMarkers(input));
+export function cleanMessageText(input: string): string {
   let text = input.replace(/\r\n/g, "\n").trim();
   if (!text) return "";
 
@@ -218,4 +174,67 @@ export function sanitizeSummaryContent(text: string): string {
       .replace(/用户话题[:：]/g, "")
       .replace(/助手要点[:：]/g, "")
   );
+}
+
+// ---------------------------------------------------------------------------
+// Memory gate. Memory text is never cut: forged system-tag openers are neutralized in place, hidden characters are
+// dropped and long credentials redacted. Every regex here is linear in the input length.
+// ---------------------------------------------------------------------------
+
+// Known trade-off: this also drops ZWNJ (Persian, Indic scripts), LRM/RLM and bidi isolates (mixed Arabic/Hebrew text)
+// and tag characters (subdivision flags such as England's fall back to a black flag). ZWJ stays so joined emoji keep
+// their shape; a tag name split by a ZWJ is still caught by neutralizeMemoryTags.
+const INVISIBLE_CHARS_RE = /[\u{E0000}-\u{E007F}\uFEFF\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u061C\u00AD]/gu;
+
+export function stripInvisibleMarkers(text: string): string {
+  return text.replace(INVISIBLE_CHARS_RE, "");
+}
+
+// Zero-width and format characters a tag name may hide behind (ZWJ and ZWNJ included). The BMP class and the
+// surrogate pair for tag characters never overlap, so the repetitions below cannot backtrack exponentially.
+const HIDDEN = String.raw`(?:[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F])*`;
+const GAP = String.raw`(?:[\s\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069]|\uDB40[\uDC00-\uDC7F])*`;
+const spelled = (word: string) => word.split("").join(HIDDEN);
+const WORD_TAIL = String.raw`(?:${HIDDEN}[\w-])*`;
+const WORD_RUN = String.raw`(?:${HIDDEN}[\w-])+`;
+// Names the recall wrapper already treats as forged: system, system-…/system_…, …-reminder/…_reminder, hook-…/hook_….
+const FORGED_TAG_NAME = [
+  `${spelled("system")}(?:${HIDDEN}[-_]${WORD_RUN})?`,
+  String.raw`[\w-]${WORD_TAIL}${HIDDEN}[-_]${HIDDEN}${spelled("reminder")}`,
+  `${spelled("hook")}${HIDDEN}[-_]${WORD_RUN}`
+].join("|");
+// Only the "<" is matched; the lookahead needs no closing ">" (lone, paired, nested and attribute-carrying tags alike).
+const FORGED_TAG_OPEN_RE = new RegExp(String.raw`<(?=${GAP}(?:\/${GAP})?(?:${FORGED_TAG_NAME})${HIDDEN}(?:[\s/>]|$))`, "gi");
+
+/** "<system" → "‹system": the text stays word for word but no longer reads as a live tag. Idempotent. */
+export function neutralizeMemoryTags(text: string): string {
+  return text.includes("<") ? text.replace(FORGED_TAG_OPEN_RE, "‹") : text;
+}
+
+/** Same as neutralizeMemoryTags for every string (and key) inside a JSON-like tool result. */
+export function neutralizeMemoryTagsDeep<T>(value: T): T {
+  if (typeof value === "string") return neutralizeMemoryTags(value) as T;
+  if (Array.isArray(value)) return value.map((item) => neutralizeMemoryTagsDeep(item)) as T;
+  if (value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) out[neutralizeMemoryTags(key)] = neutralizeMemoryTagsDeep(item);
+    return out as T;
+  }
+  return value;
+}
+
+/** Anything longer is refused before a regex runs. Past D1's 2,000,000-byte row limit, so nothing storable is refused. */
+export const MEMORY_WRITE_ROUGH_MAX = 2_000_000;
+
+export class MemoryWriteTooLongError extends Error {}
+
+/** Model-written memory text: hidden characters out, forged tags neutralized, long credentials redacted. */
+export function cleanMemoryWrite(text: string, roughMax = MEMORY_WRITE_ROUGH_MAX): string {
+  if (text.length > roughMax) throw new MemoryWriteTooLongError(`Content is too long (${text.length} UTF-16 units).`);
+  return redactMemorySecrets(neutralizeMemoryTags(stripInvisibleMarkers(text))).trim();
+}
+
+/** Short model-written fields (names, keys, tags, aliases): hidden characters out and forged tags neutralized. */
+export function cleanMemoryField(text: string): string {
+  return neutralizeMemoryTags(stripInvisibleMarkers(text)).trim();
 }

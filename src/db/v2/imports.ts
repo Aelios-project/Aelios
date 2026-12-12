@@ -1,6 +1,7 @@
 import type { MessageRecord } from "../../types";
 import { newId } from "../../utils/ids";
 import { nowIso } from "../../utils/time";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 import { clampMemoryType } from "../../memory/canonicalTypes";
 import type { MemoryCandidateRow } from "./candidates";
 import { SQLITE_BIND_BATCH_SIZE, uniqueStrings } from "./shared";
@@ -417,8 +418,10 @@ function parseIds(value: string | null): string[] {
  */
 export async function createImportCandidate(
   db: D1Database,
-  input: ImportCandidateInput
+  proposed: ImportCandidateInput
 ): Promise<{ candidate: MemoryCandidateRow; merged: boolean }> {
+  // Imported text (entries or memories a model pulled out of an imported chat): forged tags neutralized, lossless.
+  const input = { ...proposed, content: neutralizeMemoryTags(proposed.content) };
   const now = nowIso();
   const factKey = input.factKey?.trim() || null;
   const targetMemoryId = input.targetMemoryId?.trim() || null;
