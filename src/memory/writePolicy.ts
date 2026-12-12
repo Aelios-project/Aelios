@@ -2,8 +2,7 @@ import { fetchMemoriesWithLifecycleByIds, type MemoryWithLifecycle } from "../db
 import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
 import { getActiveMemoryByFactKey, insertMemoryVersion, isHandAuthorSource, supersedeMemory, type NewMemoryVersion } from "../db/v2/memories";
 import type { Env, MessageRecord } from "../types";
-import { redactMemorySecrets } from "../utils/redact";
-import { cleanMessageText } from "../utils/sanitize";
+import { neutralizeMemoryTags } from "../utils/sanitize";
 import { readNumber } from "../utils/request";
 import { reviewMemoryMatches } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
@@ -15,7 +14,6 @@ import { searchVectorMemories } from "./vectorStore";
 // A replacement holds the current state with its qualifiers. 120 cut real states short (a subscription line-up with
 // its dates and plans ran ~140 CJK characters), so approving such an update failed.
 export const MEMORY_REWRITE_LIMIT = 200;
-const MEMORY_CREATE_LIMIT = 20_000;
 
 export type MemoryWriteResult =
   | { action: "created" | "reused" | "replaced"; id: string; replaced: string | null }
@@ -162,13 +160,11 @@ async function replaceById(env: Env, input: WriteInput, id: string, judgedTarget
 }
 
 export async function writeMemory(env: Env, proposed: WriteInput): Promise<MemoryWriteResult> {
-  const content = redactMemorySecrets(cleanMessageText(proposed.content, "memory")).trim();
-  if (!content) throw new Error("content is required");
-  if (!proposed.replaces && Array.from(content).length > MEMORY_CREATE_LIMIT) {
-    throw new Error(`Memory content holds at most ${MEMORY_CREATE_LIMIT} characters.`);
-  }
-  const input = { ...proposed, content,
+  // Callers differ (MCP remember cleans fully before this; candidate approval may carry an edit made by hand on the
+  // review page), so only the lossless step runs here: forged tags are neutralized, nothing is removed or redacted.
+  const input = { ...proposed, content: neutralizeMemoryTags(proposed.content).trim(),
     validAsOf: normalizeValidityDate(proposed.validAsOf), validUntil: normalizeValidityDate(proposed.validUntil) };
+  if (!input.content) throw new Error("content is required");
   if (input.replaces) return replaceById(env, input, input.replaces);
 
   const { namespace } = input;

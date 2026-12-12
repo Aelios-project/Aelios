@@ -4,7 +4,7 @@ import type { Scope } from "../../../types";
 import { newId } from "../../../utils/ids";
 import { readBoolean } from "../../../utils/request";
 import { chatArchiveEnabled, readChatArchiveAround, searchChatArchive } from "../../../db/chatArchive";
-import { HANDOFF_GUIDE, handoffRevision, readHandoff, validateHandoff, writeHandoff } from "../../../db/v2/handoff";
+import { HANDOFF_GUIDE, HANDOFF_MAX, handoffRevision, readHandoff, validateHandoff, writeHandoff } from "../../../db/v2/handoff";
 import { getOrCreateConversation } from "../../../db/conversations";
 import { listMemoriesPage } from "../../../db/memories";
 import { filterUnsavedMessages, saveIngestMessages } from "../../../db/messages";
@@ -17,6 +17,7 @@ import {
   getWeeklyLog,
   listNotebookPages,
   markPreciousInjected,
+  NOTEBOOK_CONTENT_MAX,
   type NotebookPageSummary,
   writeNotebookPage
 } from "../../../db/v2";
@@ -28,8 +29,7 @@ import { getIsoWeekLabelForDateLabel } from "../../../memory/weeklyRollup";
 import { traceMemorySource } from "../../../memory/memorySource";
 import { getYesterdayDateLabel } from "../../../memory/dreamDates";
 import type { Env, KeyProfile } from "../../../types";
-import { redactMemorySecrets } from "../../../utils/redact";
-import { cleanMessageText } from "../../../utils/sanitize";
+import { cleanMemoryField, cleanMemoryWrite } from "../../../utils/sanitize";
 import { formatDateLabel } from "../../../utils/time";
 import {
   readMessages,
@@ -55,6 +55,17 @@ async function missingPageNote(db: D1Database, namespace: string, name: string):
     : `There is no page named "${name}". The notebook is empty.`;
 }
 
+const squashName = (name: string) => name.replace(/\s+/g, " ").trim();
+
+// Pages named before the memory gate keep their stored name (with "<system…" or hidden characters in it) while list
+// shows it cleaned. When the cleaned name finds nothing, take the page whose stored name cleans to the same name.
+async function resolveNotebookName(db: D1Database, namespace: string, name: string): Promise<string> {
+  if (await getNotebookPage(db, { namespace, name })) return name;
+  const wanted = squashName(name);
+  const legacy = (await listNotebookPages(db, { namespace })).find((page) => squashName(cleanMemoryField(page.name)) === wanted);
+  return legacy?.name ?? name;
+}
+
 async function callNotebook(
   db: D1Database,
   namespace: string,
@@ -65,8 +76,11 @@ async function callNotebook(
     const pages = await listNotebookPages(db, { namespace });
     return textToolResult({ data: pages.map((page) => ({ name: page.name, size: page.size, updated_at: page.updated_at })) });
   }
-  const name = readString(args.name);
-  if (!name) return toolError("name is required");
+  // Page names come back in list, wake_up and error notes; the same cleaning on every lookup keeps them addressable.
+  const rawName = readString(args.name);
+  const cleanedName = rawName && cleanMemoryField(rawName);
+  if (!cleanedName) return toolError("name is required");
+  const name = await resolveNotebookName(db, namespace, cleanedName);
 
   if (action === "read") {
     const page = await getNotebookPage(db, { namespace, name });
@@ -79,8 +93,9 @@ async function callNotebook(
     return textToolResult({ data: { name, deleted: true } });
   }
 
+  // Rough length check first (a code point is at most two UTF-16 units); the exact limit is checked after cleaning.
   const raw = readString(args.content);
-  const content = raw && redactMemorySecrets(cleanMessageText(raw, "memory")).trim();
+  const content = raw && cleanMemoryWrite(raw, 2 * NOTEBOOK_CONTENT_MAX);
   if (!content) return toolError("content is required");
   const write = action === "write" ? writeNotebookPage : appendNotebookPage;
   const { page, created } = await write(db, { namespace, name, content });
@@ -130,7 +145,7 @@ export async function handleCoreTool(
     try {
       if (action === "read") return textToolResult({ data: await readHandoff(env.DB, namespace), writing_guide: HANDOFF_GUIDE });
       const content = action === "delete" ? null : validateHandoff(typeof args.content === "string"
-        ? redactMemorySecrets(cleanMessageText(args.content, "memory")) : args.content);
+        ? cleanMemoryWrite(args.content, 2 * HANDOFF_MAX) : args.content);
       return textToolResult({ data: await writeHandoff(env.DB, {
         namespace, content,
         expectedRevision: handoffRevision(args.expected_revision), source: "mcp"

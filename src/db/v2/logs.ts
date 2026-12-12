@@ -1,5 +1,9 @@
 import { nowIso } from "../../utils/time";
 import { parseStringArray } from "../../utils/parse";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
+
+// Diary titles and summaries are written by the gateway's own model from chat (daily, weekly, monthly): forged
+// system tags are neutralized on the way into the table. Lossless; read_diary and recall escape again on the way out.
 
 // =====================================================================
 // 昨天日志 daily_log (dream 每天写一条，boot 读"昨天")
@@ -86,7 +90,7 @@ export function bindUpsertDailyLog(db: D1Database, input: DailyLogWrite, updated
                AND namespace=excluded.namespace AND json_valid(payload_json)
                AND json_extract(payload_json, '$.diary.status')='written'))`
     )
-    .bind(input.namespace, input.date, input.title, input.summary, JSON.stringify(sourceMessageIds), updatedAt,
+    .bind(input.namespace, input.date, neutralizeMemoryTags(input.title), neutralizeMemoryTags(input.summary), JSON.stringify(sourceMessageIds), updatedAt,
       JSON.stringify(sourceMessageIds.map(id => `message:${id}`)), JSON.stringify(input.contextRefs ?? []),
       input.rebuild ? 1 : 0, input.housekeepingDraft ? 1 : 0);
 }
@@ -250,8 +254,8 @@ export function bindUpsertWeeklyLogStatement(
       input.week,
       input.startDate,
       input.endDate,
-      input.title,
-      input.summary,
+      neutralizeMemoryTags(input.title),
+      neutralizeMemoryTags(input.summary),
       input.sourceDays,
       now
     );
@@ -391,8 +395,8 @@ export function bindUpsertMonthlyLogStatement(
     .bind(
       input.namespace,
       input.month,
-      input.title,
-      input.summary,
+      neutralizeMemoryTags(input.title),
+      neutralizeMemoryTags(input.summary),
       input.sourceWeekCount,
       createdAt,
       now

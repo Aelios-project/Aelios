@@ -12,6 +12,7 @@ import { importOrigin } from "../provenance";
 import { createImportCandidate, createPrecious, upsertMemoryByFactKey } from "../../db/v2";
 import type { Env } from "../../types";
 import { sha256Hex } from "../../utils/hash";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 import { findSimilarActiveMemory } from "../dedupGate";
 import type { ImportEntry } from "./memoryText";
 
@@ -135,6 +136,17 @@ async function findExactPrecious(env: Env, namespace: string, contents: string[]
   return found;
 }
 
+// Imports are run by hand from the admin page, like the REST writes: forged tags neutralized, nothing removed or
+// redacted, so an export imported again matches what is stored and adds no new version.
+function neutralizeImportEntry(entry: ImportEntry): ImportEntry {
+  return {
+    ...entry,
+    content: neutralizeMemoryTags(entry.content),
+    factKey: entry.factKey === null ? null : neutralizeMemoryTags(entry.factKey),
+    tags: entry.tags.map(neutralizeMemoryTags)
+  };
+}
+
 /**
  * 导一小批条目 (后台页面一次送二十来条，D1 一次请求能做的子请求有限)。
  * startIndex 是这批第一条在整份里的序号，回报里的 index 用整份的序号。
@@ -152,8 +164,10 @@ export async function importMemoryEntries(
   const counts = emptyCounts();
   const items: EntryImportItem[] = [];
   const start = input.startIndex ?? 0;
-  const memoryEntries = input.entries.filter((entry) => entry.kind !== "precious");
-  const preciousEntries = input.entries.filter((entry) => entry.kind === "precious");
+  // Before any dedup lookup, so lookups compare the text as it will be stored.
+  const entries = input.entries.map((entry) => neutralizeImportEntry(entry));
+  const memoryEntries = entries.filter((entry) => entry.kind !== "precious");
+  const preciousEntries = entries.filter((entry) => entry.kind === "precious");
 
   const [exact, byKey, exactPrecious, pending] = await Promise.all([
     findExactActive(env, input.namespace, memoryEntries.map((entry) => entry.content)),
@@ -167,7 +181,7 @@ export async function importMemoryEntries(
     items.push(item);
   };
 
-  for (const [offset, entry] of input.entries.entries()) {
+  for (const [offset, entry] of entries.entries()) {
     const index = start + offset;
     try {
       const createdAt = entryCreatedAt(entry);

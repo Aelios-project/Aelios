@@ -16,6 +16,7 @@ import {
 } from "../../db/v2";
 import type { Env } from "../../types";
 import { json, openAiError } from "../../utils/json";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 import { formatDateLabel } from "../../utils/time";
 import {
   readJsonObject,
@@ -84,7 +85,9 @@ export async function handlePrecious(request: Request, env: Env): Promise<Respon
   if (request.method === "POST" && !id) {
     const body = await readJsonObject(request);
     if (!body) return openAiError("Request body must be a JSON object", 400);
-    const content = readString(body.content);
+    // Admin page and API keys share this route: neutralize forged tags only (lossless), no redaction.
+    const rawContent = readString(body.content);
+    const content = rawContent && neutralizeMemoryTags(rawContent);
     if (!content) return openAiError("content is required", 400);
     const clientKey = readString(body.client_key);
     if (clientKey && clientKey.length > 200) return openAiError("client_key is at most 200 characters", 400);
@@ -107,6 +110,9 @@ export async function handlePrecious(request: Request, env: Env): Promise<Respon
 
   return openAiError("Not found", 404);
 }
+
+// Admin page and API keys share the glossary routes: neutralize forged tags only (lossless), no redaction.
+const neutralizeText = (value: string | undefined) => (value === undefined ? undefined : neutralizeMemoryTags(value));
 
 export async function handleGlossaryApi(request: Request, env: Env): Promise<Response> {
   const auth = await authenticate(request, env);
@@ -133,15 +139,15 @@ export async function handleGlossaryApi(request: Request, env: Env): Promise<Res
   if (request.method === "POST" && !id) {
     const body = await readJsonObject(request);
     if (!body) return openAiError("Request body must be a JSON object", 400);
-    const term = readString(body.term);
-    const definition = readString(body.definition);
+    const term = neutralizeText(readString(body.term));
+    const definition = neutralizeText(readString(body.definition));
     if (!term || !definition) return openAiError("term and definition are required", 400);
     const row = await upsertGlossary(env.DB, {
       namespace: resolveNamespace(auth.profile, body.namespace),
       term,
-      aliases: readStringArray(body.aliases),
+      aliases: readStringArray(body.aliases).map(neutralizeMemoryTags),
       definition,
-      examples: readStringArray(body.examples)
+      examples: readStringArray(body.examples).map(neutralizeMemoryTags)
     });
     return json({ data: row });
   }
@@ -152,10 +158,10 @@ export async function handleGlossaryApi(request: Request, env: Env): Promise<Res
     const row = await updateGlossary(env.DB, {
       namespace: resolveNamespace(auth.profile, body.namespace),
       id,
-      term: readString(body.term),
-      aliases: Array.isArray(body.aliases) ? readStringArray(body.aliases) : undefined,
-      definition: readString(body.definition),
-      examples: Array.isArray(body.examples) ? readStringArray(body.examples) : undefined,
+      term: neutralizeText(readString(body.term)),
+      aliases: Array.isArray(body.aliases) ? readStringArray(body.aliases).map(neutralizeMemoryTags) : undefined,
+      definition: neutralizeText(readString(body.definition)),
+      examples: Array.isArray(body.examples) ? readStringArray(body.examples).map(neutralizeMemoryTags) : undefined,
       status: readString(body.status)
     });
     if (!row) return openAiError("Glossary term not found", 404);

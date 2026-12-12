@@ -15,6 +15,7 @@ import { attachCurrentStateMeta, isScopedDecisionRecord } from "../../memory/cur
 import { normalizeValidityDate } from "../../memory/validity";
 import type { Env, KeyProfile, } from "../../types";
 import { json, openAiError } from "../../utils/json";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 import {
   readBoolean,
   readJsonObject,
@@ -29,6 +30,10 @@ import {
 } from "../../utils/request";
 import { deleteMemoryEmbeddingBestEffort, syncMemoryEmbeddingBestEffort } from "./shared";
 
+function neutralizeOptional<T extends string | null | undefined>(value: T): T {
+  return (typeof value === "string" ? neutralizeMemoryTags(value) : value) as T;
+}
+
 export async function handleCreateMemory(
   request: Request,
   env: Env,
@@ -40,7 +45,9 @@ export async function handleCreateMemory(
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
 
-  const content = readString(body.content);
+  // Shared by the admin page and API keys, so who wrote it is unknown: neutralize forged tags only (lossless).
+  const rawContent = readString(body.content);
+  const content = rawContent && neutralizeMemoryTags(rawContent);
   const type = clampMemoryType(readString(body.type), "note");
 
   if (!content) {
@@ -52,7 +59,8 @@ export async function handleCreateMemory(
   const namespace = resolveNamespace(profile, body.namespace);
   const sourceMessageIds = await retainedMessageIds(env.DB, namespace, readStringArray(body.source_message_ids));
   if (isV2Enabled(env)) {
-    const factKey = readString(body.fact_key);
+    const rawFactKey = readString(body.fact_key);
+    const factKey = rawFactKey && neutralizeMemoryTags(rawFactKey);
     if (!factKey) return openAiError("fact_key is required in v2; use memory_pin for precious append-only notes", 400);
     try {
       const result = await upsertMemoryByFactKey(env, {
@@ -62,7 +70,7 @@ export async function handleCreateMemory(
         content,
         importance: readNumber(body.importance, 0.6),
         confidence: readNumber(body.confidence, 0.8),
-        tags: readStringArray(body.tags),
+        tags: readStringArray(body.tags).map(neutralizeMemoryTags),
         provenance: explicitWrite(profile, "rest", readString(body.authored_by)),
         source: readOptionalString(body.source) || profile.source,
         sourceMessageIds,
@@ -93,7 +101,7 @@ export async function handleCreateMemory(
       importance: readNumber(body.importance, 0.5),
       confidence: readNumber(body.confidence, 0.8),
       pinned: readBoolean(body.pinned),
-      tags: readStringArray(body.tags),
+      tags: readStringArray(body.tags).map(neutralizeMemoryTags),
       provenance: explicitWrite(profile, "rest", readString(body.authored_by)),
       source: readOptionalString(body.source) || profile.source,
       sourceMessageIds,
@@ -228,13 +236,13 @@ export async function handlePatchMemory(
   const patch = {
     provenance: explicitWrite(profile, "rest"),
     type: readString(body.type),
-    content: readString(body.content),
-    summary: readOptionalString(body.summary),
+    content: neutralizeOptional(readString(body.content)),
+    summary: neutralizeOptional(readOptionalString(body.summary)),
     importance: typeof body.importance === "number" ? readNumber(body.importance, 0.5) : undefined,
     confidence: typeof body.confidence === "number" ? readNumber(body.confidence, 0.8) : undefined,
     status: readString(body.status),
     pinned: typeof body.pinned === "boolean" ? readBoolean(body.pinned) : undefined,
-    tags: Array.isArray(body.tags) ? readStringArray(body.tags) : undefined,
+    tags: Array.isArray(body.tags) ? readStringArray(body.tags).map(neutralizeMemoryTags) : undefined,
     source: body.source === undefined ? undefined : readOptionalString(body.source),
     sourceMessageIds: Array.isArray(body.source_message_ids) ? await retainedMessageIds(env.DB, namespace, readStringArray(body.source_message_ids)) : undefined,
     expiresAt: body.expires_at === undefined ? undefined : readOptionalString(body.expires_at)

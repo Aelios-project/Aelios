@@ -10,6 +10,7 @@ import { runDailyMemoryDigest } from "../../memory/dailyDigest";
 import { writeDiaryAfterDream } from "../../memory/diaryWriter";
 import type { Env, KeyProfile } from "../../types";
 import { json, openAiError } from "../../utils/json";
+import { cleanMemoryWrite } from "../../utils/sanitize";
 import {
   readBoolean,
   readJsonObject,
@@ -50,7 +51,11 @@ export async function handleIngestMemories(
         handoff = undefined;
         console.warn("Resident letter exceeds current handoff limit; preserving raw ingest only");
       } else {
+        // The letter is written by the Resident's model: the same gate as an MCP handoff write. The raw message
+        // ingested below keeps the original text; only the current letter is cleaned.
         validateHandoff(handoffContent);
+        handoffContent = cleanMemoryWrite(handoffContent);
+        if (!handoffContent) handoff = undefined;
       }
     } catch (error) {
       if (error instanceof HandoffError) return openAiError(error.message, error.status);
