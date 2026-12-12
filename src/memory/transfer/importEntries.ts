@@ -12,7 +12,7 @@ import { importOrigin } from "../provenance";
 import { createImportCandidate, createPrecious, upsertMemoryByFactKey } from "../../db/v2";
 import type { Env } from "../../types";
 import { sha256Hex } from "../../utils/hash";
-import { cleanMemoryField, cleanMemoryWrite } from "../../utils/sanitize";
+import { neutralizeMemoryTags } from "../../utils/sanitize";
 import { findSimilarActiveMemory } from "../dedupGate";
 import type { ImportEntry } from "./memoryText";
 
@@ -136,11 +136,15 @@ async function findExactPrecious(env: Env, namespace: string, contents: string[]
   return found;
 }
 
-function cleanImportEntry(entry: ImportEntry): ImportEntry {
-  let content = "";
-  try { content = cleanMemoryWrite(entry.content); } catch { /* too long: reported as failed below */ }
-  const factKey = entry.factKey === null ? null : cleanMemoryField(entry.factKey) || null;
-  return { ...entry, content, factKey, tags: entry.tags.map(cleanMemoryField).filter(Boolean) };
+// Imports are run by hand from the admin page, like the REST writes: forged tags neutralized, nothing removed or
+// redacted, so an export imported again matches what is stored and adds no new version.
+function neutralizeImportEntry(entry: ImportEntry): ImportEntry {
+  return {
+    ...entry,
+    content: neutralizeMemoryTags(entry.content),
+    factKey: entry.factKey === null ? null : neutralizeMemoryTags(entry.factKey),
+    tags: entry.tags.map(neutralizeMemoryTags)
+  };
 }
 
 /**
@@ -160,8 +164,8 @@ export async function importMemoryEntries(
   const counts = emptyCounts();
   const items: EntryImportItem[] = [];
   const start = input.startIndex ?? 0;
-  // Imported text comes from elsewhere (another assistant's export): the full memory gate, before any dedup lookup.
-  const entries = input.entries.map((entry) => cleanImportEntry(entry));
+  // Before any dedup lookup, so lookups compare the text as it will be stored.
+  const entries = input.entries.map((entry) => neutralizeImportEntry(entry));
   const memoryEntries = entries.filter((entry) => entry.kind !== "precious");
   const preciousEntries = entries.filter((entry) => entry.kind === "precious");
 
@@ -180,7 +184,6 @@ export async function importMemoryEntries(
   for (const [offset, entry] of entries.entries()) {
     const index = start + offset;
     try {
-      if (!entry.content) throw new Error("content is empty after cleaning");
       const createdAt = entryCreatedAt(entry);
 
       if (entry.kind === "precious") {

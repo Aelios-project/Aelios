@@ -33,8 +33,9 @@ export function redactSecrets(text: string): string {
 // Every rule has a left boundary so a credential prefix inside an ordinary word does not match, and each starts at
 // most once per run of token characters, which keeps the scan linear.
 const MEMORY_SECRET_PATTERNS = [
-  // No /i, and the token needs a digit or a capital: "bearer token-based-authentication-flow." stays prose.
-  /(?<![A-Za-z0-9])[Bb]earer\s+(?=[a-z._~+/-]*[A-Z0-9])[A-Za-z0-9\-._~+/]{20,}=*/g,
+  // No /i, and the token needs a digit: "bearer token-based-authentication-flow." and the title-like
+  // "Bearer Authentication-Flow-Overview" stay prose.
+  /(?<![A-Za-z0-9])[Bb]earer\s+(?=[A-Za-z._~+/-]*[0-9])[A-Za-z0-9\-._~+/]{20,}=*/g,
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g,
   /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}/g,
   /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}/g,
@@ -48,6 +49,7 @@ const PRIVATE_KEY_BEGIN_RE = /-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g
 const PRIVATE_KEY_END_RE = /-----END\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----/g;
 
 // BEGIN … END without a lazy [\s\S]*? scan: once a BEGIN finds no END after it, no later BEGIN can, so stop there.
+// Trade-off: a key cut off before its END line is not redacted (a lone BEGIN line is more often prose about keys).
 function redactPrivateKeys(text: string): string {
   if (!text.includes("PRIVATE")) return text;
   let out = "";

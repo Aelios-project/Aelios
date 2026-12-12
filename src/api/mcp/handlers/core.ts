@@ -55,6 +55,17 @@ async function missingPageNote(db: D1Database, namespace: string, name: string):
     : `There is no page named "${name}". The notebook is empty.`;
 }
 
+const squashName = (name: string) => name.replace(/\s+/g, " ").trim();
+
+// Pages named before the memory gate keep their stored name (with "<system…" or hidden characters in it) while list
+// shows it cleaned. When the cleaned name finds nothing, take the page whose stored name cleans to the same name.
+async function resolveNotebookName(db: D1Database, namespace: string, name: string): Promise<string> {
+  if (await getNotebookPage(db, { namespace, name })) return name;
+  const wanted = squashName(name);
+  const legacy = (await listNotebookPages(db, { namespace })).find((page) => squashName(cleanMemoryField(page.name)) === wanted);
+  return legacy?.name ?? name;
+}
+
 async function callNotebook(
   db: D1Database,
   namespace: string,
@@ -67,8 +78,9 @@ async function callNotebook(
   }
   // Page names come back in list, wake_up and error notes; the same cleaning on every lookup keeps them addressable.
   const rawName = readString(args.name);
-  const name = rawName && cleanMemoryField(rawName);
-  if (!name) return toolError("name is required");
+  const cleanedName = rawName && cleanMemoryField(rawName);
+  if (!cleanedName) return toolError("name is required");
+  const name = await resolveNotebookName(db, namespace, cleanedName);
 
   if (action === "read") {
     const page = await getNotebookPage(db, { namespace, name });

@@ -45,13 +45,23 @@ export interface CreateMemoryCandidateInput {
   allowWorldFact?: boolean;
 }
 
+/** Model-written candidate fields that end up in memories: forged tags neutralized (lossless, idempotent). */
+export function neutralizeCandidate<T extends { content: string; factKey?: string | null; tags?: string[] }>(input: T): T {
+  return {
+    ...input,
+    content: neutralizeMemoryTags(input.content),
+    ...(input.factKey ? { factKey: neutralizeMemoryTags(input.factKey) } : {}),
+    ...(input.tags ? { tags: input.tags.map(neutralizeMemoryTags) } : {})
+  };
+}
+
 export async function createMemoryCandidate(
   db: D1Database,
   proposed: CreateMemoryCandidateInput,
   guard?: D1PreparedStatement
 ): Promise<MemoryCandidateRow> {
   // Candidates are model-written (dream, rolling extraction): forged tags neutralized before ids and dedup use the text.
-  const input = { ...proposed, content: neutralizeMemoryTags(proposed.content) };
+  const input = neutralizeCandidate(proposed);
   // 幂等闸：同一 namespace 下已有等价的 pending 候选就直接复用，不再入队。
   // dream 每晚重跑会对同一目标反复提删除/更新提案，没有这道闸队列会被灌满重复项。
   const observed = input.provenance?.creation_mode === "dream_derived";
@@ -92,14 +102,15 @@ export async function createMemoryCandidate(
   return dailyDecision ? await getMemoryCandidateById(db, { namespace: input.namespace, id }) ?? record : record;
 }
 
-export function bindMemoryCandidateInsert(db: D1Database, input: CreateMemoryCandidateInput, id = newId("cand")) {
+export function bindMemoryCandidateInsert(db: D1Database, proposed: CreateMemoryCandidateInput, id = newId("cand")) {
+  const input = neutralizeCandidate(proposed);
   const now = nowIso();
   const record: MemoryCandidateRow = {
     id,
     provenance: JSON.stringify(input.provenance) ?? null,
     namespace: input.namespace,
     type: storedMemoryType(input.type, "note", input.allowWorldFact),
-    content: neutralizeMemoryTags(input.content),
+    content: input.content,
     fact_key: input.factKey ?? null,
     confidence: input.confidence ?? 0.5,
     importance: input.importance ?? 0.5,

@@ -1,5 +1,5 @@
 import type { MemoryApiRecord, OpenAIChatMessage } from "../types";
-import { contentToText, sanitizeMemoryContent } from "../utils/sanitize";
+import { contentToText, neutralizeMemoryTags, sanitizeMemoryContent } from "../utils/sanitize";
 
 export function extractLastUserText(messages: OpenAIChatMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -61,7 +61,8 @@ export function formatMemoryPatch(memories: MemoryApiRecord[]): string {
   if (memories.length === 0) return "";
 
   const lines = memories.flatMap((memory) => {
-    const content = sanitizeMemoryContent(memory.content);
+    // This list is a prompt for a model: a lone forged tag that the message cleaning leaves behind is neutralized.
+    const content = neutralizeMemoryTags(sanitizeMemoryContent(memory.content));
     if (!content) return [];
     const importance = memory.importance.toFixed(2);
     const pinned = memory.pinned ? "[pinned]" : "";
