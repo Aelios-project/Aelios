@@ -104,7 +104,13 @@ Aelios 单次请求只发往一个上游，不重排客户端前缀，也不主�
 - **顶层 `cache_control` 兼容** 为兼容部分拒绝顶层 `cache_control` 的代理或 Vertex 线路，网关会将其转换为注入前最后一个可缓存块上的显式断点，原有断点保持不变，TTL 冲突或断点超过 4 个时提前返回 `400`。
 - **Anthropic thinking 策略** 支持 `auto`（默认）、`passthrough` 与 `drop_block`。主模型走 Messages API 时，`auto` 对原生 Anthropic 及模型 ID 含 `claude` 的请求启用前缀失配处理，匹配忽略大小写。上游拒绝自动添加的控制参数时，网关按客户端原有的思考设置重试一次。完整行为矩阵见 [docs/request-contract.md](request-contract.md)。
 - **工具字段自适应剥离** 当某条线路返回 `400` 并提示 `unrecognizedProperty=<字段>`（常见于 Vertex 拒绝工具级 `cache_control` 或中转层拒绝 `eager_input_streaming`），网关剥离该字段重试，并在当前 isolate 按线路记住该规则。若希望首轮即预先剥离，可在「设置 → 模型与线路」填写逗号分隔的 `UPSTREAM_STRIP_TOOL_FIELDS`（工具核心字段 `name`、`description`、`input_schema`、`type` 受保护，禁止剥离）。
-- **诊断响应头** 响应附带 `x-aelios-identity`、`x-aelios-memory`、`x-aelios-provider`、`x-aelios-model` 与 `x-aelios-normalized`（已清洗的非规范字段数），实际模型与 provider 优先采用上游返回的 `cf-aig-model` / `cf-aig-provider`。`recall_explain` 回执会在稀有专名保送命中时于 `decisions` 与 `items` 中记录 `reason: "lexical_anchor_selected"` 及触发词 `anchor_term`。
+- **诊断响应头** 响应附带 `x-aelios-identity`、`x-aelios-memory`、`x-aelios-provider`、`x-aelios-model` 与 `x-aelios-normalized`（已清洗的非规范字段数），实际模型与 provider 优先采用上游返回的 `cf-aig-model` / `cf-aig-provider`。`recall_explain` 回执会在专名或黑话优先选入时于 `decisions` 与 `items` 中记录 `reason: "lexical_anchor_selected"` 及触发词 `anchor_term`。
+
+### 专名优先召回
+
+`/admin → 设置 → 记忆召回` 中的 `RECALL_LEXICAL_ANCHORS` 默认关闭。开启后，网关和 Hook 在全局预算内至多保留一个低分命中，未登记的稀有专名须达到 `0.02`，实际命中的黑话或别名可免分数限制。短别名也可能误触。可在「召回记录」查看触发词和实际注入片段。详见[专名优先召回规则](memory-lifecycle.md#专名优先召回默认关)。
+
+住户使用 Claude 盒子时，自行调用 v2 REST `POST /v1/memory/recall` 并把非空的 `data` 拼在用户内容之后。这条路径与 MCP `recall` 也使用专名规则，但不会生成网关的 `recall_explain`。客户端收到召回结果后是否把它交给模型，需要在客户端一侧核对。
 
 ## Hook 接口（magpie 插件用）
 

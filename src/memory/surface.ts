@@ -21,6 +21,7 @@ export interface SurfaceEntry {
   speaker?: string;
   /** Verified rare proper-noun anchor term contained verbatim in this entry, if any. */
   anchorTerm?: string;
+  glossaryAnchor?: boolean;
   currentState?: import("./currentState/projection").CurrentState;
 }
 

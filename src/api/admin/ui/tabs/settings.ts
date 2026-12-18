@@ -376,7 +376,7 @@ export const ADMIN_TAB_SETTINGS = `      <!-- ===== 设置 ===== -->
                         </div>
                         <template x-for="(decision, i) in (record.decisions || [])" :key="i">
                           <div class="mt-2 pt-2" style="border-top: 1px solid var(--div)">
-                            <p class="text-xs" :style="decision.injected ? 'color: var(--ct)' : 'color: var(--t3)'" x-text="(decision.injected ? L('已选 · ', 'Chosen · ') : L('未选 · ', 'Skipped · ')) + recallReasonLabel(decision.reason)"></p>
+                            <p class="text-xs" :style="decision.injected ? 'color: var(--ct)' : 'color: var(--t3)'" x-text="(decision.injected ? L('已选 · ', 'Chosen · ') : L('未选 · ', 'Skipped · ')) + recallReasonLabel(decision.reason) + (decision.anchor_term ? ' · ' + decision.anchor_term : '')"></p>
                             <p class="mt-1 text-xs muted" x-show="decision.score != null" x-text="decision.score != null ? L('相关分数 ', 'Relevance ') + Number(decision.score).toFixed(3) : ''"></p>
                             <p class="mt-1 whitespace-pre-wrap text-sm" x-text="decision.excerpt || ''"></p>
                             <p class="mono mt-1 break-all text-[11px] muted" x-text="(decision.namespace || '') + ' / ' + (decision.id || decision.kind || '')"></p>

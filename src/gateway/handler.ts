@@ -1,18 +1,17 @@
 import { authenticate } from "../auth/apiKey";
-import { markMemoriesInjected, listPrecious, matchGlossary } from "../db/v2";
+import { markMemoriesInjected, listPrecious } from "../db/v2";
 import { readDreamTimeZone } from "../memory/dreamEnv";
 import { recallInjectionBudget } from "../memory/filter";
-import { fetchMissingAnchorMemories, findLexicalAnchorTerms, matchAnchorTerm } from "../memory/lexicalAnchor";
+import { matchAnchorTerm } from "../memory/lexicalAnchor";
 import { meetingDayNote } from "../memory/meetingDay";
 import { isEvidenceQuery, isPreciousRelevant, isTemporalQuery, selectRelevantPrecious, shapeRecallQuery } from "../memory/queryShape";
 import { orderCurrentStateSurface } from "../memory/currentState/surface";
 import { selectRecall } from "../memory/recallSelector";
 import { searchQuotes } from "../memory/quotes";
 import { assembleRecallSurface, type SurfaceEntry } from "../memory/surface";
-import { buildCoreFingerprint, runRecall, type RecallHit } from "../memory/v2/recall";
+import { buildCoreFingerprint, runRecall } from "../memory/v2/recall";
 import type { Env } from "../types";
 import { newId } from "../utils/ids";
-import { parseStringArray } from "../utils/parse";
 import { nowIso } from "../utils/time";
 import { cleanMessageText } from "../utils/sanitize";
 import { codingClient, codingSpeech, recallWords } from "./coding";
@@ -76,17 +75,8 @@ export async function recallPatch(
   }
 
   const spaces = await Promise.allSettled(namespaces.map(async (namespace) => {
-    const anchorQuery = shaped.thin ? [query, ...recent].filter(Boolean).join("\n") : query;
-    const [precious, glossaryRows] = await Promise.all([
+    const [precious, recall, quotes] = await Promise.all([
       listPrecious(env.DB, { namespace, limit: 80 }),
-      matchGlossary(env.DB, { namespace, query: anchorQuery })
-    ]);
-    const anchorTerms = await findLexicalAnchorTerms(env.DB, { namespace, query: anchorQuery, glossaryRows });
-    const spaceShaped = anchorTerms.length
-      ? shapeRecallQuery({ query, recent, priorityTokens: anchorTerms })
-      : shaped;
-    const relevantPrecious = selectRelevantPrecious(precious, spaceShaped.lexicalTokens);
-    const [recall, quotes] = await Promise.all([
       runRecall({ ...env, ENABLE_MEMORY_RERANKER: "false" }, {
         namespace,
         query,
@@ -95,14 +85,13 @@ export async function recallPatch(
         core_fingerprint: buildCoreFingerprint([]),
         grounded: false,
         attach_week_blocks: temporal,
-        assistant_name: assistantNameOf(identity),
-        ...(anchorTerms.length ? { priorityTokens: anchorTerms } : {})
+        assistant_name: assistantNameOf(identity)
       }),
       evidence
         ? searchQuotes(env.DB, {
             namespace,
             query,
-            tokens: spaceShaped.lexicalTokens,
+            tokens: shaped.lexicalTokens,
             limit: 4,
             excludeIds: options.excludeMessageIds,
             excludeVisibleIn: options.excludeVisibleIn
@@ -110,44 +99,17 @@ export async function recallPatch(
         : Promise.resolve([])
     ]);
 
+    const anchorTerms = recall.anchor_terms ?? [];
+    const glossaryTerms = new Set(recall.glossary_hits.map(g => g.anchor_term));
+    const spaceShaped = anchorTerms.length ? shapeRecallQuery({ query, recent, priorityTokens: anchorTerms }) : shaped;
+    const relevantPrecious = selectRelevantPrecious(precious, spaceShaped.lexicalTokens);
     const weekBlocks = temporal
       ? recall.week_blocks.filter((block) =>
         isPreciousRelevant(`${block.week} ${block.title} ${block.summary}`, spaceShaped.lexicalTokens)
       )
       : [];
 
-    const existingMemoryIds = new Set(recall.hits.map(hit => hit.id));
-    const missingAnchors = anchorTerms.length
-      ? await fetchMissingAnchorMemories(env.DB, {
-          namespace,
-          anchorTerms,
-          existingContents: [
-            ...recall.hits.map(hit => hit.content),
-            ...relevantPrecious.map(p => p.content),
-            ...recall.glossary_hits.map(p => `${p.term}: ${p.definition}`)
-          ],
-          existingIds: existingMemoryIds
-        })
-      : [];
-    const regularHits: RecallHit[] = [
-      ...recall.hits,
-      ...missingAnchors.map((row): RecallHit => ({
-        id: row.id,
-        content: row.content,
-        type: row.type,
-        score: 0.1,
-        source_layer: "memory",
-        source: row.source ?? null,
-        backed: true,
-        kind: "memory",
-        authored_by: row.authored_by ?? null,
-        response_tendency: row.response_tendency ?? null,
-        recorded_date: row.created_at ?? null,
-        event_date: null,
-        fact_key: row.fact_key ?? null,
-        source_message_ids: parseStringArray(row.source_message_ids)
-      }))
-    ];
+    const regularHits = recall.hits;
     const quoteEntries = quotes.map(hit => ({
       kind: "quote", content: hit.content, id: hit.id, sourceIds: hit.source_ids,
       speaker: hit.role, recordedDate: hit.created_at
@@ -156,11 +118,10 @@ export async function recallPatch(
       .filter((row) => !relevantPrecious.some((kept) => kept.id === row.id))
       .slice(0, 12);
     const withAnchor = (entry: SurfaceEntry): SurfaceEntry => {
-      if (entry.kind === "impression") return { ...entry, namespace };
-      const anchorTerm = entry.anchorTerm ?? matchAnchorTerm(entry.content, anchorTerms);
-      return { ...entry, namespace, ...(anchorTerm ? { anchorTerm } : {}) };
+      const term = entry.kind === "quote" || entry.kind === "precious"
+        ? matchAnchorTerm(entry.content, anchorTerms) : entry.anchorTerm;
+      return { ...entry, namespace, ...(term ? { anchorTerm: term, glossaryAnchor: glossaryTerms.has(term) } : {}) };
     };
-    const glossaryAliasByTerm = new Map(glossaryRows.map(row => [row.term, matchAnchorTerm(`${row.term} ${row.definition}`, anchorTerms) ?? row.term]));
     const entries: SurfaceEntry[] = [
       ...quoteEntries,
       ...relevantPrecious.map(p => ({ kind: "precious", content: p.content, id: p.id, recordedDate: p.created_at })),
@@ -168,11 +129,11 @@ export async function recallPatch(
         kind: "glossary",
         id: `glossary:${p.term}`,
         content: `${p.term}: ${p.definition}`,
-        anchorTerm: glossaryAliasByTerm.get(p.term) ?? p.term
+        anchorTerm: p.anchor_term
       })),
       ...regularHits.map(p => ({
         kind: memoryKind(p.source, p.type, p.authored_by), content: validityLabel(p.validity) + p.content, id: p.id,
-        sourceIds: p.source_message_ids, factKey: p.fact_key,
+        sourceIds: p.source_message_ids, factKey: p.fact_key, anchorTerm: p.anchor_term,
         recordedDate: p.recorded_date, eventDate: p.event_date, currentState: p.current_state
       })),
       ...weekBlocks.map(p => ({ kind: "impression", id: `week:${p.week}`, content: `${p.week}: ${p.summary}` }))

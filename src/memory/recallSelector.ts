@@ -4,7 +4,7 @@ import { readRecallIntent } from "./recallIntent";
 import { cleanMessageText } from "../utils/sanitize";
 import { evidenceWindows, formatExactExcerpt } from "./dankeRecall";
 import { isEvidenceQuery, lexicalOverlapScore, shapeRecallQuery } from "./queryShape";
-import { matchAnchorTerm } from "./lexicalAnchor";
+import { LEXICAL_ANCHOR_MIN_SCORE, matchAnchorTerm } from "./lexicalAnchor";
 import { IMPRESSION_DISCLAIMER } from "./impression";
 import type { SurfaceEntry } from "./surface";
 
@@ -147,15 +147,15 @@ export function prepareSelectorCandidates(input: SelectorInput): { candidates: S
     if (!windows.length) { decisions.push(trace(entry, allWindows.length ? "already_visible" : "no_safe_window")); continue; }
     let anchorTerm = entry.kind === "impression"
       ? undefined
-      : (entry.anchorTerm ?? matchAnchorTerm(content, input.anchorTerms));
+      : (entry.anchorTerm ?? matchAnchorTerm(content, input.anchorTerms ?? []));
     if (anchorTerm && entry.kind !== "glossary") {
-      const anchorLower = anchorTerm.toLowerCase();
-      if (!windows.some(w => w.toLowerCase().includes(anchorLower))) anchorTerm = undefined;
+      const term = anchorTerm;
+      if (!windows.some(w => matchAnchorTerm(w, [term]))) anchorTerm = undefined;
     }
-    const anchorLower = anchorTerm?.toLowerCase();
+    const windowTerms = anchorTerm ? [anchorTerm] : [];
     const ranked = windows.map((w, i) => ({
       i,
-      hasAnchor: Boolean(anchorLower && w.toLowerCase().includes(anchorLower)),
+      hasAnchor: Boolean(matchAnchorTerm(w, windowTerms)),
       score: lexicalOverlapScore(w, shaped.lexicalTokens)
     }))
       .sort((a, b) => Number(b.hasAnchor) - Number(a.hasAnchor) || b.score - a.score || a.i - b.i)
@@ -190,7 +190,7 @@ function renderSpan(c: SelectorCandidate, window: number, purpose: "answer" | "a
     exact: true,
     window,
     purpose,
-    ...(anchorTerm ? { anchorTerm } : {}),
+    anchorTerm,
     content: prefix + formatExactExcerpt(c.windows[window], purpose)
   };
 }
@@ -219,7 +219,7 @@ function pickEntries(
     if (exactOnly && (r.c.entry.kind !== "quote" || !["user", "assistant"].includes(r.c.entry.speaker ?? ""))) {
       return "original_unavailable";
     }
-    if (!r.anchorTerm && threshold !== null && r.score < threshold) return "below_rerank_threshold";
+    if (threshold !== null && r.score < threshold) return "below_rerank_threshold";
     if (purpose === "answer" && r.c.entry.kind === "impression") return "impression_not_evidence";
     return null;
   };
@@ -238,7 +238,12 @@ function pickEntries(
 
   // Guarantee one slot for the best eligible rare-term anchor (even in association
   // mode or when maxItems is 1), still respecting exactOnly, impression and char budget.
-  const reserved = input.maxItems > 0 ? ranked.find(r => r.anchorTerm && !blockReason(r)) : undefined;
+  const reserved = input.maxItems > 0 ? ranked.find(r => {
+    if (!r.anchorTerm) return false;
+    const reason = blockReason(r);
+    if (reason !== "below_rerank_threshold") return !reason;
+    return r.c.entry.glossaryAnchor || r.c.entry.kind === "glossary" || r.score >= LEXICAL_ANCHOR_MIN_SCORE;
+  }) : undefined;
   if (reserved) markSelected(reserved, recordKeys(reserved));
   // In association mode a guaranteed anchor can occupy one extra slot beyond the normal 1,
   // still capped by input.maxItems.
@@ -279,11 +284,11 @@ function pickEntries(
 function lexicalRanked(input: SelectorInput, candidates: SelectorCandidate[]): RankedSpan[] {
   const tokens = shapeRecallQuery({ query: input.query, recent: input.recent, priorityTokens: input.anchorTerms }).lexicalTokens;
   return candidates.map(c => {
-    const anchorLower = c.anchorTerm?.toLowerCase();
+    const windowTerms = c.anchorTerm ? [c.anchorTerm] : [];
     const best = c.windows.map((text, window) => ({
       text,
       window,
-      hasAnchor: Boolean(anchorLower && (c.entry.kind === "glossary" || text.toLowerCase().includes(anchorLower))),
+      hasAnchor: Boolean(c.anchorTerm && (c.entry.kind === "glossary" || matchAnchorTerm(text, windowTerms))),
       score: lexicalOverlapScore(text, tokens)
     })).sort((a, b) => Number(b.hasAnchor) - Number(a.hasAnchor) || b.score - a.score)[0];
     return { c, text: best.text, window: best.window, score: best.score, ...(c.anchorTerm && best.hasAnchor ? { anchorTerm: c.anchorTerm } : {}) };
@@ -317,9 +322,9 @@ async function rerankedSelection(env: Env, input: SelectorInput, candidates: Sel
       s.c.entry.speaker ? `${s.c.entry.speaker}: ${s.text}` : s.text));
     const ranked = candidates.map(c => {
       const indices = spans.flatMap((s, i) => s.c === c ? [i] : []);
-      const anchorLower = c.anchorTerm?.toLowerCase();
-      const matching = anchorLower
-        ? (c.entry.kind === "glossary" ? indices : indices.filter(i => spans[i].text.toLowerCase().includes(anchorLower)))
+      const windowTerms = c.anchorTerm ? [c.anchorTerm] : [];
+      const matching = c.anchorTerm
+        ? (c.entry.kind === "glossary" ? indices : indices.filter(i => matchAnchorTerm(spans[i].text, windowTerms)))
         : [];
       const pool = matching.length ? matching : indices;
       const best = pool.reduce((a, b) => scores[b] > scores[a] ? b : a);

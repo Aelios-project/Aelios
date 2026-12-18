@@ -1,148 +1,105 @@
 import type { GlossaryRow } from "../db/v2/glossary";
 import { parseStringArray } from "../utils/parse";
-import type { MemoryRecord } from "../types";
-import { extractAnchorCandidates, isAnchorCandidateToken } from "./queryShape";
+import { isDistinctiveToken } from "./queryShape";
 
-/** Maximum active memories a non-glossary term may appear in to still count as rare. */
 export const LEXICAL_ANCHOR_MAX_DOC_FREQ = 3;
-/** Maximum fraction of active memories a term may appear in once a space reaches the minimum size. */
 export const LEXICAL_ANCHOR_MAX_DOC_RATIO = 0.2;
-/** Minimum active memory count before the ratio cap applies (so a 1-memory space can match 1/1). */
 export const LEXICAL_ANCHOR_MIN_TOTAL_FOR_RATIO = 5;
-/** Maximum non-glossary candidate terms checked in one aggregate D1 query. */
-export const MAX_ANCHOR_PROBE_TERMS = 32;
+export const LEXICAL_ANCHOR_MIN_SCORE = 0.02;
+// D1 allows five compound terms. One is the bounded count of active records.
+const MAX_PROBES = 4;
+const COUNT_CAP = Math.ceil(LEXICAL_ANCHOR_MAX_DOC_FREQ / LEXICAL_ANCHOR_MAX_DOC_RATIO);
 
-export function isStrongAnchorSurface(term: string): boolean {
-  const t = term.trim();
-  return t.length >= 4 || (t.length >= 3 && /^[a-z0-9]+$/i.test(t));
+export function isRareDocFreq(df: number, total: number): boolean {
+  if (df < 1 || df > LEXICAL_ANCHOR_MAX_DOC_FREQ || df > total) return false;
+  return total < LEXICAL_ANCHOR_MIN_TOTAL_FOR_RATIO
+    ? total === 1 || df < total
+    : df / total <= LEXICAL_ANCHOR_MAX_DOC_RATIO;
 }
 
-export function isRareDocFreq(df: number, total: number, term?: string): boolean {
-  if (df < 1 || total < 1) return false;
-  if (df > LEXICAL_ANCHOR_MAX_DOC_FREQ) return false;
-  if (total < LEXICAL_ANCHOR_MIN_TOTAL_FOR_RATIO) {
-    // In tiny spaces (< 5 memories), require a longer/stronger surface form so
-    // a 2-char common word like "下雨" cannot turn 1/1 into a rare proper noun.
-    if (term !== undefined && !isStrongAnchorSurface(term)) return false;
-    return total === 1 ? df === 1 : df < total;
+// Only probe explicit names, title-bearing names and structured identifiers.
+// Never infer a name from an arbitrary substring, a bare English word or a URL.
+function outsideLinks(query: string): string {
+  return query.replace(/(?:[a-z]+:\/\/|www\.)[^\s，。！？、]+/gi, " ");
+}
+
+export function extractAnchorCandidates(query: string): string[] {
+  const text = outsideLinks(query);
+  const found: string[] = [];
+  // A two-character stem plus a title can occur anywhere in unsegmented
+  // Chinese. Neither the stem nor the title qualifies on its own.
+  const forms = /《([\p{Script=Han}]{3,12})》|(?<![a-z0-9_-])([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)(?![a-z0-9_-])|([\p{Script=Han}]{2}(?:大师|老师|博士|教授|先生|女士|小姐|导演|医生))/giu;
+  for (const m of text.matchAll(forms)) {
+    const term = m[1] || m[2] || m[3];
+    if (term.length > 24 || !isDistinctiveToken(term)) continue;
+    if (m[2] && !/\d/.test(term)) continue;
+    if (m[3] && /[的了是有和在我你他她]/.test(term.slice(0, 2))) continue;
+    found.push(term);
   }
-  return df / total <= LEXICAL_ANCHOR_MAX_DOC_RATIO;
+  return [...new Set(found.reverse())].slice(0, MAX_PROBES);
 }
 
-/** Matched glossary surface forms verbatim from the query (term and/or aliases). */
-export function matchedGlossaryTerms(query: string, rows: GlossaryRow[]): string[] {
-  const lower = query.toLowerCase();
-  if (!lower || !rows.length) return [];
-  const terms = new Set<string>();
-  for (const row of rows) {
-    const term = row.term.trim();
-    if (term.length >= 2 && lower.includes(term.toLowerCase())) terms.add(term);
-    for (const alias of parseStringArray(row.aliases)) {
-      const cleaned = alias.trim();
-      if (cleaned.length >= 2 && lower.includes(cleaned.toLowerCase())) terms.add(cleaned);
-    }
-  }
-  return [...terms].sort((a, b) => b.length - a.length || a.localeCompare(b));
-}
-
-/** Drop shorter non-glossary rare terms that are substrings of a longer kept rare term. */
-export function pruneSubsumedTerms(rareTerms: string[], glossaryTerms: string[]): string[] {
-  const glossarySet = new Set(glossaryTerms.map((t) => t.toLowerCase()));
-  const ordered = [...new Set(rareTerms.map((t) => t.trim()).filter(Boolean))]
-    .sort((a, b) => b.length - a.length || a.localeCompare(b));
-  const kept: string[] = [];
-  for (const term of ordered) {
-    const lower = term.toLowerCase();
-    if (!glossarySet.has(lower) && kept.some((longer) => longer.toLowerCase().includes(lower))) {
-      continue;
-    }
-    kept.push(term);
-  }
-  return kept;
-}
-
-/** Return the best matching anchor term contained verbatim in text (case-insensitive). */
-export function matchAnchorTerm(text: string, anchorTerms: string[] | undefined): string | undefined {
-  if (!anchorTerms?.length || !text) return undefined;
+export function matchAnchorTerm(text: string, terms: string[]): string | undefined {
   const lower = text.toLowerCase();
-  let best: string | undefined;
-  for (const raw of anchorTerms) {
-    const term = raw.trim();
-    if (!term) continue;
-    if (lower.includes(term.toLowerCase())) {
-      if (!best || term.length > best.length) best = term;
-    }
+  for (const term of terms) {
+    const token = term.toLowerCase();
+    if (!lower.includes(token)) continue;
+    // "lmc-5" must not match "lmc-50" or "other-lmc-5".
+    if (/^[a-z0-9_-]+$/.test(token) && !new RegExp(`(?<![a-z0-9_-])${token}(?![a-z0-9_-])`).test(lower)) continue;
+    return term;
   }
-  return best;
+  return undefined;
 }
 
-/**
- * Find conservative rare proper-noun anchor terms in a query for one namespace:
- * - Glossary terms/aliases matched in the query qualify immediately.
- * - Other candidates must pass isAnchorCandidateToken (which enforces isDistinctiveToken)
- *   and occur rarely among active, non-superseded memories in this namespace.
- */
-export async function findLexicalAnchorTerms(
-  db: D1Database,
-  input: { namespace: string; query: string; glossaryRows: GlossaryRow[] }
-): Promise<string[]> {
-  const glossaryTerms = matchedGlossaryTerms(input.query, input.glossaryRows);
-  const glossaryLower = new Set(glossaryTerms.map((t) => t.toLowerCase()));
-  const probeTerms = extractAnchorCandidates(input.query, MAX_ANCHOR_PROBE_TERMS)
-    .filter((term) => isAnchorCandidateToken(term) && !glossaryLower.has(term.toLowerCase()));
-  if (!probeTerms.length) return glossaryTerms;
-
-  try {
-    const sumCols = probeTerms.map((_, i) => `SUM(CASE WHEN instr(lower(content), lower(?)) > 0 THEN 1 ELSE 0 END) AS df_${i}`);
-    const sql = `SELECT COUNT(*) AS total, ${sumCols.join(", ")}
-      FROM memories
-      WHERE namespace = ? AND status = 'active'
-        AND (version_status IS NULL OR version_status != 'superseded')`;
-    const row = await db.prepare(sql).bind(...probeTerms, input.namespace).first<Record<string, unknown>>();
-    const total = Number(row?.total ?? 0);
-    const rare: string[] = [];
-    for (let i = 0; i < probeTerms.length; i++) {
-      const df = Number(row?.[`df_${i}`] ?? 0);
-      if (isRareDocFreq(df, total, probeTerms[i])) rare.push(probeTerms[i]);
-    }
-    return pruneSubsumedTerms([...glossaryTerms, ...rare], glossaryTerms);
-  } catch (error) {
-    console.error("lexical anchor df probe failed; using glossary terms only", { namespace: input.namespace, error });
-    return glossaryTerms;
-  }
+export function glossaryTrigger(query: string, row: GlossaryRow): string | undefined {
+  return matchAnchorTerm(outsideLinks(query), [row.term, ...parseStringArray(row.aliases)]
+    .map(t => t.trim()).filter(t => t.length >= 2).sort((a, b) => b.length - a.length));
 }
 
-/**
- * If hybrid topK crowded out an active memory containing a verified rare anchor term,
- * fetch those few rows directly (bounded by LEXICAL_ANCHOR_MAX_DOC_FREQ per term).
- */
-export async function fetchMissingAnchorMemories(
+export interface LexicalAnchors {
+  terms: string[];
+  glossary: Set<string>;
+  ids: string[];
+}
+
+export async function findLexicalAnchors(
   db: D1Database,
-  input: { namespace: string; anchorTerms: string[]; existingContents: string[]; existingIds: Set<string>; now?: number }
-): Promise<MemoryRecord[]> {
-  const uncovered = input.anchorTerms.filter(
-    (term) => !input.existingContents.some((content) => content.toLowerCase().includes(term.toLowerCase()))
-  );
-  if (!uncovered.length) return [];
-  const terms = uncovered.slice(0, 8);
-  const clauses = terms.map(() => "instr(lower(content), lower(?)) > 0");
-  const nowIso = new Date(input.now ?? Date.now()).toISOString();
-  try {
-    const result = await db
-      .prepare(
-        `SELECT * FROM memories
-         WHERE namespace = ? AND status = 'active'
-           AND (version_status IS NULL OR version_status != 'superseded')
-           AND NOT EXISTS (SELECT 1 FROM memory_lifecycle WHERE memory_id = memories.id AND julianday(valid_until) <= julianday(?))
-           AND (${clauses.join(" OR ")})
-         ORDER BY pinned DESC, importance DESC, updated_at DESC
-         LIMIT ?`
-      )
-      .bind(input.namespace, nowIso, ...terms, Math.min(terms.length * LEXICAL_ANCHOR_MAX_DOC_FREQ, 16))
-      .all<MemoryRecord>();
-    return (result.results ?? []).filter((row) => !input.existingIds.has(row.id));
-  } catch (error) {
-    console.error("lexical anchor fetch failed", { namespace: input.namespace, error });
-    return [];
+  input: { namespace: string; query: string; glossaryTerms: string[]; now: number }
+): Promise<LexicalAnchors> {
+  const glossary = new Set(input.glossaryTerms);
+  const probes = [...new Set([...glossary, ...extractAnchorCandidates(input.query)])].slice(0, MAX_PROBES);
+  const terms = [...glossary];
+  const ids = new Set<string>();
+  if (!probes.length) return { terms, glossary, ids: [] };
+
+  // A fourth match disqualifies a rare term. Fetch the matching IDs in the
+  // same statement so a low-importance card never needs a second text scan.
+  const active = `namespace = ? AND status = 'active'
+    AND (version_status IS NULL OR version_status != 'superseded')
+    AND NOT EXISTS (SELECT 1 FROM memory_lifecycle WHERE memory_id = memories.id
+      AND julianday(valid_until) <= julianday(?))`;
+  const scope = [input.namespace, new Date(input.now).toISOString()];
+  const parts = probes.map((_, i) => `SELECT ${i} AS probe, id FROM (
+    SELECT id FROM memories WHERE ${active} AND instr(lower(content), lower(?)) > 0
+    LIMIT ${LEXICAL_ANCHOR_MAX_DOC_FREQ + 1})`);
+  const binds = probes.flatMap(term => [...scope, term]);
+  if (probes.some(t => !glossary.has(t))) {
+    parts.push(`SELECT -1 AS probe, id FROM (SELECT id FROM memories WHERE ${active} LIMIT ${COUNT_CAP})`);
+    binds.push(...scope);
   }
+  try {
+    const { results } = await db.prepare(parts.join(" UNION ALL ")).bind(...binds).all<{ probe: number; id: string }>();
+    const total = results.filter(r => r.probe === -1).length;
+    probes.forEach((term, i) => {
+      const rows = results.filter(r => r.probe === i);
+      if (!glossary.has(term)) {
+        if (!isRareDocFreq(rows.length, total)) return;
+        terms.push(term);
+      }
+      for (const row of rows) ids.add(row.id);
+    });
+  } catch (error) {
+    console.error("lexical anchor probe failed; using glossary only", { namespace: input.namespace, error });
+  }
+  return { terms: terms.sort((a, b) => b.length - a.length), glossary, ids: [...ids] };
 }
