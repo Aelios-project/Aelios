@@ -151,7 +151,7 @@ async function callGateway(body: any) {
   await response.text();
   await Promise.all(pending);
   const explainRow = sqlite.prepare(
-    "SELECT payload_json FROM memory_events WHERE event_type = 'recall_explain' ORDER BY created_at DESC LIMIT 1"
+    "SELECT payload_json FROM memory_events WHERE event_type = 'recall_explain' ORDER BY created_at DESC, rowid DESC LIMIT 1"
   ).get() as { payload_json: string } | undefined;
   return {
     response,
@@ -211,14 +211,14 @@ test("findLexicalAnchorTerms accepts rare proper nouns and glossary entries whil
   insertMemory("m6", "老公今天把花浇好了。");
 
   const probe = (query: string, glossaryTerms: string[] = []) =>
-    findLexicalAnchors(db, { namespace: "partner-a", query, glossaryTerms, now: Date.now() });
+    findLexicalAnchors(db, { namespace: "partner-a", cleanQuery: query, glossaryTerms, now: Date.now() });
   assert.deepEqual((await probe("刚刚突然想到记忆大师")).terms, ["记忆大师"]);
   assert.deepEqual((await probe("老公今天忙吗")).terms, []);
   insertGlossary("g1", "老公", "就是你", ["大猪蹄子"]);
   const row = sqlite.prepare("SELECT * FROM glossary WHERE id = 'g1'").get() as any;
   assert.equal(glossaryTrigger("大猪蹄子在干嘛", row), "大猪蹄子");
   assert.equal(glossaryTrigger("今天忙吗", row), undefined);
-  assert.deepEqual((await probe("老公今天忙吗", ["老公"])).terms, ["老公"]);
+  assert.deepEqual((await probe("老公今天忙吗", ["老公"])).terms, []);
 });
 
 test("anchors survive MAX_CANDIDATES=16 cutoff and low rerank scores in association mode", async () => {
@@ -269,15 +269,15 @@ test("association mode reserves an extra slot for an anchor alongside a top norm
     { anchorTerms: ["记忆大师"], maxItems: 2 }
   );
   const both = await selectRecall(envScores, i);
-  assert.deepEqual(both.entries.map(e => e.id), ["m2", "m0"]);
+  assert.deepEqual(both.entries.map(e => e.id), ["m0", "m2"]);
   assert.equal(both.decisions.find(d => d.id === "m2")?.reason, "lexical_anchor_selected");
   assert.equal(both.decisions.find(d => d.id === "m2")?.anchor_term, "记忆大师");
   assert.equal(both.decisions.find(d => d.id === "m0")?.reason, "rerank_selected");
   assert.equal(both.decisions.find(d => d.id === "m1")?.reason, "item_budget");
 
   const one = await selectRecall(envScores, { ...i, maxItems: 1 });
-  assert.deepEqual(one.entries.map(e => e.id), ["m2"]);
-  assert.equal(one.decisions.find(d => d.id === "m0")?.reason, "item_budget");
+  assert.deepEqual(one.entries.map(e => e.id), ["m0"]);
+  assert.equal(one.decisions.find(d => d.id === "m2")?.reason, "below_rerank_threshold");
 });
 
 test("multi-window anchor selects the matching window and drops anchor status if that window is already visible", async () => {
@@ -496,21 +496,17 @@ test("only one card may pass below the ordinary floor, even for two verified nam
   }
 });
 
-test("below 0.02 only the actual glossary trigger can bypass the floor", async () => {
-  mockRerank(0.019);
+test("card evidence replaces the mock score floor and long aliases keep their actual trigger", async () => {
+  mockRerank(0.001);
   insertMemory("one", "记忆大师写了一封信。");
-  const { response } = await callGateway({ messages: [{ role: "user", content: masterQuery }] });
-  assert.equal(response.headers.get("x-aelios-memory"), "empty");
-  for (const route of ["rest", "mcp"] as const) {
-    assert.deepEqual(await explicitRecall(route, masterQuery), []);
-  }
-  insertGlossary("g", "夜航", "不是被查询的词", ["耿鬼"]);
+  assert.deepEqual(await allRoutes(masterQuery), sameHit("one"));
+  insertGlossary("g", "夜航", "她认识的朋友", ["小夜曲"]);
   mockRerank(0);
-  const { explain } = await callGateway({ messages: [{ role: "user", content: "聊聊耿鬼吧" }] });
-  assert.equal(explain.items[0].anchor_term, "耿鬼");
-  insertMemory("ghost", "耿鬼参加了聚会。");
+  const { explain } = await callGateway({ messages: [{ role: "user", content: "聊聊小夜曲吧" }] });
+  assert.equal(explain.items[0].anchor_term, "小夜曲");
+  insertMemory("ghost", "小夜曲参加了聚会。");
   for (const route of ["rest", "mcp"] as const) {
-    const hits = await explicitRecall(route, "聊聊耿鬼吧");
+    const hits = await explicitRecall(route, "聊聊小夜曲吧");
     assert.deepEqual(hits.map(h => h.id), ["ghost"]);
   }
 });
@@ -540,7 +536,7 @@ test("the probe skips ordinary chat and stays within the D1 statement limits", a
     return db.prepare(sql);
   }} as D1Database;
   const probe = (query: string) => findLexicalAnchors(counted, {
-    query, namespace: "partner-a", glossaryTerms: [], now: Date.now()
+    cleanQuery: query, namespace: "partner-a", glossaryTerms: [], now: Date.now()
   });
   await probe(marketQuery);
   assert.equal(statements, 0);
@@ -561,7 +557,7 @@ test("one mixed chat promotes the name alone and records the real trigger", asyn
     [["master", "lexical_anchor_selected", "记忆大师"]]);
 });
 
-test("REST and MCP reserve one spot within k even if a normal hit scores higher", async () => {
+test("REST and MCP do not displace a regular hit at k=1", async () => {
   insertMemory("master", "记忆大师的个人记录。");
   insertMemory("market", "超市有牛奶。", "partner-a", 1);
   env.AI.run = async (_model: string, data: any) => ({
@@ -570,7 +566,7 @@ test("REST and MCP reserve one spot within k even if a normal hit scores higher"
   });
   for (const route of ["rest", "mcp"] as const) {
     const query = `${marketQuery}顺路遇见记忆大师`;
-    assert.deepEqual((await explicitRecall(route, query, { k: 1 })).map(h => h.id), ["master"]);
+    assert.deepEqual((await explicitRecall(route, query, { k: 1 })).map(h => h.id), ["market"]);
   }
 });
 
@@ -582,4 +578,191 @@ test("a prior glossary match does not give a thin follow-up a new low-score exem
     { role: "user", content: "然后呢" }
   ] });
   assert.equal(response.headers.get("x-aelios-memory"), "empty");
+});
+
+async function allRoutes(query: string) {
+  const rest = await explicitRecall("rest", query);
+  const mcp = await explicitRecall("mcp", query);
+  const { response, explain } = await callGateway({ messages: [{ role: "user", content: query }] });
+  assert.equal(response.status, 200);
+  return {
+    rest: rest.map(h => h.id),
+    mcp: mcp.map(h => h.id),
+    gateway: (explain?.items ?? []).map((h: { id: string }) => h.id)
+  };
+}
+
+const noHits = { rest: [], mcp: [], gateway: [] };
+const sameHit = (id: string) => ({ rest: [id], mcp: [id], gateway: [id] });
+
+for (const [term, query] of [
+  ["那个老师", "那个老师真烦，又拖堂"],
+  ["去看医生", "明天要去看医生，好烦"],
+  ["数学老师", "我们数学老师今天又拖堂了"],
+  ["一个大师", "刷到一个大师在讲风水，好扯"],
+  ["新闻联播", "隔壁又在放《新闻联播》好吵"],
+  ["我的妈妈", "今天的作文题目是《我的妈妈》"],
+  ["utf-8", "这个文件编码是 utf-8 吗"],
+  ["error-404", "报错 error-404 了，页面打不开"],
+  ["iphone-15", "这个链接打不开 apple.com/cn/iphone-15 帮我看看"],
+  ["user_id2", "贴段代码\n```js\nconst user_id2 = load()\n```"],
+  ["user_id2", "const user_id2 = load()"]
+]) {
+  test(`no low-score exemption for incidental text: ${query}`, async () => {
+    mockRerank(0.02);
+    insertMemory("noise", `${term}是她过去提到过的内容。`);
+    assert.deepEqual(await allRoutes(query), noHits);
+  });
+}
+
+test("short glossary terms and aliases do not earn a free pass inside other words or on their own", async () => {
+  mockRerank(0.02);
+  insertGlossary("g", "大白", "她的老朋友", ["小白"]);
+  insertMemory("white", "大白是她的朋友。");
+  insertMemory("alias", "小白是她的朋友。");
+  for (const query of ["今天吃了一颗大白兔奶糖", "晚饭炒了个小白菜", "聊聊大白", "小白"]) {
+    assert.deepEqual(await allRoutes(query), noHits, query);
+  }
+});
+
+test("a proper name does not need a matching title suffix", async () => {
+  mockRerank(0.01);
+  for (const [id, name, query] of [
+    ["friend", "张伟", "刚想起张伟"],
+    ["cat", "小咪", "聊聊小咪"],
+    ["teacher", "王老师", "刚刚见到王老师"],
+    ["alice", "Alice", "昨天见到 Alice"],
+    ["model", "SAG2", "聊聊 SAG2"],
+    ["ghost", "耿鬼", "「耿鬼」"],
+    ["book", "三体", "《三体》"]
+  ]) {
+    insertMemory(id, `${name}是她经常提到的名字。`);
+    assert.deepEqual(await allRoutes(query), sameHit(id), query);
+  }
+  assert.deepEqual(await allRoutes("【耿鬼】"), sameHit("ghost"));
+});
+
+test("equal raw scores prefer query order, then stable id, even after REST delivery decay", async () => {
+  mockRerank(0.02);
+  insertMemory("a", "记忆大师写过歌。");
+  insertMemory("z", "茶艺大师写过书。");
+  const query = "提到茶艺大师和记忆大师";
+  for (let i = 0; i < 2; i++) assert.deepEqual(await allRoutes(query), sameHit("z"));
+});
+
+test("the same term on two eligible cards breaks a tie by stable id", async () => {
+  mockRerank(0.02);
+  insertMemory("z", "记忆大师写过书。");
+  insertMemory("a", "记忆大师写过歌。");
+  insertMemory("other", "另一个话题。");
+  for (let i = 0; i < 2; i++) assert.deepEqual(await allRoutes(masterQuery), sameHit("a"));
+});
+
+test("a bare common noun and a matching sentence subject need more evidence", async () => {
+  insertMemory("drink", "奶茶是她最爱的饮料。");
+  insertMemory("food", "草莓蛋糕是她最爱的甜点。");
+  insertMemory("drink2", "冰美式是她最爱的饮料。");
+  for (const query of ["聊聊奶茶", "想到草莓蛋糕", "冰美式"]) {
+    assert.deepEqual(await allRoutes(query), noHits, query);
+  }
+});
+
+test("a registered identifier in a bare URL or code is not a glossary trigger", async () => {
+  insertGlossary("g", "iphone-15", "手机", ["user_id2"]);
+  insertMemory("phone", "iphone-15 是她的手机。");
+  for (const query of ["apple.com/cn/iphone-15", "const user_id2 = load()", "`user_id2`"]) {
+    assert.deepEqual(await allRoutes(query), noHits, query);
+  }
+});
+
+test("normal hits lead and an association may use only one remaining slot", async () => {
+  insertMemory("guitar", "吉他是她的乐器。");
+  insertMemory("master", "记忆大师是她的朋友。");
+  // A single CJK bigram alone does not clear explicit search's grounding gate.
+  env.VECTORIZE = { async query() { return { matches: [{ id: "mem_guitar", score: 0.9 }] }; } };
+  env.AI.run = async (_model: string, data: any) => !data.contexts ? { data: [[0.5]] } : ({
+    response: data.contexts.map((c: any, id: number) => ({ id, score: c.text.includes("吉他") ? 0.9 : 0.02 }))
+  });
+  const query = "吉他，记忆大师";
+  const ids = ["guitar", "master"];
+  assert.deepEqual(await allRoutes(query), { rest: ids, mcp: ids, gateway: ids });
+  for (const route of ["rest", "mcp"] as const) {
+    assert.deepEqual((await explicitRecall(route, query, { k: 1 })).map(h => h.id), ["guitar"]);
+  }
+  env.MEMORY_FILTER_MAX_CANDIDATES = "1";
+  for (const route of ["rest", "mcp"] as const) {
+    assert.deepEqual((await explicitRecall(route, query)).map(h => h.id), ["guitar"]);
+  }
+  env.MEMORY_FILTER_MAX_OUTPUT = "1";
+  const { explain } = await callGateway({ messages: [{ role: "user", content: query }] });
+  assert.deepEqual(explain.items.map((h: any) => h.id), ["guitar"]);
+});
+
+test("yes enables the setting without exposing private selector metadata on MCP", async () => {
+  env.RECALL_LEXICAL_ANCHORS = "yes";
+  insertMemory("master", "记忆大师是她的朋友。");
+  const hits = await explicitRecall("mcp", masterQuery);
+  assert.equal(hits[0]?.id, "master");
+  assert.ok(!("anchor_term" in hits[0]));
+});
+
+test("an incidental mention in the card cannot earn the low-score slot", async () => {
+  mockRerank(0.02);
+  insertMemory("noise", "散步时看到有人在卖记忆大师同款的帽子。");
+  assert.deepEqual(await allRoutes(masterQuery), noHits);
+});
+
+test("hook injects the named subject but not the incidental title", async () => {
+  insertMemory("master", "记忆大师是她的朋友。");
+  insertMemory("noise", "数学老师是她提到的人。");
+  for (const [content, expected] of [[masterQuery, "injected"], ["我们数学老师今天又拖堂了", "empty"]]) {
+    const response = await worker.fetch(new Request("https://aelios.test/v1/hook/recall", {
+      method: "POST",
+      headers: { authorization: "Bearer owner-key", "content-type": "application/json" },
+      body: JSON.stringify({ protocol: "messages", model: "partner",
+        body: { model: "partner", messages: [{ role: "user", content }] } })
+    }), env, ctx);
+    assert.equal(response.status, 200);
+    const result = await response.json() as any;
+    assert.equal(result.memory, expected);
+    if (expected === "injected") assert.match(result.patch, /记忆大师是她的朋友/);
+  }
+});
+
+test("related cards do not inherit the named seed's exemption", async () => {
+  env.RELATION_EXPANSION = "true";
+  mockRerank(0.02);
+  insertMemory("master", "记忆大师是她的朋友。");
+  insertMemory("neighbor", "周末在家打扫卫生。");
+  sqlite.exec("INSERT INTO memory_relations(src_id,dst_id,rel_type,weight,created_by,created_at) VALUES ('master','neighbor','supports',1,'test','2026-01-01')");
+  assert.deepEqual(await allRoutes(masterQuery), sameHit("master"));
+});
+
+test("a gateway reranker timeout falls back to the matching subject", async () => {
+  const result = await selectRecall({
+    RECALL_RERANK_TIMEOUT_MS: "100", AI: { run: () => new Promise(() => {}) }
+  } as any, selectorInput(masterQuery, ["记忆大师写过书。"], { anchorTerms: ["记忆大师"] }));
+  assert.equal(result.reason, "reranker_timeout");
+  assert.equal(result.decisions[0].reason, "lexical_anchor_selected");
+});
+
+test("a full batch of names cannot crowd out the leading regular gateway candidate", async () => {
+  const names = Array.from({ length: 18 }, (_, i) => `记忆大师写过第${i}本书。`);
+  const input = selectorInput("吉他，记忆大师", [...names, "吉他课改在周三。"], { anchorTerms: ["记忆大师"] });
+  const { candidates } = prepareSelectorCandidates(input);
+  assert.equal(candidates.length, 16);
+  assert.ok(candidates.some(c => c.entry.id === "m18"));
+});
+
+test("a short alias can still qualify by normal relevance", async () => {
+  mockRerank(0.8);
+  insertGlossary("g", "大白", "她的朋友", ["小白"]);
+  const { explain } = await callGateway({ messages: [{ role: "user", content: "聊聊小白" }] });
+  assert.equal(explain.items[0].id, "glossary:大白");
+  assert.equal(explain.decisions.find((d: any) => d.id === "glossary:大白")?.reason, "rerank_selected");
+});
+
+test("an English identity statement corroborates a name", async () => {
+  insertMemory("alice", "Alice is my friend from school.");
+  assert.deepEqual(await allRoutes("Alice"), sameHit("alice"));
 });

@@ -4,7 +4,7 @@ import { readRecallIntent } from "./recallIntent";
 import { cleanMessageText } from "../utils/sanitize";
 import { evidenceWindows, formatExactExcerpt } from "./dankeRecall";
 import { isEvidenceQuery, lexicalOverlapScore, shapeRecallQuery } from "./queryShape";
-import { LEXICAL_ANCHOR_MIN_SCORE, matchAnchorTerm } from "./lexicalAnchor";
+import { cardAnchor, compareAnchors, matchAnchorTerm } from "./lexicalAnchor";
 import { IMPRESSION_DISCLAIMER } from "./impression";
 import type { SurfaceEntry } from "./surface";
 
@@ -147,7 +147,7 @@ export function prepareSelectorCandidates(input: SelectorInput): { candidates: S
     if (!windows.length) { decisions.push(trace(entry, allWindows.length ? "already_visible" : "no_safe_window")); continue; }
     let anchorTerm = entry.kind === "impression"
       ? undefined
-      : (entry.anchorTerm ?? matchAnchorTerm(content, input.anchorTerms ?? []));
+      : (entry.anchorTerm ?? (input.anchorTerms?.length ? cardAnchor(content, input.anchorTerms) : undefined));
     if (anchorTerm && entry.kind !== "glossary") {
       const term = anchorTerm;
       if (!windows.some(w => matchAnchorTerm(w, [term]))) anchorTerm = undefined;
@@ -164,10 +164,12 @@ export function prepareSelectorCandidates(input: SelectorInput): { candidates: S
     survivors.push({ entry, windows, ...(anchorTerm ? { anchorTerm } : {}) });
   }
   // Place verified rare-term anchors ahead of the MAX_CANDIDATES=16 cutoff.
-  const ordered = [
-    ...survivors.filter(item => item.anchorTerm),
-    ...survivors.filter(item => !item.anchorTerm)
-  ];
+  const anchors = survivors.filter(item => item.anchorTerm);
+  const ordinary = survivors.filter(item => !item.anchorTerm);
+  // Across many spaces, names alone can fill the entire batch. Keep
+  // the leading ordinary candidate in contention for the first slot.
+  const reserved = ordinary.length ? MAX_CANDIDATES - 1 : MAX_CANDIDATES;
+  const ordered = [...anchors.slice(0, reserved), ...ordinary, ...anchors.slice(reserved)];
   const candidates: SelectorCandidate[] = [];
   for (const item of ordered) {
     if (candidates.length >= MAX_CANDIDATES) { decisions.push(trace(item.entry, "candidate_budget")); continue; }
@@ -236,41 +238,33 @@ function pickEntries(
     for (const key of keys.sourceKeys) sources.add(key);
   };
 
-  // Guarantee one slot for the best eligible rare-term anchor (even in association
-  // mode or when maxItems is 1), still respecting exactOnly, impression and char budget.
-  const reserved = input.maxItems > 0 ? ranked.find(r => {
-    if (!r.anchorTerm) return false;
-    const reason = blockReason(r);
-    if (reason !== "below_rerank_threshold") return !reason;
-    return r.c.entry.glossaryAnchor || r.c.entry.kind === "glossary" || r.score >= LEXICAL_ANCHOR_MIN_SCORE;
-  }) : undefined;
-  if (reserved) markSelected(reserved, recordKeys(reserved));
-  // In association mode a guaranteed anchor can occupy one extra slot beyond the normal 1,
-  // still capped by input.maxItems.
-  const totalLimit = reserved ? Math.min(input.maxItems, baseLimit + (purpose === "association" ? 1 : 0)) : baseLimit;
-  let normalCount = 0;
-
-  for (const r of ranked) {
-    if (r === reserved) {
-      decisions.push({
-        ...trace(r.c.entry, "lexical_anchor_selected"),
-        score: r.score, window: r.window, purpose, excerpt: r.text, anchor_term: r.anchorTerm
-      });
-      continue;
-    }
+  // Preserve the ordinary winners in score order. Only an eligible
+  // anchor may use the spare association slot, at most once globally.
+  const anchorKey = (r: RankedSpan) => ({
+    term: r.anchorTerm ?? "", score: r.score, id: r.c.entry.id ?? r.c.id
+  });
+  // The list already descends by score. Reorder only the low-score
+  // anchors, leaving ordinary decisions unchanged when there are none.
+  const extra = (r: RankedSpan) => r.anchorTerm && blockReason(r) === "below_rerank_threshold";
+  const extras = ranked.filter(extra).sort((a, b) => compareAnchors(input.query, anchorKey(a), anchorKey(b)));
+  let nextExtra = 0;
+  let hasAnchor = false;
+  for (const candidate of ranked) {
+    const r = extra(candidate) ? extras[nextExtra++] : candidate;
     const keys = recordKeys(r);
     const blocked = blockReason(r);
-    const reason = blocked
+    const mayAdd = Boolean(r.anchorTerm && !hasAnchor && entries.length < input.maxItems &&
+      (entries.length < baseLimit || purpose === "association"));
+    const reason = (blocked === "below_rerank_threshold" && mayAdd ? null : blocked)
       ?? (keys.factKey && facts.has(keys.factKey) ? "duplicate_fact"
         : texts.has(keys.textKey) ? "duplicate_content"
         : keys.sourceKeys.some(id => sources.has(id)) ? "duplicate_source"
-        : entries.length >= totalLimit ? "item_budget"
-        : normalCount >= baseLimit ? "item_budget"
+        : entries.length >= baseLimit && !mayAdd ? "item_budget"
         : r.anchorTerm ? "lexical_anchor_selected"
         : threshold === null ? "lexical_fallback_selected" : "rerank_selected");
     if (reason === "lexical_anchor_selected" || reason === "rerank_selected" || reason === "lexical_fallback_selected") {
       markSelected(r, keys);
-      normalCount += 1;
+      if (r.anchorTerm) hasAnchor = true;
     }
     decisions.push({
       ...trace(r.c.entry, reason),

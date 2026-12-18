@@ -2,7 +2,7 @@ import { authenticate } from "../auth/apiKey";
 import { markMemoriesInjected, listPrecious } from "../db/v2";
 import { readDreamTimeZone } from "../memory/dreamEnv";
 import { recallInjectionBudget } from "../memory/filter";
-import { matchAnchorTerm } from "../memory/lexicalAnchor";
+import { cardAnchor } from "../memory/lexicalAnchor";
 import { meetingDayNote } from "../memory/meetingDay";
 import { isEvidenceQuery, isPreciousRelevant, isTemporalQuery, selectRelevantPrecious, shapeRecallQuery } from "../memory/queryShape";
 import { orderCurrentStateSurface } from "../memory/currentState/surface";
@@ -100,7 +100,7 @@ export async function recallPatch(
     ]);
 
     const anchorTerms = recall.anchor_terms ?? [];
-    const glossaryTerms = new Set(recall.glossary_hits.map(g => g.anchor_term));
+    const glossaryTerms = new Set(recall.glossary_hits.flatMap(g => g.anchor_term ? [g.anchor_term] : []));
     const spaceShaped = anchorTerms.length ? shapeRecallQuery({ query, recent, priorityTokens: anchorTerms }) : shaped;
     const relevantPrecious = selectRelevantPrecious(precious, spaceShaped.lexicalTokens);
     const weekBlocks = temporal
@@ -119,8 +119,8 @@ export async function recallPatch(
       .slice(0, 12);
     const withAnchor = (entry: SurfaceEntry): SurfaceEntry => {
       const term = entry.kind === "quote" || entry.kind === "precious"
-        ? matchAnchorTerm(entry.content, anchorTerms) : entry.anchorTerm;
-      return { ...entry, namespace, ...(term ? { anchorTerm: term, glossaryAnchor: glossaryTerms.has(term) } : {}) };
+        ? cardAnchor(entry.content, anchorTerms, glossaryTerms) : entry.anchorTerm;
+      return { ...entry, namespace, ...(term ? { anchorTerm: term } : {}) };
     };
     const entries: SurfaceEntry[] = [
       ...quoteEntries,

@@ -25,7 +25,7 @@ import {
 } from "../../db/v2";
 import { getIsoWeekLabelForDateLabel } from "../weeklyRollup";
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
-import { findLexicalAnchors, glossaryTrigger, LEXICAL_ANCHOR_MIN_SCORE, matchAnchorTerm } from "../lexicalAnchor";
+import { anchorText, cardAnchor, compareAnchors, findLexicalAnchors, glossaryTrigger, MAX_ANCHOR_PROBES } from "../lexicalAnchor";
 import { hasElapsedValidity, isRecallableMemory, toMemoryApiRecord, searchMemoriesWithProvenance } from "../search";
 import type { MemoryApiRecordWithProvenance } from "../search";
 import { filterAndCompressMemories } from "../filter";
@@ -446,21 +446,27 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
     namespace: input.namespace,
     query: glossaryQuery
   });
-  const enabled = /^(true|1|on)$/i.test(env.RECALL_LEXICAL_ANCHORS?.trim() ?? "");
-  const glossaryHits = glossaryRows.map(r => {
-    const trigger = enabled ? glossaryTrigger(query, r) : undefined;
-    return { term: r.term, definition: r.definition, ...(trigger ? { anchor_term: trigger } : {}) };
+  const enabled = /^(true|1|on|yes)$/i.test(env.RECALL_LEXICAL_ANCHORS?.trim() ?? "");
+  const currentText = enabled ? anchorText(query) : "";
+  const contextText = enabled && baseQuery.thin ? anchorText(glossaryQuery) : currentText;
+  const glossaryTerms: string[] = [];
+  const glossaryHits = glossaryRows.flatMap(r => {
+    const trigger = enabled ? glossaryTrigger(currentText, r) : undefined;
+    if (enabled && !trigger && !(baseQuery.thin && glossaryTrigger(contextText, r))) return [];
+    if (trigger) glossaryTerms.push(trigger);
+    // Only the gateway needs the trigger on a definition. Short forms
+    // stay in ordinary recall without a low-score exemption.
+    const anchor = input.grounded === false && trigger && [...trigger].length >= 3 ? trigger : undefined;
+    return [{ term: r.term, definition: r.definition, ...(anchor ? { anchor_term: anchor } : {}) }];
   });
-  // Prior turns can provide context, but cannot earn a fresh exemption.
   const anchors = enabled ? await findLexicalAnchors(env.DB, {
-    namespace: input.namespace, query, now: nowMs,
-    glossaryTerms: glossaryHits.flatMap(g => g.anchor_term ? [g.anchor_term] : [])
+    namespace: input.namespace, cleanQuery: currentText, now: nowMs, glossaryTerms
   }) : undefined;
   const shaped = anchors?.terms.length
     ? shapeRecallQuery({ query, recent: input.recent, priorityTokens: anchors.terms }) : baseQuery;
   const anchorFor = (m: MemoryApiRecordWithProvenance) =>
     anchors?.terms.length && m.backed && isRecallableMemory(m) && !hasElapsedValidity(m.valid_until, nowMs)
-      ? matchAnchorTerm(m.content, anchors.terms) : undefined;
+      ? cardAnchor(m.content, anchors.terms, anchors.glossary, m.tags) : undefined;
   // Fetch by primary key alongside hybrid search. Reuse these rows if validity widens the pool.
   const extraAnchors = anchors?.ids.length ? fetchMemoriesWithLifecycleByIds(env.DB, {
     namespace: input.namespace, ids: anchors.ids
@@ -526,9 +532,9 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
       for (const { record, lifecycle } of await extraAnchors) {
         if (existing.has(record.id) || (input.types?.length && !input.types.includes(record.type))) continue;
         if (!isRecallableMemory(record, { lifecycle, now: nowMs })) continue;
-        if (!matchAnchorTerm(record.content, anchors.terms)) continue;
         const score = lexicalHitScore(record.content, query, shaped.lexicalTokens);
-        rawMemories.push({ ...toMemoryApiRecord(record, score, lifecycle), backed: true });
+        const candidate = { ...toMemoryApiRecord(record, score, lifecycle), backed: true };
+        if (anchorFor(candidate)) rawMemories.push(candidate);
       }
       for (const m of rawMemories) if (anchorFor(m)) priorityIds.add(m.id);
     }
@@ -539,9 +545,8 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
     const memories = (await filterAndCompressMemories(env, {
       query,
       memories: rawMemories,
-      // Request all scores in the same bounded rerank batch. Apply k only
-      // after the reserved card has competed for its place.
-      maxOutput: priorityIds.size ? Math.max(poolK, Math.min(rawMemories.length, 50)) : poolK,
+      // One bounded rerank batch, with room for the four probes alongside k.
+      maxOutput: priorityIds.size ? poolK + Math.min(priorityIds.size, MAX_ANCHOR_PROBES) : poolK,
       priorityIds
     })) as MemoryApiRecordWithProvenance[];
 
@@ -716,24 +721,29 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   const beforeFloor = [...afterRelation, ...longtailHits]
     .sort((a, b) => b.score - a.score);
   const flooredIds: string[] = [];
-  const reserved = beforeFloor.find(h => {
-    if (!h.anchor_term) return false;
-    if (input.grounded === false) return true;
-    const score = h.raw_score ?? h.score;
-    if (input.min_score !== undefined) return score >= minScore;
-    return anchors?.glossary.has(h.anchor_term) || score >= LEXICAL_ANCHOR_MIN_SCORE;
-  });
-  const ordered = reserved ? [reserved, ...beforeFloor.filter(h => h !== reserved)] : beforeFloor;
-  const rankedHits = ordered
+  const rankedHits = beforeFloor
     .filter((hit) => {
-      // Nomination pools stay wide for the later reranker. Explicit search
-      // still drops scores that only cleared the padded lexical floor.
-      if (hit === reserved || input.grounded === false || hit.source_layer === "longtail") return true;
+      if (input.grounded === false || hit.source_layer === "longtail") return true;
       if ((hit.raw_score ?? hit.score) >= minScore) return true;
       flooredIds.push(hit.id);
       return false;
     })
     .slice(0, k);
+  // Gateway nomination must survive top-k so the final span reranker can
+  // judge the card. Explicit recall fills only a genuinely unused slot.
+  const nomination = input.grounded === false;
+  if (anchors?.terms.length && (nomination || (input.min_score === undefined && rankedHits.length < k))) {
+    const choices = beforeFloor.flatMap(hit => hit.anchor_term
+      ? [{ hit, term: hit.anchor_term, score: hit.raw_score ?? hit.score, id: hit.id }] : []);
+    const best = choices.sort((a, b) => compareAnchors(query, a, b))[0]?.hit;
+    if (best && !rankedHits.includes(best)) {
+      if (rankedHits.length >= k) rankedHits.pop();
+      rankedHits.push(best);
+      const index = flooredIds.indexOf(best.id);
+      if (index >= 0) flooredIds.splice(index, 1);
+    }
+  }
+  if (!nomination) for (const hit of rankedHits) delete hit.anchor_term;
   const allHits = await annotateCurrentState(env, input.namespace, rankedHits, query, history === true, k, input.assistant_name);
 
   // 7. #35 周块附带。失败不影响召回主体，吞掉记日志。

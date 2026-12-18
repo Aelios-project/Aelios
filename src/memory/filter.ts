@@ -101,7 +101,11 @@ function prepareCandidates(env: Env, memories: MemoryApiRecord[], priorityIds?: 
   const ordered = [...eligible.filter((memory) => memory.pinned), ...eligible.filter((memory) => !memory.pinned)];
 
   if (priorityIds?.size) {
-    ordered.sort((a, b) => Number(priorityIds.has(b.id)) - Number(priorityIds.has(a.id)));
+    // Preserve a regular candidate even with a one-context reranker.
+    // Other slots can still rescue low-ranked names before truncation.
+    const firstRegular = ordered.find(memory => !priorityIds.has(memory.id));
+    const priority = (memory: MemoryApiRecord) => memory === firstRegular ? 2 : Number(priorityIds.has(memory.id));
+    ordered.sort((a, b) => priority(b) - priority(a));
   }
   const seenIds = new Set<string>();
   const seenContent = new Set<string>();
@@ -302,7 +306,7 @@ export async function filterAndCompressMemoriesWithMeta(
     const reranked = await rerankMemories(env, {
       query,
       memories: candidates,
-      topK: maxOutput,
+      topK: input.priorityIds?.size ? Math.min(maxOutput, candidates.length) : maxOutput,
       maxContentChars: getMaxContentChars(env)
     });
     if (reranked.status === "error") {
