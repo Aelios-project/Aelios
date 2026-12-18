@@ -26,6 +26,7 @@
 
 1. **多路候选** 用最新一轮用户原话并行检索 Vectorize 向量索引与 D1 词面索引，合并长期记忆、珍贵原话、黑话和近期对话片段。向量相似度下限（`MEMORY_MIN_SCORE`，默认 `0.1`）仅作基础过滤。
 2. **批量重排** 使用 Workers AI 重排模型（`MEMORY_RERANKER_MODEL`，默认 `@cf/baai/bge-reranker-base`）对所有来源的原文片段做单次批量打分，默认超时 `1500` ms（`RECALL_RERANK_TIMEOUT_MS`），分数低于 `RECALL_RERANK_MIN_SCORE`（默认 `0.25`）的候选直接舍弃。重排失败或超时时回落词面命中，不额外调用生成式模型。
+   - **稀有专名锚点保送**：在向量和词面候选合并前，网关先从完整查询（不限于 12 词截断，含长句末尾滑窗）识别锚点词：黑话词表 `glossary` 已登记的词或别名直接算；其余词须通过 `isDistinctiveToken`、不在高频时间/虚词排除表里，且在该空间有效、非历史记忆中的文档频率保守低（最多 `LEXICAL_ANCHOR_MAX_DOC_FREQ = 3` 条，空间达到 `5` 条时占比不超过 `20%`；少于 `5` 条时仅强形态词如 4 字以上中文或 3 字符以上英文数字可算，避免 `1/1` 误把常见双字词当专名）。查询切词 `tokenizeQuery` 截到 12 个词时优先保留锚点与专名；正文含锚点的候选排在 `MAX_CANDIDATES = 16` 截断之前（若被 `topK = 12` 挤出则按字面补取）；重排时不受 `RECALL_RERANK_MIN_SCORE` 淘汰，在 `association` 模式下仍保证 1 个名额（可在原有 1 条之外另占 1 条，总量仍受 `maxItems` 与字数预算约束）。去重、`already_visible`、`exactOnly` 与字数预算照旧，长条目优先选取并保留含锚点词的窗口。`recall_explain` 回执中记录 `reason: "lexical_anchor_selected"` 与触发词 `anchor_term`。向量通道与默认阈值均不变。
 3. **排序微调与合并**
    - 助手亲笔写入的记忆（`authored_by` 非空）享有 `MEMORY_AUTHORED_BOOST`（默认 `1.15`）的排序加成。
    - 最近 `MEMORY_INJECT_DECAY_WINDOW_MIN`（默认 `30` 分钟）内已注入过的记忆乘以 `MEMORY_INJECT_DECAY_FACTOR`（部署默认 `0.15`，留空回落 `0.5`）压低排序，但仍按原始相关性判断地板分，作为唯一命中时照常返回。

@@ -4,6 +4,7 @@ import { readRecallIntent } from "./recallIntent";
 import { cleanMessageText } from "../utils/sanitize";
 import { evidenceWindows, formatExactExcerpt } from "./dankeRecall";
 import { isEvidenceQuery, lexicalOverlapScore, shapeRecallQuery } from "./queryShape";
+import { matchAnchorTerm } from "./lexicalAnchor";
 import { IMPRESSION_DISCLAIMER } from "./impression";
 import type { SurfaceEntry } from "./surface";
 
@@ -11,6 +12,7 @@ export interface SelectorCandidate {
   id: string;
   windows: string[];
   entry: SurfaceEntry;
+  anchorTerm?: string;
 }
 export interface RecallDecision {
   id?: string;
@@ -21,6 +23,7 @@ export interface RecallDecision {
   purpose?: string;
   excerpt?: string;
   score?: number;
+  anchor_term?: string;
 }
 export interface SelectorResult {
   entries: SurfaceEntry[];
@@ -37,6 +40,8 @@ export interface SelectorInput {
   visible?: string;
   entries: SurfaceEntry[];
   maxItems: number;
+  /** Optional verified rare proper-noun terms for callers/tests without per-entry anchorTerm. */
+  anchorTerms?: string[];
 }
 
 const MAX_CANDIDATES = 16;
@@ -118,8 +123,8 @@ export function contextualWindows(content: string, query: string): string[] {
 }
 
 export function prepareSelectorCandidates(input: SelectorInput): { candidates: SelectorCandidate[]; decisions: RecallDecision[] } {
-  const shaped = shapeRecallQuery({ query: input.query, recent: input.recent });
-  const candidates: SelectorCandidate[] = [];
+  const shaped = shapeRecallQuery({ query: input.query, recent: input.recent, priorityTokens: input.anchorTerms });
+  const survivors: Array<{ entry: SurfaceEntry; windows: string[]; anchorTerm?: string }> = [];
   const decisions: RecallDecision[] = [];
   const visible = canonical(cleanMessageText(input.visible || ""));
   const seen = new Set<string>();
@@ -140,27 +145,61 @@ export function prepareSelectorCandidates(input: SelectorInput): { candidates: S
     const allWindows = contextualWindows(content, shaped.embeddingQuery);
     let windows = allWindows.filter(w => !visible || !visible.includes(canonical(w)));
     if (!windows.length) { decisions.push(trace(entry, allWindows.length ? "already_visible" : "no_safe_window")); continue; }
-    if (candidates.length >= MAX_CANDIDATES) { decisions.push(trace(entry, "candidate_budget")); continue; }
-    const ranked = windows.map((w, i) => ({ i, score: lexicalOverlapScore(w, shaped.lexicalTokens) }))
-      .sort((a, b) => b.score - a.score || a.i - b.i).slice(0, MAX_WINDOWS);
+    let anchorTerm = entry.kind === "impression"
+      ? undefined
+      : (entry.anchorTerm ?? matchAnchorTerm(content, input.anchorTerms));
+    if (anchorTerm && entry.kind !== "glossary") {
+      const anchorLower = anchorTerm.toLowerCase();
+      if (!windows.some(w => w.toLowerCase().includes(anchorLower))) anchorTerm = undefined;
+    }
+    const anchorLower = anchorTerm?.toLowerCase();
+    const ranked = windows.map((w, i) => ({
+      i,
+      hasAnchor: Boolean(anchorLower && w.toLowerCase().includes(anchorLower)),
+      score: lexicalOverlapScore(w, shaped.lexicalTokens)
+    }))
+      .sort((a, b) => Number(b.hasAnchor) - Number(a.hasAnchor) || b.score - a.score || a.i - b.i)
+      .slice(0, MAX_WINDOWS);
     windows = ranked.sort((a, b) => a.i - b.i).map(r => windows[r.i]);
-    candidates.push({ id: `c${candidates.length}`, windows, entry });
+    survivors.push({ entry, windows, ...(anchorTerm ? { anchorTerm } : {}) });
+  }
+  // Place verified rare-term anchors ahead of the MAX_CANDIDATES=16 cutoff.
+  const ordered = [
+    ...survivors.filter(item => item.anchorTerm),
+    ...survivors.filter(item => !item.anchorTerm)
+  ];
+  const candidates: SelectorCandidate[] = [];
+  for (const item of ordered) {
+    if (candidates.length >= MAX_CANDIDATES) { decisions.push(trace(item.entry, "candidate_budget")); continue; }
+    candidates.push({
+      id: `c${candidates.length}`,
+      windows: item.windows,
+      entry: item.entry,
+      ...(item.anchorTerm ? { anchorTerm: item.anchorTerm } : {})
+    });
   }
   return { candidates, decisions };
 }
 
-function renderSpan(c: SelectorCandidate, window: number, purpose: "answer" | "association"): SurfaceEntry {
+function renderSpan(c: SelectorCandidate, window: number, purpose: "answer" | "association", anchorTerm?: string): SurfaceEntry {
   const prefix = c.entry.kind === "impression" ? `${IMPRESSION_DISCLAIMER} `
     : c.entry.speaker === "user" ? "用户原话：" : c.entry.speaker === "assistant" ? "助手原话："
     : c.entry.speaker ? "对话摘录（说话人未区分）：" : "";
-  return { ...c.entry, exact: true, window, purpose, content: prefix + formatExactExcerpt(c.windows[window], purpose) };
+  return {
+    ...c.entry,
+    exact: true,
+    window,
+    purpose,
+    ...(anchorTerm ? { anchorTerm } : {}),
+    content: prefix + formatExactExcerpt(c.windows[window], purpose)
+  };
 }
 
 function recallPurpose(query: string): "answer" | "association" {
   return isEvidenceQuery(query.replace(LATEST, " ")) ? "answer" : "association";
 }
 
-type RankedSpan = { c: SelectorCandidate; text: string; window: number; score: number };
+type RankedSpan = { c: SelectorCandidate; text: string; window: number; score: number; anchorTerm?: string };
 /** How this turn selects: answering vs. associating, and whether only original wording may surface. */
 type Selection = { purpose: "answer" | "association"; exactOnly: boolean };
 
@@ -175,37 +214,80 @@ function pickEntries(
   const sources = new Set<string>();
   const texts = new Set<string>();
   const facts = new Set<string>();
-  const limit = Math.min(input.maxItems, purpose === "answer" ? 2 : 1);
-  for (const r of ranked) {
+  const baseLimit = Math.min(input.maxItems, purpose === "answer" ? 2 : 1);
+  const blockReason = (r: RankedSpan): string | null => {
+    if (exactOnly && (r.c.entry.kind !== "quote" || !["user", "assistant"].includes(r.c.entry.speaker ?? ""))) {
+      return "original_unavailable";
+    }
+    if (!r.anchorTerm && threshold !== null && r.score < threshold) return "below_rerank_threshold";
+    if (purpose === "answer" && r.c.entry.kind === "impression") return "impression_not_evidence";
+    return null;
+  };
+  const recordKeys = (r: RankedSpan) => {
     const sourceKeys = (r.c.entry.sourceIds || []).map(id => `${r.c.entry.namespace}\n${id}`);
     const factKey = r.c.entry.factKey ? `${r.c.entry.namespace}\n${r.c.entry.factKey}` : "";
     const textKey = `${r.c.entry.speaker || ""}\n${r.c.entry.eventDate || ""}\n${canonical(r.text)}`;
-    const reason = exactOnly && (r.c.entry.kind !== "quote" || !["user", "assistant"].includes(r.c.entry.speaker ?? "")) ? "original_unavailable"
-      : threshold !== null && r.score < threshold ? "below_rerank_threshold"
-      : purpose === "answer" && r.c.entry.kind === "impression" ? "impression_not_evidence"
-      : factKey && facts.has(factKey) ? "duplicate_fact"
-      : texts.has(textKey) ? "duplicate_content"
-      : sourceKeys.some(id => sources.has(id)) ? "duplicate_source"
-      : entries.length >= limit ? "item_budget"
-      : threshold === null ? "lexical_fallback_selected" : "rerank_selected";
-    if (reason === "rerank_selected" || reason === "lexical_fallback_selected") {
-      entries.push(renderSpan(r.c, r.window, purpose));
-      texts.add(textKey);
-      if (factKey) facts.add(factKey);
-      for (const key of sourceKeys) sources.add(key);
+    return { sourceKeys, factKey, textKey };
+  };
+  const markSelected = (r: RankedSpan, keys: ReturnType<typeof recordKeys>) => {
+    entries.push(renderSpan(r.c, r.window, purpose, r.anchorTerm));
+    texts.add(keys.textKey);
+    if (keys.factKey) facts.add(keys.factKey);
+    for (const key of keys.sourceKeys) sources.add(key);
+  };
+
+  // Guarantee one slot for the best eligible rare-term anchor (even in association
+  // mode or when maxItems is 1), still respecting exactOnly, impression and char budget.
+  const reserved = input.maxItems > 0 ? ranked.find(r => r.anchorTerm && !blockReason(r)) : undefined;
+  if (reserved) markSelected(reserved, recordKeys(reserved));
+  // In association mode a guaranteed anchor can occupy one extra slot beyond the normal 1,
+  // still capped by input.maxItems.
+  const totalLimit = reserved ? Math.min(input.maxItems, baseLimit + (purpose === "association" ? 1 : 0)) : baseLimit;
+  let normalCount = 0;
+
+  for (const r of ranked) {
+    if (r === reserved) {
+      decisions.push({
+        ...trace(r.c.entry, "lexical_anchor_selected"),
+        score: r.score, window: r.window, purpose, excerpt: r.text, anchor_term: r.anchorTerm
+      });
+      continue;
     }
-    decisions.push({ ...trace(r.c.entry, reason), score: r.score, window: r.window, purpose, excerpt: r.text });
+    const keys = recordKeys(r);
+    const blocked = blockReason(r);
+    const reason = blocked
+      ?? (keys.factKey && facts.has(keys.factKey) ? "duplicate_fact"
+        : texts.has(keys.textKey) ? "duplicate_content"
+        : keys.sourceKeys.some(id => sources.has(id)) ? "duplicate_source"
+        : entries.length >= totalLimit ? "item_budget"
+        : normalCount >= baseLimit ? "item_budget"
+        : r.anchorTerm ? "lexical_anchor_selected"
+        : threshold === null ? "lexical_fallback_selected" : "rerank_selected");
+    if (reason === "lexical_anchor_selected" || reason === "rerank_selected" || reason === "lexical_fallback_selected") {
+      markSelected(r, keys);
+      normalCount += 1;
+    }
+    decisions.push({
+      ...trace(r.c.entry, reason),
+      score: r.score, window: r.window, purpose, excerpt: r.text,
+      ...(r.anchorTerm ? { anchor_term: r.anchorTerm } : {})
+    });
   }
   return { entries, decisions };
 }
 
 function lexicalRanked(input: SelectorInput, candidates: SelectorCandidate[]): RankedSpan[] {
-  const tokens = shapeRecallQuery({ query: input.query, recent: input.recent }).lexicalTokens;
+  const tokens = shapeRecallQuery({ query: input.query, recent: input.recent, priorityTokens: input.anchorTerms }).lexicalTokens;
   return candidates.map(c => {
-    const best = c.windows.map((text, window) => ({ text, window, score: lexicalOverlapScore(text, tokens) }))
-      .sort((a, b) => b.score - a.score)[0];
-    return { c, ...best };
-  }).filter(r => r.score > 0).sort((a, b) => b.score - a.score);
+    const anchorLower = c.anchorTerm?.toLowerCase();
+    const best = c.windows.map((text, window) => ({
+      text,
+      window,
+      hasAnchor: Boolean(anchorLower && (c.entry.kind === "glossary" || text.toLowerCase().includes(anchorLower))),
+      score: lexicalOverlapScore(text, tokens)
+    })).sort((a, b) => Number(b.hasAnchor) - Number(a.hasAnchor) || b.score - a.score)[0];
+    return { c, text: best.text, window: best.window, score: best.score, ...(c.anchorTerm && best.hasAnchor ? { anchorTerm: c.anchorTerm } : {}) };
+  }).filter(r => r.score > 0 || Boolean(r.anchorTerm)).sort((a, b) => b.score - a.score);
 }
 
 function lexicalFallback(
@@ -235,8 +317,13 @@ async function rerankedSelection(env: Env, input: SelectorInput, candidates: Sel
       s.c.entry.speaker ? `${s.c.entry.speaker}: ${s.text}` : s.text));
     const ranked = candidates.map(c => {
       const indices = spans.flatMap((s, i) => s.c === c ? [i] : []);
-      const best = indices.reduce((a, b) => scores[b] > scores[a] ? b : a);
-      return { ...spans[best], score: scores[best] };
+      const anchorLower = c.anchorTerm?.toLowerCase();
+      const matching = anchorLower
+        ? (c.entry.kind === "glossary" ? indices : indices.filter(i => spans[i].text.toLowerCase().includes(anchorLower)))
+        : [];
+      const pool = matching.length ? matching : indices;
+      const best = pool.reduce((a, b) => scores[b] > scores[a] ? b : a);
+      return { ...spans[best], score: scores[best], ...(c.anchorTerm && matching.length ? { anchorTerm: c.anchorTerm } : {}) };
     }).sort((a, b) => b.score - a.score);
     const picked = pickEntries(ranked, input, selection, threshold);
     return { model, threshold, status: "reranked", entries: picked.entries, decisions: picked.decisions,

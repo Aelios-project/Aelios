@@ -1,16 +1,18 @@
 import { authenticate } from "../auth/apiKey";
-import { markMemoriesInjected, listPrecious } from "../db/v2";
+import { markMemoriesInjected, listPrecious, matchGlossary } from "../db/v2";
 import { readDreamTimeZone } from "../memory/dreamEnv";
 import { recallInjectionBudget } from "../memory/filter";
+import { fetchMissingAnchorMemories, findLexicalAnchorTerms, matchAnchorTerm } from "../memory/lexicalAnchor";
 import { meetingDayNote } from "../memory/meetingDay";
 import { isEvidenceQuery, isPreciousRelevant, isTemporalQuery, selectRelevantPrecious, shapeRecallQuery } from "../memory/queryShape";
 import { orderCurrentStateSurface } from "../memory/currentState/surface";
 import { selectRecall } from "../memory/recallSelector";
 import { searchQuotes } from "../memory/quotes";
 import { assembleRecallSurface, type SurfaceEntry } from "../memory/surface";
-import { buildCoreFingerprint, runRecall } from "../memory/v2/recall";
+import { buildCoreFingerprint, runRecall, type RecallHit } from "../memory/v2/recall";
 import type { Env } from "../types";
 import { newId } from "../utils/ids";
+import { parseStringArray } from "../utils/parse";
 import { nowIso } from "../utils/time";
 import { cleanMessageText } from "../utils/sanitize";
 import { codingClient, codingSpeech, recallWords } from "./coding";
@@ -74,8 +76,16 @@ export async function recallPatch(
   }
 
   const spaces = await Promise.allSettled(namespaces.map(async (namespace) => {
-    const precious = await listPrecious(env.DB, { namespace, limit: 80 });
-    const relevantPrecious = selectRelevantPrecious(precious, shaped.lexicalTokens);
+    const anchorQuery = shaped.thin ? [query, ...recent].filter(Boolean).join("\n") : query;
+    const [precious, glossaryRows] = await Promise.all([
+      listPrecious(env.DB, { namespace, limit: 80 }),
+      matchGlossary(env.DB, { namespace, query: anchorQuery })
+    ]);
+    const anchorTerms = await findLexicalAnchorTerms(env.DB, { namespace, query: anchorQuery, glossaryRows });
+    const spaceShaped = anchorTerms.length
+      ? shapeRecallQuery({ query, recent, priorityTokens: anchorTerms })
+      : shaped;
+    const relevantPrecious = selectRelevantPrecious(precious, spaceShaped.lexicalTokens);
     const [recall, quotes] = await Promise.all([
       runRecall({ ...env, ENABLE_MEMORY_RERANKER: "false" }, {
         namespace,
@@ -85,13 +95,14 @@ export async function recallPatch(
         core_fingerprint: buildCoreFingerprint([]),
         grounded: false,
         attach_week_blocks: temporal,
-        assistant_name: assistantNameOf(identity)
+        assistant_name: assistantNameOf(identity),
+        ...(anchorTerms.length ? { priorityTokens: anchorTerms } : {})
       }),
       evidence
         ? searchQuotes(env.DB, {
             namespace,
             query,
-            tokens: shaped.lexicalTokens,
+            tokens: spaceShaped.lexicalTokens,
             limit: 4,
             excludeIds: options.excludeMessageIds,
             excludeVisibleIn: options.excludeVisibleIn
@@ -101,11 +112,42 @@ export async function recallPatch(
 
     const weekBlocks = temporal
       ? recall.week_blocks.filter((block) =>
-        isPreciousRelevant(`${block.week} ${block.title} ${block.summary}`, shaped.lexicalTokens)
+        isPreciousRelevant(`${block.week} ${block.title} ${block.summary}`, spaceShaped.lexicalTokens)
       )
       : [];
 
-    const regularHits = recall.hits;
+    const existingMemoryIds = new Set(recall.hits.map(hit => hit.id));
+    const missingAnchors = anchorTerms.length
+      ? await fetchMissingAnchorMemories(env.DB, {
+          namespace,
+          anchorTerms,
+          existingContents: [
+            ...recall.hits.map(hit => hit.content),
+            ...relevantPrecious.map(p => p.content),
+            ...recall.glossary_hits.map(p => `${p.term}: ${p.definition}`)
+          ],
+          existingIds: existingMemoryIds
+        })
+      : [];
+    const regularHits: RecallHit[] = [
+      ...recall.hits,
+      ...missingAnchors.map((row): RecallHit => ({
+        id: row.id,
+        content: row.content,
+        type: row.type,
+        score: 0.1,
+        source_layer: "memory",
+        source: row.source ?? null,
+        backed: true,
+        kind: "memory",
+        authored_by: row.authored_by ?? null,
+        response_tendency: row.response_tendency ?? null,
+        recorded_date: row.created_at ?? null,
+        event_date: null,
+        fact_key: row.fact_key ?? null,
+        source_message_ids: parseStringArray(row.source_message_ids)
+      }))
+    ];
     const quoteEntries = quotes.map(hit => ({
       kind: "quote", content: hit.content, id: hit.id, sourceIds: hit.source_ids,
       speaker: hit.role, recordedDate: hit.created_at
@@ -113,18 +155,29 @@ export async function recallPatch(
     const droppedPrecious = precious
       .filter((row) => !relevantPrecious.some((kept) => kept.id === row.id))
       .slice(0, 12);
+    const withAnchor = (entry: SurfaceEntry): SurfaceEntry => {
+      if (entry.kind === "impression") return { ...entry, namespace };
+      const anchorTerm = entry.anchorTerm ?? matchAnchorTerm(entry.content, anchorTerms);
+      return { ...entry, namespace, ...(anchorTerm ? { anchorTerm } : {}) };
+    };
+    const glossaryAliasByTerm = new Map(glossaryRows.map(row => [row.term, matchAnchorTerm(`${row.term} ${row.definition}`, anchorTerms) ?? row.term]));
     const entries: SurfaceEntry[] = [
       ...quoteEntries,
       ...relevantPrecious.map(p => ({ kind: "precious", content: p.content, id: p.id, recordedDate: p.created_at })),
-      ...recall.glossary_hits.map(p => ({ kind: "glossary", id: `glossary:${p.term}`, content: `${p.term}: ${p.definition}` })),
+      ...recall.glossary_hits.map(p => ({
+        kind: "glossary",
+        id: `glossary:${p.term}`,
+        content: `${p.term}: ${p.definition}`,
+        anchorTerm: glossaryAliasByTerm.get(p.term) ?? p.term
+      })),
       ...regularHits.map(p => ({
         kind: memoryKind(p.source, p.type, p.authored_by), content: validityLabel(p.validity) + p.content, id: p.id,
         sourceIds: p.source_message_ids, factKey: p.fact_key,
         recordedDate: p.recorded_date, eventDate: p.event_date, currentState: p.current_state
       })),
       ...weekBlocks.map(p => ({ kind: "impression", id: `week:${p.week}`, content: `${p.week}: ${p.summary}` }))
-    ].map(entry => ({ ...entry, namespace }));
-    return { namespace, entries, relevantPrecious, quotes, regularHits, weekBlocks, droppedPrecious };
+    ].map(withAnchor);
+    return { namespace, entries, relevantPrecious, quotes, regularHits, weekBlocks, droppedPrecious, anchorTerms, tokens: spaceShaped.lexicalTokens };
   }));
   const available = spaces.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
   const failedNamespaces = namespaces.filter((_, i) => spaces[i].status === "rejected");
@@ -160,7 +213,11 @@ export async function recallPatch(
     read_namespaces: namespaces,
     failed_namespaces: failedNamespaces,
     query: query.slice(0, 80),
-    tokens: shaped.lexicalTokens.slice(0, 12),
+    tokens: [...new Set([
+      ...available.flatMap(s => s.anchorTerms),
+      ...available.flatMap(s => s.tokens),
+      ...shaped.lexicalTokens
+    ])].slice(0, 12),
     thin: shaped.thin,
     evidence,
     channels: {
@@ -180,15 +237,18 @@ export async function recallPatch(
       source_ids: entry.sourceIds,
       namespace: entry.namespace,
       kind: entry.kind,
-      reason: entry.kind === "quote"
-        ? "quote_excerpt"
-        : entry.kind === "precious"
-          ? "precious_lexical"
-          : entry.kind === "authored"
-            ? "authored_verbatim"
-            : entry.exact
-              ? "exact_window"
-              : "recall_hit",
+      reason: entry.anchorTerm
+        ? "lexical_anchor_selected"
+        : entry.kind === "quote"
+          ? "quote_excerpt"
+          : entry.kind === "precious"
+            ? "precious_lexical"
+            : entry.kind === "authored"
+              ? "authored_verbatim"
+              : entry.exact
+                ? "exact_window"
+                : "recall_hit",
+      ...(entry.anchorTerm ? { anchor_term: entry.anchorTerm } : {}),
       window: entry.window ?? null,
       purpose: entry.purpose ?? null
     })),

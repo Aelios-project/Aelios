@@ -19,6 +19,8 @@ export interface SurfaceEntry {
   eventDate?: string | null;
   factKey?: string | null;
   speaker?: string;
+  /** Verified rare proper-noun anchor term contained verbatim in this entry, if any. */
+  anchorTerm?: string;
   currentState?: import("./currentState/projection").CurrentState;
 }
 
@@ -60,7 +62,8 @@ export function assembleRecallSurface(entries: SurfaceEntry[], options: SurfaceO
         ...(entry.sourceIds?.length ? { sourceIds: entry.sourceIds } : {}),
         ...(entry.exact ? { exact: true } : {}),
         ...(entry.window !== undefined ? { window: entry.window } : {}),
-        ...(entry.purpose ? { purpose: entry.purpose } : {})
+        ...(entry.purpose ? { purpose: entry.purpose } : {}),
+        ...(entry.anchorTerm ? { anchorTerm: entry.anchorTerm } : {})
       };
     })
     .filter((entry) => entry.kind && entry.content);

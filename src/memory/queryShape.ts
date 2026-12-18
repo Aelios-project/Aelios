@@ -21,6 +21,18 @@ const STOP = new Set([
 // Function characters that should not seed a CJK bigram.
 const CJK_FUNC = /[的了吗呢吧啊呀哦嗯呵哈我你他她它们是在有和就都也还这那什么怎为]/;
 
+// Ultra-common temporal, discourse, and generic verbs that should never become rare anchors,
+// even in a tiny memory space.
+const ANCHOR_STOP = new Set([
+  "今天", "昨天", "明天", "前天", "后天", "刚才", "刚刚", "现在", "目前", "最近",
+  "以前", "之后", "以后", "时候", "这时", "那时", "这样", "那样", "其实", "觉得",
+  "感觉", "喜欢", "知道", "想要", "应该", "不过", "还是", "但是", "已经", "没有",
+  "不是", "真的", "特别", "有点", "一直", "一起", "突然", "想到", "记得", "告诉",
+  "today", "yesterday", "tomorrow", "just", "now", "really", "think", "like",
+  "know", "about", "there", "their", "would", "could", "should", "maybe", "always",
+  "never", "still", "thing", "things", "something", "anything", "everything", "nothing"
+]);
+
 const THIN_RE =
   /^(那个|这个|继续|然后|好的|好|嗯|哦|啊|呢|吗|ok|okay|yes|continue|again|同上|还有呢|然后呢|接着|下一步)[\s?？!！.。]*$/i;
 
@@ -31,27 +43,127 @@ export interface ShapedQuery {
   thin: boolean;
 }
 
-export function tokenizeQuery(text: string): string[] {
-  const tokens = new Set<string>();
+function isPriorityCandidate(token: string): boolean {
+  if (!token || STOP.has(token) || ANCHOR_STOP.has(token)) return false;
+  if (/^\d+$/.test(token)) return false;
+  return /[a-z0-9]/i.test(token) || (/^[\u4e00-\u9fff]{2,8}$/.test(token) && !CJK_FUNC.test(token[0]) && !CJK_FUNC.test(token[token.length - 1]));
+}
+
+export function tokenizeQuery(text: string, priorityTerms: string[] = []): string[] {
+  const priority = new Set<string>();
+  const words = new Set<string>();
+  const runs = new Set<string>();
+  const bigrams = new Set<string>();
   const norm = text.toLowerCase();
 
+  for (const raw of priorityTerms) {
+    const term = raw.trim().toLowerCase();
+    if (term.length >= 2 && !STOP.has(term)) priority.add(term);
+  }
+
   for (const word of norm.split(/[^a-z0-9\u4e00-\u9fff]+/)) {
-    if (word.length >= 2 && !STOP.has(word)) tokens.add(word);
+    if (word.length >= 2 && !STOP.has(word)) words.add(word);
   }
 
   const chars = [...norm].filter((ch) => /[\u4e00-\u9fff]/.test(ch));
   for (let i = 0; i < chars.length - 1; i++) {
     if (CJK_FUNC.test(chars[i]) || CJK_FUNC.test(chars[i + 1])) continue;
-    tokens.add(chars[i] + chars[i + 1]);
+    bigrams.add(chars[i] + chars[i + 1]);
   }
 
   for (const run of norm.match(/[\u4e00-\u9fff]{2,6}/g) ?? []) {
     if (STOP.has(run)) continue;
     if (CJK_FUNC.test(run[0]) || CJK_FUNC.test(run[run.length - 1])) continue;
-    tokens.add(run);
+    runs.add(run);
   }
 
-  return [...tokens].slice(0, 12);
+  const all = [...new Set([...priority, ...words, ...bigrams, ...runs])];
+  if (all.length <= 12) return all;
+
+  // When truncating to 12 tokens, keep caller-provided proper nouns first, then
+  // distinctive words/runs across both head and tail before generic bigrams.
+  const ordered = new Set<string>(priority);
+  const wordList = [...words];
+  const preferredWords = wordList.filter((w) => isPriorityCandidate(w) && w.length <= 16);
+  const tailHeadWords = preferredWords.length > 1
+    ? preferredWords.flatMap((_, i, arr) => i % 2 === 0 ? [arr[arr.length - 1 - Math.floor(i / 2)]] : [arr[Math.floor(i / 2)]])
+    : preferredWords;
+  for (const token of tailHeadWords) {
+    if (ordered.size >= 12) break;
+    ordered.add(token);
+  }
+  const runList = [...runs].filter((r) => isPriorityCandidate(r));
+  for (let i = runList.length - 1; i >= 0 && ordered.size < 12; i--) {
+    ordered.add(runList[i]);
+  }
+  for (const token of all) {
+    if (ordered.size >= 12) break;
+    ordered.add(token);
+  }
+  return [...ordered].slice(0, 12);
+}
+
+/** Conservative check for whether a query token can be probed as a rare proper-noun anchor. */
+export function isAnchorCandidateToken(token: string): boolean {
+  const t = token.trim().toLowerCase();
+  if (!t || STOP.has(t) || ANCHOR_STOP.has(t)) return false;
+  if (/^\d+$/.test(t)) return false;
+  if (/^[\u4e00-\u9fff]+$/.test(t) && t.length > 8) return false;
+  if (t.length > 24) return false;
+  return isDistinctiveToken(t);
+}
+
+/**
+ * Extract candidate anchor terms across the full query (never clipped to 12 tokens),
+ * including head and tail sliding CJK windows so a proper noun at the end of a long
+ * Chinese sentence is still probed.
+ */
+export function extractAnchorCandidates(text: string, limit = 32): string[] {
+  const norm = text.trim();
+  if (!norm || limit <= 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: string) => {
+    const token = raw.trim();
+    const key = token.toLowerCase();
+    if (out.length >= limit || seen.has(key) || !isAnchorCandidateToken(token)) return;
+    seen.add(key);
+    out.push(token);
+  };
+
+  // 1. Delimited ASCII/mixed tokens and short CJK words (tail-first so late proper nouns survive).
+  const delimited = norm.split(/[^A-Za-z0-9\u4e00-\u9fff]+/).filter(Boolean);
+  for (let i = delimited.length - 1; i >= 0; i--) {
+    const part = delimited[i];
+    if (!/[\u4e00-\u9fff]/.test(part)) {
+      add(part);
+    } else if (part.length <= 8) {
+      add(part);
+    }
+  }
+
+  // 2. CJK clauses split on function characters, then tail-and-head sliding 4/3/2-char windows.
+  const cjkRuns = norm.match(/[\u4e00-\u9fff]+/g) ?? [];
+  const clauses: string[] = [];
+  for (const run of cjkRuns) {
+    for (const piece of run.split(CJK_FUNC)) {
+      if (piece.length >= 2) clauses.push(piece);
+    }
+  }
+  for (let i = clauses.length - 1; i >= 0; i--) {
+    if (clauses[i].length <= 8) add(clauses[i]);
+  }
+  for (const size of [4, 2, 3]) {
+    for (let i = clauses.length - 1; i >= 0 && out.length < limit; i--) {
+      const clause = clauses[i];
+      if (clause.length < size) continue;
+      for (let end = clause.length; end >= size && out.length < limit; end--) {
+        add(clause.slice(end - size, end));
+      }
+    }
+  }
+
+  return out;
 }
 
 function collectIndexTokens(norm: string): string[] {
@@ -108,7 +220,7 @@ export function isThinQuery(query: string): boolean {
   return tokenizeQuery(q).length === 0;
 }
 
-export function shapeRecallQuery(input: { query: string; recent?: string[] }): ShapedQuery {
+export function shapeRecallQuery(input: { query: string; recent?: string[]; priorityTokens?: string[] }): ShapedQuery {
   const original = input.query.trim();
   const recent = (input.recent ?? []).map((s) => s.trim()).filter(Boolean).slice(-3);
   const thin = isThinQuery(original);
@@ -117,7 +229,7 @@ export function shapeRecallQuery(input: { query: string; recent?: string[] }): S
   // Topical questions keep their own tokens. Mixing the last two turns here
   // was leaking the previous topic into precious / week / glossary selection.
   const lexicalSource = thin ? [original, ...recent.slice(-2)].join("\n") : original;
-  const lexicalTokens = tokenizeQuery(lexicalSource);
+  const lexicalTokens = tokenizeQuery(lexicalSource, input.priorityTokens);
   return { original, embeddingQuery, lexicalTokens, thin };
 }
 

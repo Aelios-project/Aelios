@@ -337,6 +337,8 @@ export interface RecallInput {
   // The name the user calls this assistant (gateway knows it). Omitted: looked up only when needed.
   assistant_name?: string | null;  // "Now" for event-validity time (ISO). Defaults to the clock; the eval pins it.
   now?: string;
+  // Verified rare proper-noun/glossary terms that should survive query tokenization and lexical lookup.
+  priorityTokens?: string[];
 }
 
 export interface RecallHit {
@@ -431,7 +433,7 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   const asOf = parseAsOfRange(query, nowMs);
   const pastQuery = asksAboutPast(query);
   const history = input.include_history ?? (evolution || pastQuery || Boolean(asOf && asOf.lo < nowMs));
-  const shaped = shapeRecallQuery({ query, recent: input.recent });
+  const shaped = shapeRecallQuery({ query, recent: input.recent, priorityTokens: input.priorityTokens });
   const glossaryQuery = shaped.thin
     ? [query, ...(input.recent ?? [])].filter(Boolean).join("\n")
     : query;
