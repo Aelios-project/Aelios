@@ -273,12 +273,17 @@ test("manual review preserves the signature and revisions; automated conflicts s
   assert.equal(rewritten.content, "咲咲平时叫我老公，场内叫先生。");
   assert.deepEqual([rewritten.authored_by, rewritten.response_tendency], ["旦九", "接住"]);
 
-  // Even a high model score cannot silently supersede it.
+  // Even a high model score cannot silently supersede it: clef is not asked, and the proposal is
+  // dropped with the reason rather than left pending forever.
   candidate("c-judge", "咲咲场内叫我先生，平时叫老公。", { source: "dream_update", fact_key: "boundary:naming" });
   clefAnswers.push({ grounded: 0.9, worth: 0.7 });
-  assert.equal((await runCandidateJudge(env, "default")).kept, 1);
+  const result = await runCandidateJudge(env, "default");
+  assert.deepEqual([result.discarded, result.kept, result.approved], [1, 0, 0]);
+  assert.equal(calls.length, 0);
   assert.equal(row("memories", newId).status, "active");
-  assert.equal(row("memory_candidates", "c-judge").status, "pending");
+  assert.equal(row("memories", newId).content, "咲咲平时叫我老公，场内叫先生。");
+  assert.equal(row("memory_candidates", "c-judge").status, "discarded");
+  assert.match(parseJudgeNote(row("memory_candidates", "c-judge").decision_note)?.reason ?? "", /手写/);
 });
 
 test("an update up to 200 characters can be approved; a longer one is refused", async () => {
