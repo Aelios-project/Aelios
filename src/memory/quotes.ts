@@ -148,7 +148,8 @@ export async function searchQuotes(
     const existing = byId.get(hit.id);
     if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
   }
-  const visibleCtx = input.excludeVisibleIn ? prepareVisibleContext(input.excludeVisibleIn) : "";
+  // Cleaned once, and only when there is a candidate to check against it, as before when no quote matched.
+  const visibleCtx = input.excludeVisibleIn && byId.size ? prepareVisibleContext(input.excludeVisibleIn) : "";
   const fresh = input.excludeVisibleIn
     ? [...byId.values()].filter(hit => !quoteVisibleInPrepared(hit, visibleCtx))
     : [...byId.values()];
