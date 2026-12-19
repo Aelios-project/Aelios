@@ -169,8 +169,35 @@ export function applyThinkingPolicy(body: Body, identity: Identity, protocol: Pr
   return mode === "auto" ? { thinking, beta } : undefined;
 }
 // Fingerprints sort object keys without rewriting request payloads.
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (object(value)) return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+/**
+ * Shared text for several fingerprints of one request: the request fingerprint contains every message the turn
+ * fingerprint covers. `store` false only reads the map; `depth` limits the reads to the first levels, where the
+ * messages sit, so a pass over the whole body neither adds records for tools, system and the rest (nothing shares
+ * them) nor looks each of their objects up. Only a caller that does not change the objects between the calls may
+ * use one; the output is the same string either way.
+ */
+export interface CanonicalMemo { map: WeakMap<object, string>; store?: boolean; depth?: number }
+
+// Do not pass canonical to map() directly: map's index and array would land in the memo parameter.
+export function canonical(value: unknown, memo?: CanonicalMemo): string {
+  return memo ? canonicalShared(value, memo, memo.depth ?? Infinity) : canonicalPlain(value);
+}
+
+/** The text without a memo: the function as it was, kept as is for speed on large subtrees (tool schemas). */
+function canonicalPlain(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(item => canonicalPlain(item)).join(",")}]`;
+  if (object(value)) return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonicalPlain(value[k])}`).join(",")}}`;
   return JSON.stringify(value) ?? "null";
+}
+
+function canonicalShared(value: unknown, memo: CanonicalMemo, depth: number): string {
+  if (depth <= 0) return canonicalPlain(value);
+  if (!Array.isArray(value) && !object(value)) return JSON.stringify(value) ?? "null";
+  const known = memo.map.get(value);
+  if (known !== undefined) return known;
+  const text = Array.isArray(value)
+    ? `[${value.map(item => canonicalShared(item, memo, depth - 1)).join(",")}]`
+    : `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonicalShared(value[k], memo, depth - 1)}`).join(",")}}`;
+  if (memo.store !== false) memo.map.set(value, text);
+  return text;
 }

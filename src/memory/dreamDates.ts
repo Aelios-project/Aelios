@@ -1,4 +1,4 @@
-import { formatDateLabel } from "../utils/time";
+import { formatDateLabel, formatterFor } from "../utils/time";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -40,9 +40,12 @@ export function parseDateLabel(dateLabel: string): { year: number; month: number
   throw new Error(`Invalid date label: ${dateLabel}`);
 }
 
+const OFFSET_FORMATS = new Map<string, Intl.DateTimeFormat>();
+
 function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
+  // Reused per zone (see formatterFor): recall's week blocks call this hundreds of times per request.
+  const parts = formatterFor(OFFSET_FORMATS, timeZone, (zone) => new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -50,7 +53,7 @@ function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
     minute: "2-digit",
     second: "2-digit",
     hour12: false
-  }).formatToParts(date);
+  })).formatToParts(date);
 
   const values = new Map(parts.map((part) => [part.type, part.value]));
   const year = Number(values.get("year"));

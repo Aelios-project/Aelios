@@ -47,7 +47,10 @@ function isUnclosedInstructionWrapper(tag: string): boolean {
   return isInstructionBlock(name);
 }
 
+// The tag passes below all start at "<"; text without one (most messages) is returned as is, which is what they
+// would give. cleanMessageText runs over whole conversations on every recall, so skipping their scans matters.
 function unwrapTransportEnvelopes(text: string): string {
+  if (!text.includes("<")) return text;
   const closed = /<([a-zA-Z][\w:-]*)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi;
   let out = "";
   let cursor = 0;
@@ -73,6 +76,7 @@ function unwrapTransportEnvelopes(text: string): string {
 }
 
 function stripInstructionBlocks(text: string): string {
+  if (!text.includes("<")) return text;
   let out = text.replace(/<([a-zA-Z][\w:-]*)\b[^>]*\/>/gi, (full, tag) =>
     isInstructionBlock(tag) ? "" : full
   );
@@ -94,6 +98,8 @@ function stripInstructionBlocks(text: string): string {
 
 /** Channel/harness status lines. Not speech — the send itself is in the tool call. */
 function isDeliveryReceipt(line: string): boolean {
+  // Every receipt starts with 已; checking for it first spares collapsing the whitespace of every other line.
+  if (!line.includes("已")) return false;
   const compact = line.replace(/\s+/g, "");
   return /^(已回(?:她|他|你|完)?|已回复|已发送|已送达)[。.!！]*$/u.test(compact);
 }

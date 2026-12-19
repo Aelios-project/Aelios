@@ -98,7 +98,15 @@ async function searchQuotesLike(
 /** A verbatim quote already present in the request's own history is visible to
  * both parties; recalling it spends budget without adding information. */
 export function quoteVisibleIn(hit: Pick<QuoteHit, "content" | "excerpt">, contextText: string): boolean {
-  const ctx = cleanMessageText(contextText).replace(/\s+/g, " ");
+  return quoteVisibleInPrepared(hit, prepareVisibleContext(contextText));
+}
+
+/** The cleaned, space-collapsed context, computed once per search instead of once per candidate. */
+function prepareVisibleContext(contextText: string): string {
+  return cleanMessageText(contextText).replace(/\s+/g, " ");
+}
+
+function quoteVisibleInPrepared(hit: Pick<QuoteHit, "content" | "excerpt">, ctx: string): boolean {
   if (!ctx.trim()) return false;
   let core = cleanMessageText(hit.excerpt || hit.content).replace(/\s+/g, " ").replace(/^[…\s]+|[…\s]+$/g, "");
   if (core.length > 200) core = core.slice(Math.floor((core.length - 200) / 2), Math.floor((core.length - 200) / 2) + 200);
@@ -140,8 +148,10 @@ export async function searchQuotes(
     const existing = byId.get(hit.id);
     if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
   }
+  // Cleaned once, and only when there is a candidate to check against it, as before when no quote matched.
+  const visibleCtx = input.excludeVisibleIn && byId.size ? prepareVisibleContext(input.excludeVisibleIn) : "";
   const fresh = input.excludeVisibleIn
-    ? [...byId.values()].filter(hit => !quoteVisibleIn(hit, input.excludeVisibleIn!))
+    ? [...byId.values()].filter(hit => !quoteVisibleInPrepared(hit, visibleCtx))
     : [...byId.values()];
   if (asksForExactWording(input.query)) {
     return fresh.filter(hit => hit.role === "user" || hit.role === "assistant")
