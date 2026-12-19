@@ -198,6 +198,25 @@ function addArguments(buf: ToolBuffer, piece: string): void {
   buf.json = (buf.json + piece).slice(0, TOOL_ARGS_LIMIT);
 }
 
+// Streamed events whose JSON can change nothing the collector records, told apart without parsing them. A thinking
+// model sends most of its reply as such events (one per few tokens), and JSON.parse on each was most of the cost of
+// reading a stream. A real key/value pair can be matched on the raw text: inside a JSON string every quote is
+// escaped, so `"type": "thinking_delta"` with unescaped quotes is structure, never quoted text. Any event naming
+// an error is parsed. The only field such an event can still set is the top-level `model`; see skippedModel.
+const CHAT_RECORDED = /"content"\s*:(?!\s*null)|"tool_calls"\s*:|"finish_reason"\s*:(?!\s*null)/;
+const MESSAGES_UNRECORDED = /"type"\s*:\s*"(?:thinking_delta|signature_delta|ping)"/;
+const RESPONSES_UNRECORDED = /"type"\s*:\s*"response\.reasoning(?:_summary)?(?:_text)?\.delta"/;
+const MAY_ERROR = /"error"/;
+const HAS_MODEL = /"model"\s*:/;
+
+/** True when parsing `raw` could change nothing but the collector's model (see the note above). */
+export function carriesNothingRecorded(protocol: Protocol, raw: string): boolean {
+  if (MAY_ERROR.test(raw)) return false;
+  if (protocol === "chat") return !CHAT_RECORDED.test(raw);
+  if (protocol === "messages") return MESSAGES_UNRECORDED.test(raw);
+  return RESPONSES_UNRECORDED.test(raw);
+}
+
 export class OutputCollector {
   text = "";
   complete = false;
@@ -216,9 +235,12 @@ export class OutputCollector {
   private pending = new Map<number, ToolBuffer>();
   private chatTools = new Map<number, ToolBuffer>();
   private sealed = false;
+  /** The latest skipped event that names a `model`, with no parsed `model` after it: parsed once in finish(). */
+  private skippedModel: string | null = null;
   /** Code blocks become [code] as the text streams in, before the cap. */
   private filter: CodeFilter | null;
-  constructor(readonly protocol: Protocol, readonly filterCode = false) {
+  /** `parseAll` turns off the skip above; only the tests use it, to compare against parsing every event. */
+  constructor(readonly protocol: Protocol, readonly filterCode = false, private readonly parseAll = false) {
     this.filter = filterCode ? new CodeFilter(text => this.keep(text)) : null;
   }
   private append(text: unknown): void {
@@ -310,10 +332,14 @@ export class OutputCollector {
   private event(event: string): void {
     const raw = getSseData(event);
     if (!raw || raw === "[DONE]") return;
+    if (!this.parseAll && carriesNothingRecorded(this.protocol, raw)) {
+      if (HAS_MODEL.test(raw)) this.skippedModel = raw;
+      return;
+    }
     let data: Body;
     try { data = JSON.parse(raw); } catch { return; }
     if (!object(data)) return;
-    if (typeof data.model === "string") this.model = data.model;
+    if (typeof data.model === "string") { this.model = data.model; this.skippedModel = null; }
     if (data.type === "error" || data.error) { this.failed = true; this.complete = false; }
     if (this.protocol === "chat") {
       const c = data.choices?.find((choice: Body) => choice.index === 0);
@@ -371,6 +397,14 @@ export class OutputCollector {
     this.rest += this.decoder.decode();
     if (this.rest.trim()) this.event(this.rest);
     this.rest = "";
+    if (this.skippedModel !== null) {
+      // The model the old one-parse-per-event reading ended on: the last event with a string `model`.
+      try {
+        const data = JSON.parse(this.skippedModel);
+        if (object(data) && typeof data.model === "string") this.model = data.model;
+      } catch { /* not JSON: the old reading skipped it too */ }
+      this.skippedModel = null;
+    }
     this.flushPending();
     this.filter?.end();
     if (this.sealed) return;
@@ -381,18 +415,134 @@ export class OutputCollector {
   }
 }
 
+// How much of the recorded copy one read hands to JavaScript at least. A reply is a few hundred bytes per second of
+// small SSE events; reading the copy in blocks this size wakes the Worker a few times per reply instead of once
+// per event, and each block is fed to the collector right away, so memory stays bounded as before.
+const RECORD_BLOCK_BYTES = 64 * 1024;
+
+type ByobReader = ReadableStreamBYOBReader & {
+  readAtLeast?: (min: number, view: Uint8Array) => Promise<ReadableStreamReadResult<Uint8Array>>;
+};
+type NativePassThrough = new () => TransformStream<Uint8Array, Uint8Array>;
+
+/** Reads a native byte stream to its end in blocks of at least RECORD_BLOCK_BYTES (fewer only at the end). */
+async function readBlocks(stream: ReadableStream<Uint8Array>, take: (bytes: Uint8Array) => void): Promise<void> {
+  const reader = stream.getReader({ mode: "byob" }) as ByobReader;
+  for (;;) {
+    const { done, value } = reader.readAtLeast
+      ? await reader.readAtLeast(RECORD_BLOCK_BYTES, new Uint8Array(RECORD_BLOCK_BYTES))
+      : await reader.read(new Uint8Array(RECORD_BLOCK_BYTES));
+    if (value?.byteLength) take(value);
+    if (done) return;
+  }
+}
+
+/** The two branches of the teed reply: one becomes the response body, the other is read for the record. */
+interface Split {
+  body: ReadableStream<Uint8Array>;
+  /** Resolves once the recording branch has ended (normally, by the client leaving, or by an upstream error). */
+  recorded: Promise<void>;
+}
+
+/**
+ * On Workers. The client's branch is piped into a native IdentityTransformStream that is the response body: its
+ * chunks never enter JavaScript, and the pipe's promise rejecting is how the Worker hears the client left (nothing
+ * else reports that for a native body). The recording branch is piped into a second one and read in blocks.
+ * Client gone: the recording pipe is aborted, which cancels that branch; with both branches cancelled the tee
+ * cancels the upstream body. preventAbort leaves the recording side open on that abort or on an upstream error,
+ * and closing it by hand lets the reader finish with the bytes it already has.
+ */
+function splitNative(body: ReadableStream<Uint8Array>, Native: NativePassThrough, take: (bytes: Uint8Array) => void,
+  interrupt: () => void, ctx: ExecutionContext): Split {
+  const [forClient, forRecord] = body.tee();
+  const toClient = new Native();
+  const toRecord = new Native();
+  const stopRecording = new AbortController();
+  const recordPipe = forRecord.pipeTo(toRecord.writable, { signal: stopRecording.signal, preventAbort: true });
+  let closing: Promise<void> | null = null;
+  const closeRecording = () => closing ??= (async () => {
+    await recordPipe.catch(() => {});
+    try { await toRecord.writable.close(); } catch { /* already closed or errored */ }
+  })();
+  recordPipe.catch(() => { interrupt(); void closeRecording(); });
+  ctx.waitUntil(forClient.pipeTo(toClient.writable).catch(() => {
+    interrupt();
+    stopRecording.abort();
+    return closeRecording();
+  }));
+  return { body: toClient.readable, recorded: readBlocks(toRecord.readable, take) };
+}
+
+/**
+ * Without IdentityTransformStream (Node, where the tests run): the client's branch goes through a plain
+ * ReadableStream whose cancel reports the client leaving, and the recording branch is read chunk by chunk.
+ * Node's pipeTo does not reject when the destination's reader cancels while the other tee branch is being piped,
+ * so the Workers path cannot be used there; tests/record-stream-workerd.test.ts runs that path in workerd.
+ */
+function splitPortable(body: ReadableStream<Uint8Array>, take: (bytes: Uint8Array) => void, interrupt: () => void): Split {
+  const [forClient, forRecord] = body.tee();
+  const clientReader = forClient.getReader();
+  const recordReader = forRecord.getReader();
+  const gone = () => { interrupt(); recordReader.cancel().catch(() => {}); };
+  const client = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const item = await clientReader.read();
+        if (item.done) controller.close(); else controller.enqueue(item.value);
+      } catch (error) { gone(); controller.error(error); }
+    },
+    async cancel(reason) { gone(); await clientReader.cancel(reason); }
+  });
+  const recorded = (async () => {
+    for (;;) {
+      const { done, value } = await recordReader.read();
+      if (done) return;
+      if (value?.byteLength) take(value);
+    }
+  })();
+  return { body: client, recorded };
+}
+
+/**
+ * Hands the reply to the client as it arrives and records it from a copy.
+ *
+ * Why: the old wrapper was a ReadableStream of our own around the body, so every network chunk woke the Worker for
+ * a pull, a decode, an SSE split and a JSON.parse. A thinking model streams one event per few tokens, and that
+ * per-event work, not the request itself, was what made long replies expensive: about 8 ms of CPU per second of
+ * streaming in a free-plan deployment's own numbers, about 0.2 ms per event measured in local workerd, against a
+ * 10 ms limit. Now the body is teed (splitNative): the client's branch goes out through a native pass-through
+ * without entering JavaScript, and the recording branch is read in blocks of 64 KiB, each fed straight to the
+ * same OutputCollector, so the record (text, tools, model, complete / failed / truncated / overflow, the code
+ * filter) and its memory bounds are those of the per-chunk reading.
+ *
+ * `onFinish` runs once, after the recording branch ends, with `interrupted` true when the client left or upstream
+ * failed before the end. A client that leaves cancels the upstream body; the part already received is recorded.
+ * Not kept from the old wrapper: upstream is no longer read at the client's pace (the tee buffers what a slow
+ * client has not taken yet, natively), and a client that leaves after the upstream body has ended no longer marks
+ * the reply interrupted, since all of it was received.
+ */
 export function observeResponse(upstream: Response, protocol: Protocol, ctx: ExecutionContext,
   onFinish: (collector: OutputCollector, interrupted: boolean) => Promise<void>, filterCode = false): Response {
   if (!upstream.body) return upstream;
-  const reader = upstream.body.getReader();
   const collector = new OutputCollector(protocol, filterCode);
   const sse = upstream.headers.get("content-type")?.includes("text/event-stream");
   const decoder = new TextDecoder();
   let json = "";
-  let done = false;
-  const finish = (interrupted: boolean) => {
-    if (done) return;
-    done = true;
+  let interrupted = false;
+  const take = (bytes: Uint8Array) => {
+    try {
+      if (sse) collector.chunk(bytes);
+      else if (!collector.truncated) {
+        json += decoder.decode(bytes, { stream: true });
+        if (json.length > 256000) { collector.truncated = true; collector.overflow = true; json = ""; }
+      }
+    } catch { collector.failed = true; }
+  };
+  const interrupt = () => { interrupted = true; };
+  const Native = (globalThis as { IdentityTransformStream?: NativePassThrough }).IdentityTransformStream;
+  const split = Native ? splitNative(upstream.body, Native, take, interrupt, ctx) : splitPortable(upstream.body, take, interrupt);
+  ctx.waitUntil((async () => {
+    try { await split.recorded; } catch { interrupted = true; }
     try {
       if (sse) collector.finish();
       else if (!collector.truncated) {
@@ -400,25 +550,7 @@ export function observeResponse(upstream: Response, protocol: Protocol, ctx: Exe
         collector.finish();
       }
     } catch { collector.failed = true; }
-    ctx.waitUntil(onFinish(collector, interrupted).catch(() => console.error("gateway exchange recording failed")));
-  };
-  // Observe with client backpressure: no unbounded tee or wire re-serialization.
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const item = await reader.read();
-        if (item.done) { finish(false); controller.close(); return; }
-        try {
-          if (sse) collector.chunk(item.value);
-          else if (!collector.truncated) {
-            json += decoder.decode(item.value, { stream: true });
-            if (json.length > 256000) { collector.truncated = true; collector.overflow = true; json = ""; }
-          }
-        } catch { collector.failed = true; }
-        controller.enqueue(item.value);
-      } catch (error) { finish(true); controller.error(error); }
-    },
-    async cancel(reason) { finish(true); await reader.cancel(reason); }
-  });
-  return new Response(stream, { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers });
+    await onFinish(collector, interrupted);
+  })().catch(() => console.error("gateway exchange recording failed")));
+  return new Response(split.body, { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers });
 }
