@@ -43,6 +43,14 @@ export function parseStringArray(value: unknown): string[] {
   return [value.trim()];
 }
 
+/** Parse a decimal in [0, 1]. Blank and invalid overrides have no value. */
+export function parseUnitScore(value?: string): number | undefined {
+  const text = value?.trim() ?? "";
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return undefined;
+  const score = Number(text);
+  return score <= 1 ? score : undefined;
+}
+
 /** Clamp a numeric value to the unit interval [0, 1]. */
 export function clampScore(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : fallback;

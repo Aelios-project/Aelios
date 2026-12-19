@@ -1,3 +1,4 @@
+import { parseUnitScore } from "../utils/parse";
 import type { Env } from "../types";
 import { DEFAULT_DREAM_MODEL, MAX_OUTPUT_LIMIT, readDreamMaxTokens, WORKERS_AI_OUTPUT_LIMIT } from "../memory/dreamDefaults";
 
@@ -31,7 +32,7 @@ export const SETTING_GROUPS_EN: Record<string, string> = {
 export const SETTINGS: SettingSpec[] = [
   { group: "记忆召回", name: "MEMORY_LIFECYCLE_ENABLED", label: "记忆库 v2 总闸", labelEn: "Use memory store v2", hint: "默认开。关掉回退旧路径，v2 的 boot 和召回工具会直接回未启用，不碰 v2 表", hintEn: "On by default. Off falls back to the old path: v2 boot and the recall tools reply “not enabled” and leave the v2 tables untouched.", kind: "switch", defaultOn: true },
   { group: "记忆召回", name: "RECALL_LEXICAL_ANCHORS", label: "专名优先召回", labelEn: "Prioritize names in recall", hint: "默认关。网关、住户 REST 和 MCP 先选正常命中，有余量时最多补一条低分结果。稀有专名须有记忆佐证，黑话正名或别名须独立出现且至少三个字符。补位卡还要过下方补位下限。", hintEn: "Off by default. Gateway, REST and MCP can append one low-scoring result if space remains after regular hits. Rare names need evidence in the memory. Glossary terms and aliases need a clear boundary and at least three characters. The backup card also has to clear the backup floor below.", kind: "switch", defaultOn: false },
-  { group: "记忆召回", name: "RECALL_LEXICAL_ANCHOR_MIN_SCORE", blankDefault: "0.05", label: "专名补位分数下限", labelEn: "Minimum score for the name backup slot", hint: "默认 0.05，只在专名优先召回打开时生效。低于普通下限的补位卡还要过这道线。分数要结合召回记录调，不同重排模型不可直接比较", hintEn: "Default 0.05, only used when Prioritize names in recall is on. A card filling the spare slot below the usual floor still has to clear this line. Tune it against the recall log; scores are not comparable across rerankers" },
+  { group: "记忆召回", name: "RECALL_LEXICAL_ANCHOR_MIN_SCORE", blankDefault: "0.05", label: "专名补位分数下限", labelEn: "Minimum score for the name backup slot", hint: "填 0 到 1，默认 0.05。开启专名优先召回后，补位看原始重排分。重排失败或超时时不补位。", hintEn: "Enter 0 to 1. The default is 0.05. Name backups use the raw reranker score and are skipped if reranking fails or times out." },
   { group: "记忆召回", name: "RECALL_RERANK_MIN_SCORE", blankDefault: "0.25", label: "原文重排分数下限", labelEn: "Minimum rerank score", hint: "默认 0.25，专名优先以外的候选低于此值不注入。只是初始值，请结合下方召回记录调整；分数不是正确率，不同模型不可直接比较", hintEn: "Default 0.25. Only prioritized names may pass below this score. Only a starting point: tune it against the recall log below. The score is not accuracy, and scores from different models can't be compared." },
   { group: "记忆召回", name: "RECALL_RERANK_TIMEOUT_MS", blankDefault: "1500", label: "原文重排最多等多久（毫秒）", labelEn: "Rerank timeout (ms)", hint: "默认 1500，上限 5000。超时改走词面 top-1，聊天继续；迟到结果会丢弃，但 CF 调用可能仍会完成并计费", hintEn: "Default 1500, max 5000. On timeout it uses the top keyword match and the chat carries on. Late results are dropped, but the Cloudflare call may still finish and be billed." },
   { group: "记忆召回", name: "MEMORY_RERANKER_MODEL", blankDefault: "@cf/baai/bge-reranker-base", label: "原文重排模型", labelEn: "Rerank model", hint: "默认 @cf/baai/bge-reranker-base，通过 Worker 的 AI 绑定调用。所有来源一次批量打分，不生成记忆正文。失败时回落词面命中，不补调 LLM", hintEn: "Default @cf/baai/bge-reranker-base, called through the Worker's AI binding. Scores all sources in one batch and writes no memory text. If it fails, keyword matches are used; no LLM is called instead." },
@@ -211,7 +212,7 @@ export const SECRET_SPECS: { name: string; label: string; labelEn: string }[] = 
   { name: "AELIOS_UPDATE_DEPLOY_HOOK", label: "一键更新的重试链接", labelEn: "Deploy Hook for update retries" }
 ];
 
-export function validateSettings(value: unknown): Record<string, string> {
+export function validateSettings(value: unknown, mode: "read" | "write" = "write"): Record<string, string> {
   if (value === undefined) return {};
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("settings must be an object");
   const out: Record<string, string> = {};
@@ -222,6 +223,11 @@ export function validateSettings(value: unknown): Record<string, string> {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     if (trimmed.length > 512) throw new Error(`${name}: value too long`);
+    if (name === "RECALL_LEXICAL_ANCHOR_MIN_SCORE" && parseUnitScore(trimmed) === undefined) {
+      // Older builds accepted arbitrary text. Keep the rest of a saved config readable.
+      if (mode === "read") continue;
+      throw new Error(`${name}: enter a decimal number from 0 to 1`);
+    }
     if (name === "GEMINI_SAFETY_SETTINGS") {
       const mode = trimmed.toLowerCase();
       if (mode !== "unset" && mode !== "off") throw new Error(`${name}: use "unset" or "off"`);

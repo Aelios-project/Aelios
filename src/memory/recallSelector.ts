@@ -255,7 +255,7 @@ function pickEntries(
     const keys = recordKeys(r);
     const blocked = blockReason(r);
     const mayAdd = Boolean(r.anchorTerm && !hasAnchor && entries.length < input.maxItems
-      && (threshold === null || r.score >= anchorFloor) &&
+      && threshold !== null && r.score >= anchorFloor &&
       (entries.length < baseLimit || purpose === "association"));
     const reason = (blocked === "below_rerank_threshold" && mayAdd ? null : blocked)
       ?? (keys.factKey && facts.has(keys.factKey) ? "duplicate_fact"
@@ -277,18 +277,14 @@ function pickEntries(
   return { entries, decisions };
 }
 
+// Without a rerank score only ordinary lexical overlap and budgets apply.
 function lexicalRanked(input: SelectorInput, candidates: SelectorCandidate[]): RankedSpan[] {
-  const tokens = shapeRecallQuery({ query: input.query, recent: input.recent, priorityTokens: input.anchorTerms }).lexicalTokens;
+  const tokens = shapeRecallQuery({ query: input.query, recent: input.recent }).lexicalTokens;
   return candidates.map(c => {
-    const windowTerms = c.anchorTerm ? [c.anchorTerm] : [];
-    const best = c.windows.map((text, window) => ({
-      text,
-      window,
-      hasAnchor: Boolean(c.anchorTerm && (c.entry.kind === "glossary" || matchAnchorTerm(text, windowTerms))),
-      score: lexicalOverlapScore(text, tokens)
-    })).sort((a, b) => Number(b.hasAnchor) - Number(a.hasAnchor) || b.score - a.score)[0];
-    return { c, text: best.text, window: best.window, score: best.score, ...(c.anchorTerm && best.hasAnchor ? { anchorTerm: c.anchorTerm } : {}) };
-  }).filter(r => r.score > 0 || Boolean(r.anchorTerm)).sort((a, b) => b.score - a.score);
+    const best = c.windows.map((text, window) => ({ text, window, score: lexicalOverlapScore(text, tokens) }))
+      .sort((a, b) => b.score - a.score)[0];
+    return { c, ...best };
+  }).filter(r => r.score > 0).sort((a, b) => b.score - a.score);
 }
 
 function lexicalFallback(

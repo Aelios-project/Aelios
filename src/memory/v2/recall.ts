@@ -28,7 +28,7 @@ import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { anchorText, cardAnchor, compareAnchors, findLexicalAnchors, glossaryTrigger, MAX_ANCHOR_PROBES, readLexicalAnchorMinScore } from "../lexicalAnchor";
 import { hasElapsedValidity, isRecallableMemory, toMemoryApiRecord, searchMemoriesWithProvenance } from "../search";
 import type { MemoryApiRecordWithProvenance } from "../search";
-import { filterAndCompressMemories } from "../filter";
+import { filterAndCompressMemoriesWithMeta } from "../filter";
 import { createEmbedding } from "../embedding";
 import { getMessagesByIds } from "../../db/messages";
 import { searchQuotes } from "../quotes";
@@ -542,13 +542,17 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
     // 2.5. Rank with the reranker, but do not apply the auto-injection
     // 2-item budget here. MCP / REST active recall needs the full k;
     // the gateway surface trims after this.
-    const memories = (await filterAndCompressMemories(env, {
+    const filtered = await filterAndCompressMemoriesWithMeta(env, {
       query,
       memories: rawMemories,
       // One bounded rerank batch, with room for the four probes alongside k.
       maxOutput: priorityIds.size ? poolK + Math.min(priorityIds.size, MAX_ANCHOR_PROBES) : poolK,
       priorityIds
-    })) as MemoryApiRecordWithProvenance[];
+    });
+    const memories = filtered.data as MemoryApiRecordWithProvenance[];
+    // Gateway candidates are scored later, after windowing. Explicit recall
+    // must never use a hybrid or fail-open score for the backup slot.
+    const allowBackup = input.grounded === false || filtered.meta.reranker_status === "success";
 
     // 3. 闸三: last_injected_at 近期注入过的降权 (不动 importance)。
     //    #37: score 是排序分 (原始分 × 降权 × 亲笔加成)；raw_score 是原始相关性分，闸四地板判它。
@@ -565,7 +569,7 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
       const factTime = m.valid_as_of ?? m.created_at;
       if (factTime) timeByMemoryId.set(m.id, factTime);
       const rawScore = m.score ?? 0;
-      const anchor = priorityIds.has(m.id) ? anchorFor(m) : undefined;
+      const anchor = allowBackup && priorityIds.has(m.id) ? anchorFor(m) : undefined;
       const authored = m.authored_by ?? null;
       const origin = m.provenance;
       const namedWrite = writes && origin?.creation_mode === "agent_explicit" && origin.claimed_author && query.toLowerCase().includes(origin.claimed_author.toLowerCase());
