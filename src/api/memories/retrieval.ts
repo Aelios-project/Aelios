@@ -1,3 +1,4 @@
+import { automaticRecall } from "./automaticRecall";
 import { listMessagesByNamespaceInRange } from "../../db/messages";
 import { countActiveMemoriesByType, countMemoryCandidates, getDailyLog, IMPORT_CANDIDATE_SOURCES, listGlossary, listPrecious } from "../../db/v2";
 import { getYesterdayDateLabel } from "../../memory/dreamDates";
@@ -12,7 +13,7 @@ import { searchMemories } from "../../memory/search";
 import { withImpressionDisclaimer } from "../../memory/impression";
 import { isV2Enabled, runRecall } from "../../memory/v2/recall";
 import { markRecallDelivered } from "../../memory/recallAccounting";
-import type { Env, KeyProfile } from "../../types";
+import type { AuthResult, Env, KeyProfile } from "../../types";
 import { json, openAiError } from "../../utils/json";
 import { neutralizeMemoryTags, neutralizeMemoryTagsDeep } from "../../utils/sanitize";
 import {
@@ -33,6 +34,10 @@ export async function handleSearchMemories(request: Request, env: Env, profile: 
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
 
+  return searchBody(request, env, profile, body);
+}
+
+async function searchBody(request: Request, env: Env, profile: KeyProfile, body: Record<string, unknown>) {
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);
 
@@ -64,16 +69,18 @@ export async function handleSearchMemories(request: Request, env: Env, profile: 
 }
 
 
-export async function handleRecallMemories(request: Request, env: Env, profile: KeyProfile): Promise<Response> {
+export async function handleRecallMemories(request: Request, env: Env, profile: KeyProfile,
+  route?: { auth: AuthResult; ctx: ExecutionContext }): Promise<Response> {
   const scopeError = requireScope(profile, "memory:read");
   if (scopeError) return scopeError;
 
-  if (!isV2Enabled(env)) {
-    return handleSearchMemories(request, env, profile);
-  }
-
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
+  if (body.mode === "auto") {
+    if (!route) return openAiError("Automatic recall requires an authenticated route", 403);
+    return automaticRecall(env, route.auth, route.ctx, body);
+  }
+  if (!isV2Enabled(env)) return searchBody(request, env, profile, body);
 
   const query = readString(body.query) || "";
   if (!query) return openAiError("query is required", 400);

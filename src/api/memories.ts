@@ -39,7 +39,7 @@ export async function handleMemories(request: Request, env: Env, ctx: ExecutionC
   }
 
   if (tail.length === 1 && tail[0] === "recall" && request.method === "POST") {
-    return handleRecallMemories(request, env, auth.profile);
+    return handleRecallMemories(request, env, auth.profile, { auth, ctx });
   }
 
   if (tail.length === 1 && (tail[0] === "digest" || tail[0] === "dream") && request.method === "POST") {

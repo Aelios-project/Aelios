@@ -2,6 +2,7 @@ import { authenticate } from "../auth/apiKey";
 import { markMemoriesInjected, listPrecious } from "../db/v2";
 import { readDreamTimeZone } from "../memory/dreamEnv";
 import { recallInjectionBudget } from "../memory/filter";
+import { cardAnchor } from "../memory/lexicalAnchor";
 import { meetingDayNote } from "../memory/meetingDay";
 import { isEvidenceQuery, isPreciousRelevant, isTemporalQuery, selectRelevantPrecious, shapeRecallQuery } from "../memory/queryShape";
 import { orderCurrentStateSurface } from "../memory/currentState/surface";
@@ -33,6 +34,14 @@ function memoryKind(source: string | null | undefined, type: string, authoredBy?
 }
 
 type InjectedMemory = { namespace: string; id: string };
+type RecallOptions = {
+  excludeMessageIds?: string[];
+  recallId?: string;
+  excludeVisibleIn?: string;
+  turnId?: string;
+  awaitReceipt?: boolean;
+  keepInContext?: boolean;
+};
 type RecallPatch = { text: string; memories: InjectedMemory[] };
 
 export async function recordMemoryInjection(env: Env, turnId: string, memories: InjectedMemory[]): Promise<void> {
@@ -51,7 +60,7 @@ export async function recallPatch(
   rawQuery: string,
   ctx: ExecutionContext,
   rawRecent: string[] = [],
-  options: { excludeMessageIds?: string[]; recallId?: string; excludeVisibleIn?: string; turnId?: string; awaitReceipt?: boolean } = {}
+  options: RecallOptions = {}
 ): Promise<RecallPatch> {
   const namespace = identityNamespace(identity);
   const namespaces = identityReadNamespaces(identity);
@@ -74,9 +83,8 @@ export async function recallPatch(
   }
 
   const spaces = await Promise.allSettled(namespaces.map(async (namespace) => {
-    const precious = await listPrecious(env.DB, { namespace, limit: 80 });
-    const relevantPrecious = selectRelevantPrecious(precious, shaped.lexicalTokens);
-    const [recall, quotes] = await Promise.all([
+    const [precious, recall, quotes] = await Promise.all([
+      listPrecious(env.DB, { namespace, limit: 80 }),
       runRecall({ ...env, ENABLE_MEMORY_RERANKER: "false" }, {
         namespace,
         query,
@@ -99,9 +107,13 @@ export async function recallPatch(
         : Promise.resolve([])
     ]);
 
+    const anchorTerms = recall.anchor_terms ?? [];
+    const glossaryTerms = new Set(recall.glossary_hits.flatMap(g => g.anchor_term ? [g.anchor_term] : []));
+    const spaceShaped = anchorTerms.length ? shapeRecallQuery({ query, recent, priorityTokens: anchorTerms }) : shaped;
+    const relevantPrecious = selectRelevantPrecious(precious, spaceShaped.lexicalTokens);
     const weekBlocks = temporal
       ? recall.week_blocks.filter((block) =>
-        isPreciousRelevant(`${block.week} ${block.title} ${block.summary}`, shaped.lexicalTokens)
+        isPreciousRelevant(`${block.week} ${block.title} ${block.summary}`, spaceShaped.lexicalTokens)
       )
       : [];
 
@@ -113,18 +125,28 @@ export async function recallPatch(
     const droppedPrecious = precious
       .filter((row) => !relevantPrecious.some((kept) => kept.id === row.id))
       .slice(0, 12);
+    const withAnchor = (entry: SurfaceEntry): SurfaceEntry => {
+      const term = entry.kind === "quote" || entry.kind === "precious"
+        ? cardAnchor(entry.content, anchorTerms, glossaryTerms) : entry.anchorTerm;
+      return { ...entry, namespace, ...(term ? { anchorTerm: term } : {}) };
+    };
     const entries: SurfaceEntry[] = [
       ...quoteEntries,
       ...relevantPrecious.map(p => ({ kind: "precious", content: p.content, id: p.id, recordedDate: p.created_at })),
-      ...recall.glossary_hits.map(p => ({ kind: "glossary", id: `glossary:${p.term}`, content: `${p.term}: ${p.definition}` })),
+      ...recall.glossary_hits.map(p => ({
+        kind: "glossary",
+        id: `glossary:${p.term}`,
+        content: `${p.term}: ${p.definition}`,
+        anchorTerm: p.anchor_term
+      })),
       ...regularHits.map(p => ({
         kind: memoryKind(p.source, p.type, p.authored_by), content: validityLabel(p.validity) + p.content, id: p.id,
-        sourceIds: p.source_message_ids, factKey: p.fact_key,
+        sourceIds: p.source_message_ids, factKey: p.fact_key, anchorTerm: p.anchor_term,
         recordedDate: p.recorded_date, eventDate: p.event_date, currentState: p.current_state
       })),
       ...weekBlocks.map(p => ({ kind: "impression", id: `week:${p.week}`, content: `${p.week}: ${p.summary}` }))
-    ].map(entry => ({ ...entry, namespace }));
-    return { namespace, entries, relevantPrecious, quotes, regularHits, weekBlocks, droppedPrecious };
+    ].map(withAnchor);
+    return { namespace, entries, relevantPrecious, quotes, regularHits, weekBlocks, droppedPrecious, anchorTerms, tokens: spaceShaped.lexicalTokens };
   }));
   const available = spaces.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
   const failedNamespaces = namespaces.filter((_, i) => spaces[i].status === "rejected");
@@ -144,6 +166,7 @@ export async function recallPatch(
   });
   const assembled = assembleRecallSurface(orderCurrentStateSurface(selection.entries), {
     budget: identity.maxMemoryChars || 6000,
+    keepInContext: options.keepInContext,
     maxItems: budget.maxItems,
     maxChars: budget.maxChars
   });
@@ -160,7 +183,11 @@ export async function recallPatch(
     read_namespaces: namespaces,
     failed_namespaces: failedNamespaces,
     query: query.slice(0, 80),
-    tokens: shaped.lexicalTokens.slice(0, 12),
+    tokens: [...new Set([
+      ...available.flatMap(s => s.anchorTerms),
+      ...available.flatMap(s => s.tokens),
+      ...shaped.lexicalTokens
+    ])].slice(0, 12),
     thin: shaped.thin,
     evidence,
     channels: {
@@ -180,15 +207,18 @@ export async function recallPatch(
       source_ids: entry.sourceIds,
       namespace: entry.namespace,
       kind: entry.kind,
-      reason: entry.kind === "quote"
-        ? "quote_excerpt"
-        : entry.kind === "precious"
-          ? "precious_lexical"
-          : entry.kind === "authored"
-            ? "authored_verbatim"
-            : entry.exact
-              ? "exact_window"
-              : "recall_hit",
+      reason: entry.anchorTerm
+        ? "lexical_anchor_selected"
+        : entry.kind === "quote"
+          ? "quote_excerpt"
+          : entry.kind === "precious"
+            ? "precious_lexical"
+            : entry.kind === "authored"
+              ? "authored_verbatim"
+              : entry.exact
+                ? "exact_window"
+                : "recall_hit",
+      ...(entry.anchorTerm ? { anchor_term: entry.anchorTerm } : {}),
       window: entry.window ?? null,
       purpose: entry.purpose ?? null
     })),
@@ -231,6 +261,18 @@ export async function recordExchange(env: Env, exchange: GatewayExchange, filter
   return true;
 }
 
+/** Identical automatic selection for a gateway, a hook, or a client that sends its own model request. */
+export function recallForHumanTurn(env: Env, ctx: ExecutionContext, identity: Identity, protocol: Protocol,
+  body: Body, turn: Turn, options: RecallOptions) {
+  const filterCode = identity.codingFilter !== false;
+  const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
+    .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
+  return recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+    ...options,
+    excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
+  });
+}
+
 export interface RecallOutcome { memory: string; patch: string; remember: string; memories: InjectedMemory[] }
 
 /**
@@ -256,15 +298,9 @@ export async function rememberAndRecall(env: Env, ctx: ExecutionContext, identit
   }
   if (turn.kind === "human" && turn.text) {
     try {
-      const filterCode = identity.codingFilter !== false;
-      const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
-        .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
-      const recalled = await recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+      const recalled = await recallForHumanTurn(env, ctx, identity, protocol, body, turn, {
         excludeMessageIds: exchange ? [exchange.userId] : [],
-        recallId, turnId: exchange?.injectionTurnId, awaitReceipt,
-        // A quote still present in this request's history is visible; recalling it
-        // would spend budget without adding information.
-        excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
+        recallId, turnId: exchange?.injectionTurnId, awaitReceipt
       });
       patch = recalled.text;
       memories = recalled.memories;

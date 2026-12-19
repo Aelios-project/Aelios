@@ -104,7 +104,30 @@ Aelios 单次请求只发往一个上游，不重排客户端前缀，也不主�
 - **顶层 `cache_control` 兼容** 为兼容部分拒绝顶层 `cache_control` 的代理或 Vertex 线路，网关会将其转换为注入前最后一个可缓存块上的显式断点，原有断点保持不变，TTL 冲突或断点超过 4 个时提前返回 `400`。
 - **Anthropic thinking 策略** 支持 `auto`（默认）、`passthrough` 与 `drop_block`。主模型走 Messages API 时，`auto` 对原生 Anthropic 及模型 ID 含 `claude` 的请求启用前缀失配处理，匹配忽略大小写。上游拒绝自动添加的控制参数时，网关按客户端原有的思考设置重试一次。完整行为矩阵见 [docs/request-contract.md](request-contract.md)。
 - **工具字段自适应剥离** 当某条线路返回 `400` 并提示 `unrecognizedProperty=<字段>`（常见于 Vertex 拒绝工具级 `cache_control` 或中转层拒绝 `eager_input_streaming`），网关剥离该字段重试，并在当前 isolate 按线路记住该规则。若希望首轮即预先剥离，可在「设置 → 模型与线路」填写逗号分隔的 `UPSTREAM_STRIP_TOOL_FIELDS`（工具核心字段 `name`、`description`、`input_schema`、`type` 受保护，禁止剥离）。
-- **诊断响应头** 响应附带 `x-aelios-identity`、`x-aelios-memory`、`x-aelios-provider`、`x-aelios-model` 与 `x-aelios-normalized`（已清洗的非规范字段数），实际模型与 provider 优先采用上游返回的 `cf-aig-model` / `cf-aig-provider`。
+- **诊断响应头** 响应附带 `x-aelios-identity`、`x-aelios-memory`、`x-aelios-provider`、`x-aelios-model` 与 `x-aelios-normalized`（已清洗的非规范字段数），实际模型与 provider 优先采用上游返回的 `cf-aig-model` / `cf-aig-provider`。`recall_explain` 回执会在专名或黑话优先选入时于 `decisions` 与 `items` 中记录 `reason: "lexical_anchor_selected"` 及触发词 `anchor_term`。
+
+### 专名优先召回
+
+`/admin → 设置 → 记忆召回` 中的 `RECALL_LEXICAL_ANCHORS` 默认关闭。开启后，网关和 Hook 先选正常命中。闲聊时可在通常的 1 条之外补 1 条有佐证的专名，仍受全局条数和字数限制。上限为 1 时，低分结果无法挤走正常命中。黑话正名和别名要有明确边界，少于三个字符时只走普通召回，词条本身仍会返回。补位按原始重排分判断，`RECALL_LEXICAL_ANCHOR_MIN_SCORE` 默认 `0.05`，可填 0 到 1，留空恢复部署值。重排失败、关闭或超时时没有额外名额，普通词面命中仍可入选，回执的 `decisions` 标为 `lexical_fallback_selected`。能不能召回取决于查询和记忆的写法，嵌入式名字没有角色或身份上下文时可能漏掉。可在「召回记录」查看 `lexical_anchor_selected`、触发词和实际注入片段。详见[专名优先召回规则](memory-lifecycle.md#专名优先召回默认关)。
+
+### 住户盒子的自动召回
+
+能自行发模型请求的客户端可用 `POST /v1/memory/recall` 请求自动召回。以下例子使用前文的共享空间配置。
+
+```json
+{
+  "mode": "auto",
+  "identity": "coder",
+  "namespace": "coder",
+  "query": "后来呢？",
+  "history": [{"role": "user", "content": "想起那次展览了"}]
+}
+```
+
+- 住户只在人的新回合请求一次。它负责选择主对话、发送模型请求和沿用原方式记录聊天。自动接口只生成记忆段，不转发模型请求、不收录对话、不附加纪念日提示。可选的 `history` 为最近可见的用户和助手文本，最多 24 条、合计 12000 个 UTF-16 单元，供追问和可见内容去重。缺少较早上下文时结果可能不同。
+- 请求需要 `memory:read`。省略 `identity` 时用这把钥匙可用的第一个网关身份。点名无权使用的身份返回 403。请求空间须在密钥权限内并与身份写入空间相同，否则返回 409。共享读取范围只认身份配置。没有可用身份且未点名时只读密钥可用的单个 REST 空间。
+- 自动请求和网关共用候选、原文窗口、重排、专名补位、去重、条数与字数预算和失败回退。`k`、`min_score` 等主动查询选项不能改变自动筛选。返回 `patch`、`recall_id` 和 `meta`。盒子把非空 `patch` 原样追加一次，可以在当前会话中保留。网关仍标「仅供本轮参考」。空串表示本轮不追加。v2 关闭时也返回空串。
+- `recall_explain` 记录筛选结果，按实际交付的记忆 ID 计一次注入。服务端无法据此确认盒子收到了请求。没有 `mode: "auto"` 的普通 REST 请求、住户的 `memory_recall` 工具和 MCP `recall` 继续走主动检索。旧版住户调用的是普通 REST。
 
 ## Hook 接口（magpie 插件用）
 

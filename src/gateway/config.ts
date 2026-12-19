@@ -91,7 +91,7 @@ function validateModelList(value: unknown): string[] | undefined {
   return names.length ? names : undefined;
 }
 
-export function validateConfig(value: unknown): GatewayConfig {
+export function validateConfig(value: unknown, mode: "read" | "write" = "write"): GatewayConfig {
   check(object(value) && value.version === 3, "Gateway config requires version: 3");
   if (value.upstream !== undefined) {
     const upstream = value.upstream;
@@ -102,7 +102,7 @@ export function validateConfig(value: unknown): GatewayConfig {
         "upstream.address must be a CF account ID or an HTTPS URL without credentials, query or fragment");
     }
   }
-  value.settings = validateSettings(value.settings);
+  value.settings = validateSettings(value.settings, mode);
   value.modelList = validateModelList(value.modelList);
   if (!value.modelList) delete value.modelList;
   check(Array.isArray(value.identities), "identities must be an array");
@@ -152,7 +152,7 @@ export async function loadSettings(env: Env): Promise<Record<string, string>> {
     const raw = row?.config_json || env.GATEWAY_CONFIG;
     if (raw) {
       const saved = JSON.parse(raw);
-      value = validateSettings(saved.settings);
+      value = validateSettings(saved.settings, "read");
       // A gateway named in the pasted upstream URL wins over AI_GATEWAY_ID for chats (resolveGatewayId).
       // Background model calls read AI_GATEWAY_ID alone, so it is set here too: every call uses one gateway.
       const named = gatewayInAddress(saved.upstream?.address);
@@ -164,8 +164,8 @@ export async function loadSettings(env: Env): Promise<Record<string, string>> {
 }
 export async function loadConfig(env: Env): Promise<GatewayConfig> {
   const row = await env.DB.prepare("SELECT config_json FROM gateway_config WHERE id = 1").first<{ config_json: string }>();
-  if (row) return validateConfig(JSON.parse(row.config_json));
-  if (env.GATEWAY_CONFIG) return validateConfig(JSON.parse(env.GATEWAY_CONFIG));
+  if (row) return validateConfig(JSON.parse(row.config_json), "read");
+  if (env.GATEWAY_CONFIG) return validateConfig(JSON.parse(env.GATEWAY_CONFIG), "read");
   return { version: 3, identities: [], settings: {} };
 }
 export function allowedIdentities(config: GatewayConfig, auth: AuthResult): Identity[] {

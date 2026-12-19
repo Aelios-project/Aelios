@@ -88,18 +88,25 @@ function normalizeForDedupe(text: string): string {
     .replace(/[，,。.!！?？；;：:“”"'`、\[\]【】（）()<>《》]/g, "");
 }
 
-function prepareCandidates(env: Env, memories: MemoryApiRecord[]): MemoryApiRecord[] {
+function prepareCandidates(env: Env, memories: MemoryApiRecord[], priorityIds?: Set<string>): MemoryApiRecord[] {
   const minScore = getFilterMinScore(env);
   const eligible = memories.flatMap((memory): MemoryApiRecord[] => {
     const content = cleanMessageText(memory.content);
     if (!content) return [];
-    if (!memory.pinned && typeof memory.score === "number" && memory.score < minScore) return [];
+    if (!priorityIds?.has(memory.id) && !memory.pinned && typeof memory.score === "number" && memory.score < minScore) return [];
     return [{ ...memory, content }];
   });
   // Keep incoming hybrid/RRF order. Channel scores are not comparable, so do
   // not re-sort by score here. Pinned notes still go first.
   const ordered = [...eligible.filter((memory) => memory.pinned), ...eligible.filter((memory) => !memory.pinned)];
 
+  if (priorityIds?.size) {
+    // Preserve a regular candidate even with a one-context reranker.
+    // Other slots can still rescue low-ranked names before truncation.
+    const firstRegular = ordered.find(memory => !priorityIds.has(memory.id));
+    const priority = (memory: MemoryApiRecord) => memory === firstRegular ? 2 : Number(priorityIds.has(memory.id));
+    ordered.sort((a, b) => priority(b) - priority(a));
+  }
   const seenIds = new Set<string>();
   const seenContent = new Set<string>();
   const result: MemoryApiRecord[] = [];
@@ -218,7 +225,7 @@ async function rerankMemories(
 
 export async function filterAndCompressMemories(
   env: Env,
-  input: { query: string; memories: MemoryApiRecord[]; maxOutput?: number }
+  input: { query: string; memories: MemoryApiRecord[]; maxOutput?: number; priorityIds?: Set<string> }
 ): Promise<MemoryApiRecord[]> {
   const result = await filterAndCompressMemoriesWithMeta(env, input);
   return result.data;
@@ -238,7 +245,7 @@ function buildFailOpenResult(
 
 export async function filterAndCompressMemoriesWithMeta(
   env: Env,
-  input: { query: string; memories: MemoryApiRecord[]; maxOutput?: number }
+  input: { query: string; memories: MemoryApiRecord[]; maxOutput?: number; priorityIds?: Set<string> }
 ): Promise<{ data: MemoryApiRecord[]; meta: MemoryFilterMeta }> {
   const query = input.query.trim();
   const model = getRerankerModel(env);
@@ -274,7 +281,7 @@ export async function filterAndCompressMemoriesWithMeta(
       }
     };
   }
-  const candidates = prepareCandidates(env, input.memories);
+  const candidates = prepareCandidates(env, input.memories, input.priorityIds);
   if (candidates.length === 0) {
     return {
       data: [],
@@ -299,7 +306,7 @@ export async function filterAndCompressMemoriesWithMeta(
     const reranked = await rerankMemories(env, {
       query,
       memories: candidates,
-      topK: maxOutput,
+      topK: input.priorityIds?.size ? Math.min(maxOutput, candidates.length) : maxOutput,
       maxContentChars: getMaxContentChars(env)
     });
     if (reranked.status === "error") {

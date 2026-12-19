@@ -31,8 +31,9 @@ export interface ShapedQuery {
   thin: boolean;
 }
 
-export function tokenizeQuery(text: string): string[] {
-  const tokens = new Set<string>();
+export function tokenizeQuery(text: string, priorityTerms: string[] = []): string[] {
+  // Only confirmed anchors precede main's original insertion order.
+  const tokens = new Set(priorityTerms.map(t => t.trim().toLowerCase()).filter(t => t.length >= 2));
   const norm = text.toLowerCase();
 
   for (const word of norm.split(/[^a-z0-9\u4e00-\u9fff]+/)) {
@@ -108,7 +109,7 @@ export function isThinQuery(query: string): boolean {
   return tokenizeQuery(q).length === 0;
 }
 
-export function shapeRecallQuery(input: { query: string; recent?: string[] }): ShapedQuery {
+export function shapeRecallQuery(input: { query: string; recent?: string[]; priorityTokens?: string[] }): ShapedQuery {
   const original = input.query.trim();
   const recent = (input.recent ?? []).map((s) => s.trim()).filter(Boolean).slice(-3);
   const thin = isThinQuery(original);
@@ -117,7 +118,7 @@ export function shapeRecallQuery(input: { query: string; recent?: string[] }): S
   // Topical questions keep their own tokens. Mixing the last two turns here
   // was leaking the previous topic into precious / week / glossary selection.
   const lexicalSource = thin ? [original, ...recent.slice(-2)].join("\n") : original;
-  const lexicalTokens = tokenizeQuery(lexicalSource);
+  const lexicalTokens = tokenizeQuery(lexicalSource, input.priorityTokens);
   return { original, embeddingQuery, lexicalTokens, thin };
 }
 
