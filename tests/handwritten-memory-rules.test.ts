@@ -24,6 +24,8 @@ let sqlite: DatabaseSync;
 let env: any;
 let clefQueue: Array<Record<string, number> | { raw: Record<string, unknown> } | Error>;
 let clefCalls: Array<Record<string, unknown>>;
+// 发给 Clef 的整包输入 (含 state)，用来核对没有把内部标记发出去。
+let clefInputs: unknown[];
 let dreamReply: (system: string, user: string) => unknown;
 let vectorHits: Array<{ id: string; score: number; content: string }>;
 
@@ -34,6 +36,7 @@ beforeEach(t => {
   sqlite = fixture.sqlite;
   clefQueue = [];
   clefCalls = [];
+  clefInputs = [];
   vectorHits = [];
   dreamReply = () => { throw new Error("no dream model call expected"); };
   env = { DB: fixture.db, CHATBOX_API_KEY: "owner-key", ENABLE_DREAM: "true",
@@ -42,6 +45,7 @@ beforeEach(t => {
       if (model.includes("bge")) return { data: [[0.1, 0.2, 0.3]] };
       if (model === CLEF_MODEL) {
         clefCalls.push(input.questions ?? {});
+        clefInputs.push(input);
         const next = clefQueue.shift();
         if (!next) throw new Error("unexpected Clef call");
         if (next instanceof Error) throw next;
@@ -449,7 +453,8 @@ test("a probed hand-written match keeps the plain same verdict; entries without 
   assert.equal((await write("花园合成，八点开门。")).action, "created");
   assert.equal(row("memories", "plain").status, "active");
   // The probe flag is not sent to Clef, and only the probed entry is shown as updatable.
-  assert.ok(clefCalls.every(questions => !JSON.stringify(questions).includes("probe_update")));
+  assert.ok(clefInputs.length > 0);
+  assert.ok(clefInputs.every(input => !JSON.stringify(input).includes("probe_update")));
 });
 
 test("several matches: a hand-written match wins over an ordinary update; otherwise the ordinary one is rewritten", async () => {
