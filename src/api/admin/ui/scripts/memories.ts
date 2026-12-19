@@ -279,6 +279,11 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         : (item.status === 'approved' ? this.L('记住了', 'remembered') : this.L('放下了', 'let go'));
       return (item.judged_by || this.L('代审', 'auto')) + ' · ' + verdict;
     },
+    // 撤回后放回待审的「已有手写记忆」候选：原因备注 (undo: …提议作废) 不能原样显示，人会以为还作废着。
+    reopenedFromHandWritten(candidate) {
+      const note = String(candidate.decision_note || '');
+      return candidate.status === 'pending' && note.indexOf('undo: ') === 0 && note.indexOf('这件事已经有一条手写记忆') >= 0;
+    },
     // 因为已有手写记忆被自动作废的，撤回只放回待审、不替它记下 (服务端 isCoveredByHandWritten)。
     coveredByHandWritten(item) {
       return item.status === 'discarded' && String(item.reason || '').indexOf('这件事已经有一条手写记忆') >= 0;

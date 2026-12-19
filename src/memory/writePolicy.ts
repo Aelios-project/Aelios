@@ -207,9 +207,10 @@ export async function writeMemory(env: Env, proposed: WriteInput): Promise<Memor
         content: row.record.content,
         valid_as_of: row.lifecycle?.valid_as_of,
         valid_until: row.lifecycle?.valid_until,
+        can_update: canRewriteAutomatically(row) && Boolean(input.evidence?.length),
         // 自动审核时手写记忆也问「是不是要改它」，只为认出这次提议会不会碰它；永远不会真的去改 (见下面 covered)。
-        can_update: (canRewriteAutomatically(row) || Boolean(input.dropIfHandWritten && isHandWrittenMemory(row.record))) &&
-          Boolean(input.evidence?.length)
+        // 只在要探问时才带这个键，其他条目发给 Clef 的内容和以前一样。
+        ...(input.dropIfHandWritten && isHandWrittenMemory(row.record) && input.evidence?.length ? { probe_update: true } : {})
       })), signal), timeout);
       // 完全是同一件事 (含有效期) 照旧沿用那条，手写的也一样：不改它、也不多存一份。
       const duplicate = plausible.find(({ row }, index) => decisions[index] === "same" && sameWindow(input, row));

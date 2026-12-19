@@ -142,11 +142,13 @@ const HAND_WRITTEN_CONTEXT_CHARS = 240;
 // 助手常在回完话之后才调 remember，窗口往后多看一点。
 const HAND_WRITTEN_CONTEXT_TAIL_MS = 120_000;
 
-function handWrittenSection(handWritten: string[]): string[] {
+function handWrittenSection(handWritten: string[], decisions: boolean): string[] {
   if (handWritten.length === 0) return [];
   return [
     "",
     "Already written down by hand during this conversation (these are saved memories, not chat; do not extract the same fact again, even reworded; still extract anything they do not cover):",
+    // 夜间抽取同时产出决定记录的候选：手写记忆不进决定记录，决定照样要出。
+    ...(decisions ? ["This does not apply to explicit decisions requested by the decision instructions: still output those decision entries."] : []),
     "<written>",
     ...handWritten.map(content => `- ${escapeChatTags(clipMiddle(content.replace(/\s+/g, " ").trim(), HAND_WRITTEN_CONTEXT_CHARS))}`),
     "</written>"
@@ -158,7 +160,8 @@ export function buildDreamExtractPrompt(
   existingFactKeys: string[] = [],
   speakers: DreamSpeakers | null = null,
   background: DiaryBackground[] = [],
-  handWritten: string[] = []
+  handWritten: string[] = [],
+  decisions = false
 ): string {
   const factKeySection = existingFactKeys.length > 0
     ? [
@@ -228,7 +231,7 @@ export function buildDreamExtractPrompt(
     "If nothing merits long-term memory, output:",
     JSON.stringify({ memories: [] }),
     ...backgroundSection(background),
-    ...handWrittenSection(handWritten),
+    ...handWrittenSection(handWritten, decisions),
     "",
     "Conversation:",
     formatTranscript(messages, speakers)
@@ -252,7 +255,7 @@ async function callDreamExtractModel(
     model,
     messages: [
       { role: "system", content: "You are a strict JSON generator. Output valid JSON only." },
-      { role: "user", content: [decisionInstructions, buildDreamExtractPrompt(messages, existingFactKeys, speakers, background, handWritten)].filter(Boolean).join("\n") }
+      { role: "user", content: [decisionInstructions, buildDreamExtractPrompt(messages, existingFactKeys, speakers, background, handWritten, Boolean(decisionInstructions))].filter(Boolean).join("\n") }
     ],
     ...dreamOutputLimit(env, model),
     response_format: { type: "json_object" },
@@ -287,15 +290,16 @@ async function callDreamExtractModel(
   }
 }
 
-/** 这批消息时间范围内 (最晚一条之后再多 2 分钟) 写下的手写记忆正文，按写入顺序，最多 20 条。读失败就当没有。 */
+/** 这批消息时间范围内 (最晚一条之后再多 2 分钟) 写下的手写记忆正文，最新的 20 条，按写入顺序。读失败就当没有。 */
 async function loadHandWrittenDuring(env: Env, namespace: string, messages: MessageRecord[]): Promise<string[]> {
   const times = messages.map(message => Date.parse(message.created_at)).filter(Number.isFinite);
   if (!times.length) return [];
   try {
-    const rows = await env.DB.prepare(`SELECT content FROM memories
+    // 超过 20 条时留最新的，交给模型时仍按时间正序。
+    const rows = await env.DB.prepare(`SELECT content FROM (SELECT id, content, created_at FROM memories
       WHERE namespace=? AND status='active' AND ${handWrittenSql()}
         AND julianday(created_at) >= julianday(?) AND julianday(created_at) <= julianday(?)
-      ORDER BY created_at, id LIMIT ?`)
+      ORDER BY created_at DESC, id DESC LIMIT ?) ORDER BY created_at, id`)
       .bind(namespace, new Date(Math.min(...times)).toISOString(),
         new Date(Math.max(...times) + HAND_WRITTEN_CONTEXT_TAIL_MS).toISOString(), HAND_WRITTEN_CONTEXT_LIMIT)
       .all<{ content: string }>();
@@ -332,6 +336,12 @@ export async function extractDreamMemoriesFromMessages(
     extraFactKeys?: string[];
     /** false 就不拿前几天的日记当背景 (导入的旧聊天跟现在的日记对不上)。 */
     diaryBackground?: boolean;
+    /**
+     * 要不要把这批聊天期间写下的手写记忆交给模型 (「同一件事不要再提」)。必填，新调用点自己选：
+     * 夜间抽取要；决定记录复查不要 (它只更新决定记录，手写记忆不进决定记录，跳过会让决定的当前状态不更新)；
+     * 聊天导入不要 (导入的是别处的历史聊天，不是写下那些手写记忆时的这段对话)。
+     */
+    handWrittenContext: boolean;
     /** Internal extraction-phase budget, including batch reduction retries. */
     deadlineAt?: number;
     decisionInstructions?: string;
@@ -344,7 +354,7 @@ export async function extractDreamMemoriesFromMessages(
     input.dateLabel && input.diaryBackground !== false
       ? loadDiaryBackground(env, input.namespace, input.dateLabel)
       : Promise.resolve([]),
-    loadHandWrittenDuring(env, input.namespace, messages)
+    input.handWrittenContext ? loadHandWrittenDuring(env, input.namespace, messages) : Promise.resolve([])
   ]);
   const existingFactKeys = input.extraFactKeys?.length
     ? [...new Set([...activeFactKeys, ...input.extraFactKeys])]

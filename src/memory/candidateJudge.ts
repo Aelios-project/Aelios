@@ -137,6 +137,8 @@ export async function runCandidateJudge(
     status: "pending",
     limit,
     dailyDecisionsBefore: today,
+    // 撤回放回待审的 (undo: ) 由人接手：不取出来，不占名额，也不计入 kept，下一趟不会又作废一遍。
+    excludeUndone: true,
     excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE]
   });
   if (candidates.length === 0) {
@@ -160,11 +162,6 @@ export async function runCandidateJudge(
     // zone_full 候选不是质量问题，是区满了被挡下来的——judge 打分再高也不能替它绕过
     // 每区硬上限，自动 approve 会把刚设的闸拆掉。留给人工或 dream 合并腾位后再处理。
     if (candidate.source === "zone_full") {
-      kept += 1;
-      continue;
-    }
-    // 撤回放回待审的候选 (决定备注带 undo: )：人已经接手，自动审核不再碰它，免得又作废一遍来回。
-    if (parseJudgeNote(candidate.decision_note)?.undone) {
       kept += 1;
       continue;
     }

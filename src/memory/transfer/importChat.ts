@@ -186,7 +186,9 @@ async function extractChunk(
       speakers: input.speakers,
       dateLabel: input.day ?? undefined,
       extraFactKeys: input.extraFactKeys,
-      diaryBackground: false
+      diaryBackground: false,
+      // 导入的是别处的历史聊天，不是写下这些手写记忆时的对话；导入候选也都等人在审核页定。
+      handWrittenContext: false
     });
     const chars = records.reduce((sum, record) => sum + record.content.length, 0);
     return { result, usage: usageOf(result, chars) };

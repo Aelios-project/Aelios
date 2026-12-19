@@ -343,6 +343,7 @@ export async function runExtractPhase(
         speakers,
         dateLabel: input.dateLabel,
         decisionInstructions: scopedInstructions,
+        handWrittenContext: true,
         deadlineAt
       });
     }

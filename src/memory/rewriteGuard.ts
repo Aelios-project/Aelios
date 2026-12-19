@@ -38,8 +38,9 @@ export function handWrittenSql(alias = ""): string {
   return `(COALESCE(${col("type")}, '') <> '${WORLD_FACT_TYPE}' AND (` +
     `COALESCE(${col("authored_by")}, '') <> ''` +
     ` OR COALESCE(${col("source")}, '') IN (${list(HAND_AUTHOR_SOURCE_LIST)})` +
-    ` OR COALESCE(CASE WHEN json_valid(${col("provenance")}) AND json_type(${col("provenance")}) = 'object'` +
-    ` THEN json_extract(${col("provenance")}, '$.creation_mode') END, '') IN (${list(HAND_WRITTEN_CREATION_MODES)})))`;
+    // 嵌套 CASE，不靠 AND 的求值顺序：非法 JSON 不会走到 json_type / json_extract。
+    ` OR COALESCE(CASE WHEN json_valid(${col("provenance")}) THEN CASE WHEN json_type(${col("provenance")}) = 'object'` +
+    ` THEN json_extract(${col("provenance")}, '$.creation_mode') END END, '') IN (${list(HAND_WRITTEN_CREATION_MODES)})))`;
 }
 
 export interface RewriteTarget {

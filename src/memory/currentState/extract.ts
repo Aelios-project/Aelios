@@ -31,6 +31,8 @@ export async function extractDecisionFallback(
     namespace: input.namespace,
     messages: [message],
     diaryBackground: false,
+    // 只复查这条消息是不是显式决定；手写记忆不进决定记录，「已写过别再提」会让决定的当前状态不更新。
+    handWrittenContext: false,
     deadlineAt: input.deadlineAt,
     decisionInstructions: `Re-check only whether this single message states an explicit user decision.\n${DECISION_FORMAT}\nExisting scopes: ${keys.join(", ")}`
   });

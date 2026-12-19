@@ -17,7 +17,7 @@ import { MEMORY_REWRITE_LIMIT } from "./writePolicy";
  */
 export class MonthlyReviewHandWrittenError extends Error {
   constructor() {
-    super("涉及手写记忆，请到记忆页手动改");
+    super("This monthly suggestion involves a hand-written memory. Edit it on the memory page instead.");
     this.name = "MonthlyReviewHandWrittenError";
   }
 }

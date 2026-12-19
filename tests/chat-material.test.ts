@@ -105,7 +105,7 @@ test("the nightly extract loads the diaries of the seven days before the dream d
   let seen = "";
   const env: any = { DB: db, DREAM_TIMEZONE: "Asia/Shanghai", DREAM_MODEL: "workers-ai/@cf/openai/gpt-oss-120b",
     AI: { async run(_model: string, input: any) { seen = JSON.stringify(input); return { response: "{\"memories\":[]}" }; } } };
-  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: [msg("msg_1", "那件事")], speakers: null, dateLabel: "2026-10-06" });
+  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: [msg("msg_1", "那件事")], speakers: null, dateLabel: "2026-10-06", handWrittenContext: false });
   assert.match(seen, /七天前的日记/);
   assert.match(seen, /前天的日记/);
   assert.doesNotMatch(seen, /八天前的日记/);

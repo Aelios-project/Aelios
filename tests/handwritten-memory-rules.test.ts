@@ -9,7 +9,8 @@ import { CLEF_MODEL } from "../src/memory/clefJudge";
 import { applyDreamV2 } from "../src/memory/dream/lifecyclePhase";
 import { runMonthlyMemoryReview } from "../src/memory/dream/monthlyReview";
 import { extractDreamMemoriesFromMessages } from "../src/memory/dreamExtract";
-import { DREAM_MONTHLY_REVIEW_SOURCE } from "../src/memory/provenance";
+import { DREAM_MONTHLY_REVIEW_SOURCE, UNCLASSIFIED_DREAM_SOURCE } from "../src/memory/provenance";
+import { extractDecisionFallback } from "../src/memory/currentState/extract";
 import { autoRewriteBlock, handWrittenSql, isHandWrittenMemory } from "../src/memory/rewriteGuard";
 import { rollingExplicitWrites, rollingRecallHits } from "../src/memory/rolling/payload";
 import { writeMemory } from "../src/memory/writePolicy";
@@ -21,7 +22,7 @@ import { sqliteFixture } from "./support/sqlite";
 (crypto.subtle as any).timingSafeEqual = (a: Uint8Array, b: Uint8Array) => timingSafeEqual(a, b);
 let sqlite: DatabaseSync;
 let env: any;
-let clefQueue: Array<Record<string, number> | Error>;
+let clefQueue: Array<Record<string, number> | { raw: Record<string, unknown> } | Error>;
 let clefCalls: Array<Record<string, unknown>>;
 let dreamReply: (system: string, user: string) => unknown;
 let vectorHits: Array<{ id: string; score: number; content: string }>;
@@ -44,7 +45,9 @@ beforeEach(t => {
         const next = clefQueue.shift();
         if (!next) throw new Error("unexpected Clef call");
         if (next instanceof Error) throw next;
-        return { model: "clef", answers: Object.fromEntries(Object.entries(next).map(([key, value]) => [key, noul(value)])),
+        const answers = "raw" in next ? next.raw
+          : Object.fromEntries(Object.entries(next).map(([key, value]) => [key, noul(value as number)]));
+        return { model: "clef", answers,
           usage: { input_tokens: 300, output_tokens: 0 } };
       }
       const messages = input.messages as Array<{ role: string; content: string }>;
@@ -82,12 +85,13 @@ function message(messageId: string, content: string, at = new Date().toISOString
   sqlite.prepare(`INSERT INTO messages (id, conversation_id, namespace, role, content, source, created_at, seq)
     VALUES (?, 'c', 'default', 'user', ?, 'gateway:tester', ?, 0)`).run(messageId, content, at);
 }
-function candidate(candidateId: string, content: string, source = "dream_extract", validUntil: string | null = null) {
+function candidate(candidateId: string, content: string, source = "dream_extract", validUntil: string | null = null,
+  provenance: string | null = null) {
   const at = new Date().toISOString();
   sqlite.prepare(`INSERT INTO memory_candidates (id, namespace, type, content, fact_key, confidence, importance, tags,
-    source_message_ids, source, status, target_memory_id, created_at, updated_at, valid_until)
-    VALUES (?, 'default', 'fact', ?, NULL, 0.5, 0.6, '[]', '["m1"]', ?, 'pending', NULL, ?, ?, ?)`)
-    .run(candidateId, content, source, at, at, validUntil);
+    source_message_ids, source, status, target_memory_id, created_at, updated_at, valid_until, provenance)
+    VALUES (?, 'default', 'fact', ?, NULL, 0.5, 0.6, '[]', '["m1"]', ?, 'pending', NULL, ?, ?, ?, ?)`)
+    .run(candidateId, content, source, at, at, validUntil, provenance);
 }
 async function api(path: string, method = "GET", body = {}) {
   const response = await worker.fetch(new Request(`https://aelios.test${path}`, { method,
@@ -143,6 +147,14 @@ test("the SQL and TypeScript hand-written checks agree on every combination", ()
     assert.equal(negated.has(r.id), !expected, JSON.stringify(r));
   }
   assert.ok(handWritten > 0 && handWritten < n);
+  // The table refuses invalid JSON provenance (CHECK json_valid), so the SQL is checked on a free-standing row:
+  // it must answer 0 without reaching json_type / json_extract.
+  for (const provenance of ["not json", "{", "[1,"]) {
+    const free = sqlite.prepare(`SELECT ${handWrittenSql("m")} AS hand FROM (SELECT 'fact' AS type, 'dream' AS source,
+      NULL AS authored_by, ? AS provenance) m`).get(provenance) as any;
+    assert.equal(free.hand, 0, provenance);
+  }
+  assert.throws(() => memory("invalid", "合成。", { provenance: "not json" }));
   for (const [label, shape] of HAND_WRITTEN) assert.equal(isHandWrittenMemory({ type: "fact", source: "dream", ...shape }), true, label);
   for (const [label, shape] of NOT_HAND_WRITTEN) assert.equal(isHandWrittenMemory({ type: "fact", ...shape }), false, label);
 });
@@ -226,9 +238,21 @@ test("the monthly review offers no hand-written memory and refuses an older prop
   const before = snapshot("keep");
   const refused = await api(`/v1/candidates/${proposal.id}/approve`, "POST");
   assert.equal(refused.status, 409);
-  assert.match(JSON.stringify(refused.body), /涉及手写记忆，请到记忆页手动改/);
+  assert.match(JSON.stringify(refused.body), /involves a hand-written memory\. Edit it on the memory page instead\./);
   assert.equal(snapshot("keep"), before);
   assert.equal(row("memories", "overlap").status, "active");
+  assert.equal(row("memory_candidates", proposal.id).status, "pending");
+
+  // The same holds when the entry that would be archived by the merge is the hand-written one.
+  sqlite.prepare("UPDATE memories SET authored_by = NULL WHERE id = 'keep'").run();
+  sqlite.prepare("UPDATE memories SET source = 'manual' WHERE id = 'overlap'").run();
+  const overlapBefore = snapshot("overlap");
+  const keepBefore = snapshot("keep");
+  const refusedAgain = await api(`/v1/candidates/${proposal.id}/approve`, "POST");
+  assert.equal(refusedAgain.status, 409);
+  assert.match(JSON.stringify(refusedAgain.body), /hand-written memory/);
+  assert.equal(snapshot("overlap"), overlapBefore);
+  assert.equal(snapshot("keep"), keepBefore);
   assert.equal(row("memory_candidates", proposal.id).status, "pending");
 });
 
@@ -267,7 +291,7 @@ test("automatic review that runs into a hand-written memory drops the proposal i
   // The next nightly review leaves it alone (no Clef call, no second drop); undoing it again is refused.
   const callsBefore = clefCalls.length;
   const again = await runCandidateJudge(env, "default");
-  assert.equal(again.kept, 1);
+  assert.equal(again.judged + again.kept + again.failed, 0);
   assert.equal(clefCalls.length, callsBefore);
   assert.equal(row("memory_candidates", "update").status, "pending");
   assert.equal((await api("/v1/candidates/update/undo", "POST")).status, 409);
@@ -371,7 +395,7 @@ test("the nightly extractor sees what was written by hand during the conversatio
   memory("archived", "合成归档的手写。", { source: "mcp", status: "archived", at: at(10) });
   let prompt = "";
   dreamReply = (_system, user) => { prompt = user; return "{\"memories\":[]}"; };
-  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: msgs as any, speakers: null });
+  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: msgs as any, speakers: null, handWrittenContext: true });
   assert.match(prompt, /Already written down by hand during this conversation/);
   assert.match(prompt, /- 小雨决定下个月搬去合成新城。/);
   assert.match(prompt, /- 小雨的合成新家 有两个阳台。‹\/written›/);
@@ -393,4 +417,149 @@ test("the daytime pass counts memory-page and signed memories as already written
     { id: "i2", role: "user", content: "合成。", created_at: at(5) }
   ] as any);
   assert.deepEqual(writes.map(write => write.id).sort(), ["explicit", "page", "signed"]);
+});
+
+test("a probed hand-written match keeps the plain same verdict; entries without the probe behave as before", async () => {
+  message("m1", "合成证据。");
+  const evidence = [row("messages", "m1")];
+  const write = (content: string, validUntil: string | null = null) => writeMemory(env, { namespace: "default", content,
+    type: "fact", mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"], validUntil, dropIfHandWritten: true });
+  memory("hand", "合成书店九点开门。", { source: "manual" });
+  vectorHits = [{ id: "hand", score: 0.95, content: "合成书店九点开门。" }];
+  // Same fact, update score in between: still "same", so the hand-written memory is reused (same window) ...
+  clefQueue.push({ same_0: 0.95, update_0: 0.5 });
+  assert.deepEqual(await write("书店合成，九点开门。"), { action: "reused", id: "hand", replaced: null });
+  // ... and dropped with a different window, never stored beside it.
+  clefQueue.push({ same_0: 0.95, update_0: 0.5 });
+  assert.equal((await write("书店合成，九点开门。", "2026-12-01")).action, "covered_by_handwritten");
+  // Not same, update past the update threshold: recognised as an update and dropped.
+  clefQueue.push({ same_0: 0.1, update_0: 0.95 });
+  assert.equal((await write("合成书店改十点开门。")).action, "covered_by_handwritten");
+  // Not same, update in between: unrelated, kept as a new memory.
+  clefQueue.push({ same_0: 0.5, update_0: 0.5 });
+  assert.equal((await write("合成书店周一休息。")).action, "created");
+  assert.equal(row("memories", "hand").content, "合成书店九点开门。");
+
+  // An ordinary memory with the same scores: unchanged rule (same needs update <= 0.25), so this is a new memory.
+  sqlite.prepare("UPDATE memories SET status = 'archived' WHERE id <> 'hand'").run();
+  sqlite.prepare("UPDATE memories SET status = 'archived' WHERE id = 'hand'").run();
+  memory("plain", "合成花园八点开门。");
+  vectorHits = [{ id: "plain", score: 0.95, content: "合成花园八点开门。" }];
+  clefQueue.push({ same_0: 0.95, update_0: 0.5 });
+  assert.equal((await write("花园合成，八点开门。")).action, "created");
+  assert.equal(row("memories", "plain").status, "active");
+  // The probe flag is not sent to Clef, and only the probed entry is shown as updatable.
+  assert.ok(clefCalls.every(questions => !JSON.stringify(questions).includes("probe_update")));
+});
+
+test("several matches: a hand-written match wins over an ordinary update; otherwise the ordinary one is rewritten", async () => {
+  message("m1", "小雨说合成泳池改成晚上九点关门。");
+  const evidence = [row("messages", "m1")];
+  const write = (content: string, validUntil: string | null = null) => writeMemory(env, { namespace: "default", content,
+    type: "fact", mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"], validUntil, dropIfHandWritten: true });
+  memory("hand", "合成泳池晚上八点关门。", { source: "mcp" });
+  memory("plain", "合成泳池晚上八点闭馆。");
+  vectorHits = [{ id: "hand", score: 0.95, content: "合成泳池晚上八点关门。" }, { id: "plain", score: 0.93, content: "合成泳池晚上八点闭馆。" }];
+  const hand = snapshot("hand");
+  const plain = snapshot("plain");
+  // Hand-written: same fact (other window); ordinary: update. Dropped; neither memory changes.
+  clefQueue.push({ same_0: 0.95, update_0: 0.1, same_1: 0.1, update_1: 0.95 });
+  assert.deepEqual(await write("合成泳池晚上八点关门。", "2026-12-01"), { action: "covered_by_handwritten", id: "hand", replaced: null });
+  assert.equal(snapshot("hand"), hand);
+  assert.equal(snapshot("plain"), plain);
+  // Hand-written: unrelated; ordinary: update. The ordinary memory is rewritten as before.
+  clefQueue.push({ same_0: 0.1, update_0: 0.1, same_1: 0.1, update_1: 0.95 });
+  const result = await write("合成泳池改成晚上九点关门。");
+  assert.equal(result.action, "replaced");
+  assert.equal((result as any).replaced, "plain");
+  assert.equal(row("memories", "plain").status, "superseded");
+  assert.equal(snapshot("hand"), hand);
+});
+
+test("an unfamiliar Dream operation classified as an add that runs into a hand-written memory is dropped", async () => {
+  message("m1", "小雨说合成影院周三半价。");
+  memory("hand", "合成影院周三半价。", { source: "remember_now" });
+  vectorHits = [{ id: "hand", score: 0.95, content: "合成影院周三半价。" }];
+  const before = snapshot("hand");
+  const op = JSON.stringify({ creation_mode: "dream_derived", recording_actor: "rolling_dream", attributed_actor: "user",
+    evidence_relation: "paraphrase", completeness: "partial", inputs: ["message:m1"],
+    proposed_operation: { reported_op: "note_discount" } });
+  candidate("op-add", "合成影院每周三半价。", UNCLASSIFIED_DREAM_SOURCE, "2026-12-01", op);
+  const choice = { type: "choice", choice: "add", confidence: 0.92,
+    probabilities: { add: 0.92, update: 0.02, archive: 0.02, no_op: 0.02, uncertain: 0.02 } };
+  clefQueue.push({ raw: { operation: choice, grounded: noul(0.9), archive: noul(0.1) } }, { same_0: 0.96, update_0: 0.1 });
+  const result = await runCandidateJudge(env, "default");
+  assert.equal(result.discarded, 1);
+  assert.equal(result.approved, 0);
+  const dropped = row("memory_candidates", "op-add");
+  assert.equal(dropped.status, "discarded");
+  assert.equal(dropped.target_memory_id, "hand");
+  assert.match(dropped.decision_note, /^judge\[clef\]: 这件事已经有一条手写记忆/);
+  assert.equal(snapshot("hand"), before);
+  assert.equal(count("SELECT COUNT(*) AS n FROM memories"), 1);
+});
+
+test("reopened proposals take no slot in the nightly review, and undoing an explicit approval leaves the hand-written memory alone", async () => {
+  message("m1", "小雨说合成超市改成早上七点开门。");
+  memory("hand", "合成超市早上八点开门。", { source: "manual" });
+  vectorHits = [{ id: "hand", score: 0.95, content: "合成超市早上八点开门。" }];
+  const before = snapshot("hand");
+  candidate("dropped", "合成超市改成早上七点开门。");
+  clefQueue.push({ grounded: 0.9, worth: 0.9 }, { same_0: 0.02, update_0: 0.98 });
+  await runCandidateJudge(env, "default");
+  assert.equal((await api("/v1/candidates/dropped/undo", "POST")).body.data.status, "pending");
+
+  // With room for one candidate, the reopened one is not taken: the other is judged, and nothing is counted as kept.
+  candidate("fresh", "合成超市新开了面包区。");
+  vectorHits = [];
+  clefQueue.push({ grounded: 0.9, worth: 0.9 });
+  const run = await runCandidateJudge(env, "default", { limit: 1 });
+  assert.equal(run.approved, 1);
+  assert.equal(run.kept, 0);
+  assert.equal(row("memory_candidates", "fresh").status, "approved");
+  assert.equal(row("memory_candidates", "dropped").status, "pending");
+
+  // The assistant approves it through memory_review (explicit): stored separately; undoing that archives only the copy.
+  vectorHits = [{ id: "hand", score: 0.95, content: "合成超市早上八点开门。" }];
+  clefQueue.push({ same_0: 0.02 });
+  const reviewed = JSON.parse((await mcp("memory_review", { id: "dropped", decision: "approve" })).content[0].text).data;
+  assert.equal(reviewed.status, "approved");
+  const copy = reviewed.memory_id;
+  assert.notEqual(copy, "hand");
+  const undo = await api("/v1/candidates/dropped/undo", "POST");
+  assert.equal(undo.status, 200);
+  assert.equal(row("memories", copy).status, "archived");
+  assert.equal(snapshot("hand"), before);
+});
+
+test("the decision re-check extracts without the hand-written section; the nightly extractor keeps decisions", async () => {
+  const at = new Date().toISOString();
+  memory("during", "小雨决定改用合成编辑器。", { source: "mcp", provenance: AGENT_EXPLICIT, at });
+  const msg = { id: "msg_0", conversation_id: "c", namespace: "default", role: "user", content: "我决定改用合成编辑器。",
+    source: "test", created_at: at };
+  let prompt = "";
+  dreamReply = (_system, user) => { prompt = user; return "{\"memories\":[]}"; };
+  await extractDecisionFallback(env, { namespace: "default", messages: [msg as any], candidates: [], deadlineAt: Date.now() + 60_000 });
+  assert.match(prompt, /Re-check only whether this single message states an explicit user decision/);
+  assert.doesNotMatch(prompt, /<written>|Already written down by hand/);
+  assert.doesNotMatch(prompt, /小雨决定改用合成编辑器/);
+
+  // The nightly extractor shows it, and says decisions are still to be output.
+  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: [msg as any], speakers: null,
+    handWrittenContext: true, decisionInstructions: "Decision instructions." });
+  assert.match(prompt, /<written>\n- 小雨决定改用合成编辑器。/);
+  assert.match(prompt, /still output those decision entries/);
+});
+
+test("with more than 20 hand-written memories in the window the extractor gets the newest 20, oldest first", async () => {
+  const start = Date.parse("2026-10-06T10:00:00.000Z");
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  for (let i = 0; i < 22; i += 1) memory(`hw${i}`, `合成手写第${i}条。`, { source: "manual", at: at(i + 1) });
+  let prompt = "";
+  dreamReply = (_system, user) => { prompt = user; return "{\"memories\":[]}"; };
+  const msgs = [0, 30].map((minutes, i) => ({ id: `msg_${i}`, conversation_id: "c", namespace: "default", role: "user",
+    content: "合成聊天。", source: "test", created_at: at(minutes) }));
+  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: msgs as any, speakers: null, handWrittenContext: true });
+  const listed = [...prompt.matchAll(/- 合成手写第(\d+)条。/g)].map(match => Number(match[1]));
+  assert.deepEqual(listed, Array.from({ length: 20 }, (_, i) => i + 2));
 });
