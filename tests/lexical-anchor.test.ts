@@ -1033,3 +1033,123 @@ for (const content of ["记忆大师的个人记录。", "记忆大师的资料�
     assert.deepEqual(await allRoutes(masterQuery), noHits);
   });
 }
+
+async function automatic(query: string, extra: Record<string, unknown> = {}, key = "owner-key", status = 200) {
+  const response = await worker.fetch(new Request("https://aelios.test/v1/memory/recall", {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify({ mode: "auto", namespace: "partner-a", query, ...extra })
+  }), env, ctx);
+  assert.equal(response.status, status);
+  return await response.json() as { patch: string; recall_id: string; meta: { backend: string } };
+}
+
+function autoReceipt(id: string) {
+  const row = sqlite.prepare("SELECT payload_json FROM memory_events WHERE event_type='recall_explain' AND id=?")
+    .get(id) as { payload_json: string };
+  return JSON.parse(row.payload_json);
+}
+
+test("automatic REST uses the gateway floor while explicit REST and MCP keep theirs", async () => {
+  delete env.RECALL_LEXICAL_ANCHORS;
+  insertMemory("note", "记忆大师是她的朋友。");
+  mockRerank(0.2);
+  const auto = await automatic(masterQuery, { identity: "partner", k: 5, min_score: 0, include_prompt: true });
+  assert.equal(auto.patch, "");
+  assert.equal(auto.meta.backend, "auto-recall");
+  assert.equal(autoReceipt(auto.recall_id).selection.threshold, 0.25);
+  assert.equal(sqlite.prepare("SELECT * FROM memory_injection_receipts").get(), undefined);
+  for (const route of ["rest", "mcp"] as const) {
+    assert.deepEqual((await explicitRecall(route, masterQuery)).map(hit => hit.id), ["note"]);
+  }
+});
+
+test("box and gateway share the final selection and only the block lifetime changes", async () => {
+  insertMemory("guitar", "吉他是她的乐器。");
+  insertMemory("master", "记忆大师是她的朋友。");
+  insertMemory("second", "吉他课改在周三。");
+  env.AI.run = async (_model: string, data: any) => ({
+    response: data.contexts.map((c: any, id: number) => ({ id,
+      score: c.text.includes("记忆大师") ? 0.06 : c.text.includes("周三") ? 0.8 : 0.9 }))
+  });
+  const query = "吉他，记忆大师";
+  const box = await automatic(query, { identity: "partner", k: 5 });
+  const receipt = autoReceipt(box.recall_id);
+  assert.deepEqual(receipt.items.map((h: any) => h.id), ["guitar", "master"]);
+  assert.equal(receipt.items[1].reason, "lexical_anchor_selected");
+  assert.equal(receipt.items[1].anchor_term, "记忆大师");
+  assert.match(box.patch, /可供后续参考/);
+  assert.equal(calls.length, 0);
+  assert.equal(sqlite.prepare("SELECT * FROM messages").get(), undefined);
+  assert.deepEqual(sqlite.prepare("SELECT memory_id FROM memory_injection_receipts ORDER BY memory_id").all()
+    .map(row => row.memory_id), ["guitar", "master"]);
+  const gateway = await callGateway({ messages: [{ role: "user", content: query }] });
+  assert.deepEqual(gateway.explain.items, receipt.items);
+  assert.ok(gateway.prompt.includes(box.patch.replace("可供后续参考", "仅供本轮参考")));
+  env.MEMORY_FILTER_MAX_OUTPUT = "1";
+  assert.doesNotMatch((await automatic(query)).patch, /记忆大师/);
+  env.MEMORY_FILTER_MAX_OUTPUT = "0";
+  assert.equal((await automatic(query)).patch, "");
+});
+
+test("automatic REST ignores visible cards, code-only turns and the caller's requested read spaces", async () => {
+  const content = "记忆大师是她的朋友。";
+  insertMemory("note", content);
+  insertMemory("other", "记忆大师写过书。", "private");
+  const box = await automatic(masterQuery, { history: [{ role: "assistant", content }], readNamespaces: ["private"] });
+  assert.equal(box.patch, "");
+  assert.equal(autoReceipt(box.recall_id).decisions[0].reason, "already_visible");
+  assert.deepEqual(autoReceipt(box.recall_id).read_namespaces, ["partner-a"]);
+  assert.equal((await automatic("```js\nconst s = '记忆大师'\n```")).patch, "");
+  assert.equal(sqlite.prepare("SELECT * FROM messages").get(), undefined);
+  await automatic(masterQuery, { identity: "private" }, "owner-key", 403);
+  await automatic(masterQuery, { namespace: "private" }, "owner-key", 409);
+  await automatic(masterQuery, { history: [{ role: "system", content }] }, "owner-key", 400);
+  env.MEMORY_MCP_API_KEY = "memory-only";
+  await automatic(masterQuery, {}, "memory-only", 409);
+  await automatic(masterQuery, { namespace: "default", identity: "partner" }, "memory-only", 403);
+  assert.equal((await automatic(masterQuery, { namespace: "default", readNamespaces: ["partner-a"] }, "memory-only")).patch, "");
+});
+
+test("automatic REST honors the configured read list and identity character limit", async () => {
+  insertMemory("note", "记忆大师是她的朋友。", "shared");
+  const setup = (readNamespaces: string[]) => {
+    const config = makeConfig();
+    env.GATEWAY_CONFIG = JSON.stringify({ ...config, identities: [{ ...config.identities[0], readNamespaces, maxMemoryChars: 256 }] });
+  };
+  setup([]);
+  assert.equal((await automatic(masterQuery)).patch, "");
+  setup(["shared"]);
+  const result = await automatic(masterQuery);
+  assert.match(result.patch, /记忆大师/);
+  assert.deepEqual(autoReceipt(result.recall_id).read_namespaces, ["shared"]);
+  sqlite.prepare("UPDATE memories SET content=? WHERE id='note'").run(`记忆大师说自己${"很忙".repeat(130)}。`);
+  assert.equal((await automatic(masterQuery)).patch, "");
+});
+
+test("automatic REST uses ordinary gateway lexical fallback on reranker failure", async () => {
+  env.AI.run = async () => { throw new Error("offline"); };
+  insertMemory("one", "记忆大师写过书。");
+  insertMemory("two", "茶艺大师住在山上。");
+  const query = "聊聊茶艺大师和记忆大师";
+  // Compare from the same injection history. The first delivery otherwise
+  // changes the nomination order of these two equally ranked cards.
+  sqlite.exec("SAVEPOINT before_box");
+  const box = await automatic(query);
+  const receipt = autoReceipt(box.recall_id);
+  assert.equal(receipt.selection.status, "lexical");
+  assert.equal(receipt.items.length, 1);
+  assert.equal(receipt.decisions[0].reason, "lexical_fallback_selected");
+  sqlite.exec("ROLLBACK TO before_box; RELEASE before_box");
+  const gateway = await callGateway({ messages: [{ role: "user", content: query }] });
+  assert.deepEqual(gateway.explain.items, receipt.items);
+});
+
+test("automatic mode stays quiet with v2 off while explicit REST retains its legacy search", async () => {
+  env.MEMORY_LIFECYCLE_ENABLED = "false";
+  insertMemory("note", "记忆大师是她的朋友。");
+  assert.equal((await automatic(masterQuery)).patch, "");
+  assert.equal(sqlite.prepare("SELECT * FROM memory_injection_receipts").get(), undefined);
+  const hits = await explicitRecall("rest", "记忆大师");
+  assert.deepEqual(hits.map(hit => hit.id), ["note"]);
+});

@@ -34,6 +34,14 @@ function memoryKind(source: string | null | undefined, type: string, authoredBy?
 }
 
 type InjectedMemory = { namespace: string; id: string };
+type RecallOptions = {
+  excludeMessageIds?: string[];
+  recallId?: string;
+  excludeVisibleIn?: string;
+  turnId?: string;
+  awaitReceipt?: boolean;
+  keepInContext?: boolean;
+};
 type RecallPatch = { text: string; memories: InjectedMemory[] };
 
 export async function recordMemoryInjection(env: Env, turnId: string, memories: InjectedMemory[]): Promise<void> {
@@ -52,7 +60,7 @@ export async function recallPatch(
   rawQuery: string,
   ctx: ExecutionContext,
   rawRecent: string[] = [],
-  options: { excludeMessageIds?: string[]; recallId?: string; excludeVisibleIn?: string; turnId?: string; awaitReceipt?: boolean } = {}
+  options: RecallOptions = {}
 ): Promise<RecallPatch> {
   const namespace = identityNamespace(identity);
   const namespaces = identityReadNamespaces(identity);
@@ -158,6 +166,7 @@ export async function recallPatch(
   });
   const assembled = assembleRecallSurface(orderCurrentStateSurface(selection.entries), {
     budget: identity.maxMemoryChars || 6000,
+    keepInContext: options.keepInContext,
     maxItems: budget.maxItems,
     maxChars: budget.maxChars
   });
@@ -252,6 +261,18 @@ export async function recordExchange(env: Env, exchange: GatewayExchange, filter
   return true;
 }
 
+/** Identical automatic selection for a gateway, a hook, or a client that sends its own model request. */
+export function recallForHumanTurn(env: Env, ctx: ExecutionContext, identity: Identity, protocol: Protocol,
+  body: Body, turn: Turn, options: RecallOptions) {
+  const filterCode = identity.codingFilter !== false;
+  const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
+    .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
+  return recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+    ...options,
+    excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
+  });
+}
+
 export interface RecallOutcome { memory: string; patch: string; remember: string; memories: InjectedMemory[] }
 
 /**
@@ -277,15 +298,9 @@ export async function rememberAndRecall(env: Env, ctx: ExecutionContext, identit
   }
   if (turn.kind === "human" && turn.text) {
     try {
-      const filterCode = identity.codingFilter !== false;
-      const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
-        .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
-      const recalled = await recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+      const recalled = await recallForHumanTurn(env, ctx, identity, protocol, body, turn, {
         excludeMessageIds: exchange ? [exchange.userId] : [],
-        recallId, turnId: exchange?.injectionTurnId, awaitReceipt,
-        // A quote still present in this request's history is visible; recalling it
-        // would spend budget without adding information.
-        excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
+        recallId, turnId: exchange?.injectionTurnId, awaitReceipt
       });
       patch = recalled.text;
       memories = recalled.memories;
