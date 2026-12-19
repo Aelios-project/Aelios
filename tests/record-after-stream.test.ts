@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { carriesNothingRecorded, observeResponse, OutputCollector } from "../src/gateway/record";
+import { carriesNothingRecorded, observeResponse, OutputCollector, topLevelModel } from "../src/gateway/record";
+import { splitSseEvents } from "../src/utils/sseParser";
 import type { Protocol } from "../src/gateway/config";
 
 // observeResponse now tees the reply and records from the copy after (or while) it streams, and OutputCollector skips
@@ -75,17 +76,23 @@ function source(chunks: string[], { failAfter, split }: { failAfter?: number; sp
   });
 }
 
-async function runBoth(make: () => ReadableStream<Uint8Array>, protocol: Protocol, sse: boolean, filterCode: boolean) {
+async function runBoth(make: () => ReadableStream<Uint8Array>, protocol: Protocol, sse: boolean, filterCode: boolean, status = 200) {
   const results: { body: string; error: boolean; record: Record }[] = [];
   for (const observe of [legacyObserve, observeResponse]) {
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } } as unknown as ExecutionContext;
     let record: Record | undefined;
-    const upstream = new Response(make(), { headers: { "content-type": sse ? "text/event-stream" : "application/json", "x-upstream": "kept" } });
+    const upstream = new Response(make(), { status, headers: { "content-type": sse ? "text/event-stream" : "application/json", "x-upstream": "kept" } });
     const response = observe(upstream, protocol, ctx, async (out, interrupted) => { record = snapshot(out, interrupted); }, filterCode);
     assert.equal(response.headers.get("x-upstream"), "kept");
+    assert.equal(response.status, status);
+    // Read piece by piece so that, when upstream fails, the bytes the client got before the failure are compared too.
     let body = ""; let error = false;
-    try { body = await response.text(); } catch { error = true; }
+    assert.ok(response.body);
+    const reader = response.body.getReader();
+    const dec = new TextDecoder();
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; body += dec.decode(value, { stream: true }); } }
+    catch { error = true; }
     while (pending.length) await Promise.all(pending.splice(0));
     assert.ok(record, "onFinish ran");
     results.push({ body, error, record });
@@ -152,7 +159,9 @@ function responsesStream(opts: { reasoning?: number; text?: string[]; tool?: boo
 
 const words = (n: number) => pieces(n, (i) => ["你好", "，", "今天", "```js\nconst a = 1;\n```", "的", "天气", "。", "<b>", "很好"][i % 9]);
 
-const fixtures: Array<{ name: string; protocol: Protocol; chunks: string[]; sse?: boolean; failAfter?: number; split?: number }> = [
+const crlf = (chunks: string[]) => chunks.map((c) => c.replace(/\n/g, "\r\n"));
+
+const fixtures: Array<{ name: string; protocol: Protocol; chunks: string[]; sse?: boolean; failAfter?: number; split?: number; status?: number }> = [
   { name: "chat with reasoning, text and tool calls", protocol: "chat", chunks: chatStream({ reasoning: 300, text: words(40), tools: true, finish: "tool_calls" }) },
   { name: "chat stopped by length", protocol: "chat", chunks: chatStream({ reasoning: 20, text: words(10), finish: "length" }) },
   { name: "chat ending on a reasoning chunk with another model", protocol: "chat", chunks: chatStream({ reasoning: 5, text: words(3), lastModel: "other/model" }) },
@@ -170,14 +179,21 @@ const fixtures: Array<{ name: string; protocol: Protocol; chunks: string[]; sse?
   { name: "messages JSON (not SSE)", protocol: "messages", sse: false, chunks: [JSON.stringify({ model: "claude", content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "回复" }], stop_reason: "end_turn" })] },
   { name: "responses JSON (not SSE)", protocol: "responses", sse: false, chunks: [JSON.stringify({ model: "gpt", status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "好的" }] }] })] },
   { name: "JSON over 256000 characters", protocol: "chat", sse: false, chunks: [JSON.stringify({ model: "m", choices: [{ index: 0, message: { content: "y".repeat(300000) }, finish_reason: "stop" }] })], split: 65536 },
-  { name: "JSON upstream reset", protocol: "chat", sse: false, chunks: ["{\"model\":\"m\",\"choi", "ces\":[]}"], failAfter: 1 }
+  { name: "JSON upstream reset", protocol: "chat", sse: false, chunks: ["{\"model\":\"m\",\"choi", "ces\":[]}"], failAfter: 1 },
+  { name: "messages with CRLF line ends", protocol: "messages", chunks: crlf(messagesStream({ thinking: 40, text: words(20), tool: true, ping: true })) },
+  { name: "chat with CRLF line ends split at arbitrary bytes", protocol: "chat", chunks: crlf(chatStream({ reasoning: 30, text: words(20), tools: true, finish: "stop" })), split: 5 },
+  { name: "messages with LF and CRLF events mixed", protocol: "messages", chunks: messagesStream({ thinking: 30, text: words(20) }).map((c, i) => i % 3 ? c : c.replace(/\n/g, "\r\n")) },
+  { name: "chat upstream reset after text", protocol: "chat", chunks: chatStream({ reasoning: 5, text: words(30), finish: "stop" }), failAfter: 25 },
+  { name: "400 with a JSON error body", protocol: "chat", sse: false, status: 400, chunks: [JSON.stringify({ error: { message: "max_tokens too large", type: "invalid_request_error" } })] },
+  { name: "messages 529 with an SSE error event", protocol: "messages", status: 529, chunks: [sse({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, "error")] }
 ];
 
 for (const fixture of fixtures) {
   for (const filterCode of [false, true]) {
     test(`record after stream matches the per-chunk reading: ${fixture.name}${filterCode ? " (code filter)" : ""}`, async () => {
-      const { legacy, current } = await runBoth(() => source(fixture.chunks, fixture), fixture.protocol, fixture.sse !== false, filterCode);
+      const { legacy, current } = await runBoth(() => source(fixture.chunks, fixture), fixture.protocol, fixture.sse !== false, filterCode, fixture.status);
       assert.equal(current.error, legacy.error);
+      assert.equal(current.body, legacy.body, "the client got the same bytes (up to the failure, if upstream failed)");
       if (!legacy.error) assert.equal(current.body, fixture.chunks.join(""), "client bytes unchanged");
       assert.deepEqual(current.record, legacy.record);
     });
@@ -221,6 +237,65 @@ test("only events that cannot change the record skip JSON.parse", () => {
   assert.equal(skip("responses", { type: "response.reasoning_summary_text.delta", delta: "x" }), true);
   assert.equal(skip("responses", { type: "response.reasoning_text.delta", delta: "x" }), true);
   assert.equal(skip("responses", { type: "response.output_text.delta", delta: "response.reasoning_text.delta" }), false);
+  // An unrecorded type in a structural position inside an event that is recorded is not enough to skip it: the
+  // recorded type is in the text too. (A proxy may put a whole tool input in content_block_start.)
+  assert.equal(skip("messages", { type: "content_block_start", index: 2, content_block: { type: "tool_use", name: "Bash", input: { type: "ping" } } }), false);
+  assert.equal(skip("messages", { type: "message_start", message: { model: "m", content: [{ type: "thinking_delta" }] } }), false);
+  assert.equal(skip("messages", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "x", extra: { type: "signature_delta" } } }), false);
+  assert.equal(skip("messages", { type: "message_delta", delta: { stop_reason: "end_turn", note: { type: "ping" } } }), false);
+  assert.equal(skip("messages", { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "", x: { type: "ping" } } }), false);
+  assert.equal(skip("responses", { type: "response.completed", response: { output: [{ type: "response.reasoning_text.delta" }] } }), false);
+});
+
+test("a skipped event's model is read off its text exactly as JSON.parse would give it", () => {
+  assert.equal(topLevelModel('{"id":"g","model":"a","choices":[]}'), "string");
+  assert.equal(topLevelModel('{"choices":[{"delta":{"model":"nested"}}]}'), "none");
+  assert.equal(topLevelModel('{"model":3,"x":1}'), "none");
+  assert.equal(topLevelModel('{"model" :  "a"}'), "string");
+  assert.equal(topLevelModel('{"note":"say \\"model\\": here","choices":[]}'), "none");
+  assert.equal(topLevelModel('{"a\\"model":"x"}'), "none");
+  assert.equal(topLevelModel('{"model":"a","model":"b"}'), "unsure");
+  assert.equal(topLevelModel('{"x":{"model":"n"},"model":"top"}'), "string");
+  assert.equal(topLevelModel('{"x":"}{","model":"top"}'), "string");
+  assert.equal(topLevelModel('{"choices":[]}'), "none");
+  for (const raw of ['{"id":"g","model":"a","choices":[]}', '{"choices":[{"delta":{"model":"nested"}}]}', '{"model":3}',
+    '{"x":{"model":"n"},"model":"top"}', '{"note":"\\\\","model":"m"}']) {
+    const parsed = JSON.parse(raw).model;
+    assert.equal(topLevelModel(raw), typeof parsed === "string" ? "string" : "none", raw);
+  }
+});
+
+const parsedAndSkipped = (protocol: Protocol, events: string[]) => {
+  const all = new OutputCollector(protocol, false, true);
+  const skip = new OutputCollector(protocol);
+  for (const c of [all, skip]) { for (const e of events) c.chunk(enc.encode(e)); c.finish(); }
+  return { parsed: snapshot(all, false), skipped: snapshot(skip, false) };
+};
+
+test("a skipped event with the model only nested does not hide the top-level model of an earlier one", () => {
+  const chunk = (o: object) => sse({ object: "chat.completion.chunk", ...o });
+  const { parsed, skipped } = parsedAndSkipped("chat", [
+    chunk({ model: "real/model", choices: [{ index: 0, delta: { content: "你好" }, finish_reason: null }] }),
+    chunk({ model: "later/model", choices: [{ index: 0, delta: { content: null, reasoning: "想" }, finish_reason: null }] }),
+    chunk({ choices: [{ index: 0, delta: { content: null, reasoning: "想", model: "nested/model" }, finish_reason: null }] }),
+    "data: [DONE]\n\n"]);
+  assert.equal(parsed.model, "later/model");
+  assert.deepEqual(skipped, parsed);
+});
+
+test("a model set by a parsed event (message_start, a JSON body) replaces an earlier skipped one", () => {
+  const { parsed, skipped } = parsedAndSkipped("messages", [
+    sse({ type: "ping", model: "old-model" }, "ping"),
+    sse({ type: "message_start", message: { id: "m", model: "claude-new", content: [] } }, "message_start"),
+    sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "好" } }, "content_block_delta"),
+    sse({ type: "message_stop" }, "message_stop")]);
+  assert.equal(parsed.model, "claude-new");
+  assert.deepEqual(skipped, parsed);
+  const responses = parsedAndSkipped("responses", [
+    sse({ type: "response.reasoning_text.delta", model: "old", delta: "x" }),
+    sse({ type: "response.completed", response: { status: "completed", model: "gpt-final", output: [] } })]);
+  assert.equal(responses.parsed.model, "gpt-final");
+  assert.deepEqual(responses.skipped, responses.parsed);
 });
 
 test("a client that leaves mid-stream cancels upstream and the part received is recorded as interrupted", async () => {
@@ -253,17 +328,91 @@ test("a client that leaves mid-stream cancels upstream and the part received is 
   assert.ok(record.text.startsWith("第0句。第1句。"), "the part received was recorded");
 });
 
-test("an event too long to hold overflows the same way in 64 KiB blocks as in network-sized chunks", () => {
-  for (const size of [100000, 140000, 300000]) {
-    const all = enc.encode(messagesStream({ thinking: 3, text: ["前", "x".repeat(size), "后"] }).join(""));
-    for (const network of [1400, 16384]) {
-      const reference = new OutputCollector("messages", false, true);
-      for (let i = 0; i < all.length; i += network) reference.chunk(all.slice(i, i + network));
-      reference.finish();
-      const blocks = new OutputCollector("messages");
-      for (let i = 0; i < all.length; i += 65536) blocks.chunk(all.slice(i, i + 65536));
-      blocks.finish();
-      assert.deepEqual(snapshot(blocks, false), snapshot(reference, false), `${size} characters, ${network}-byte chunks`);
+test("a client that stops after a fast upstream has ended is still recorded as interrupted", async () => {
+  // Upstream hands over everything at once, so the recording branch reads to the end while the client is still
+  // reading; the record must wait for the client and call the reply interrupted, as the old wrapper did.
+  const chunks = chatStream({ reasoning: 0, text: pieces(300, (i) => `第${i}句。`), finish: "stop" });
+  let i = 0;
+  const upstream = new ReadableStream<Uint8Array>({ pull(c) { if (i < chunks.length) c.enqueue(enc.encode(chunks[i++])); else c.close(); } });
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } } as unknown as ExecutionContext;
+  let record: Record | undefined;
+  const response = observeResponse(new Response(upstream, { headers: { "content-type": "text/event-stream" } }), "chat", ctx,
+    async (out, interrupted) => { record = snapshot(out, interrupted); });
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  for (let k = 0; k < 10; k++) await reader.read();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(i, chunks.length, "upstream was read to the end before the client stopped");
+  const recordedYet = () => record !== undefined; // a call, so TypeScript does not narrow `record` for good here
+  assert.equal(recordedYet(), false, "nothing recorded while the client is still reading");
+  await reader.cancel();
+  while (pending.length) await Promise.all(pending.splice(0));
+  assert.ok(record);
+  assert.equal(record.interrupted, true);
+  assert.ok(record.text.startsWith("第0句。第1句。"), "the part received was recorded");
+});
+
+test("a client that reads to the end after a fast upstream has ended is recorded as not interrupted", async () => {
+  const chunks = chatStream({ reasoning: 0, text: pieces(300, (i) => `第${i}句。`), finish: "stop" });
+  let i = 0;
+  const upstream = new ReadableStream<Uint8Array>({ pull(c) { if (i < chunks.length) c.enqueue(enc.encode(chunks[i++])); else c.close(); } });
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } } as unknown as ExecutionContext;
+  let record: Record | undefined;
+  const response = observeResponse(new Response(upstream, { headers: { "content-type": "text/event-stream" } }), "chat", ctx,
+    async (out, interrupted) => { record = snapshot(out, interrupted); });
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  for (let k = 0; k < 10; k++) await reader.read();
+  await new Promise((r) => setTimeout(r, 50));
+  while (!(await reader.read()).done) { /* the rest */ }
+  while (pending.length) await Promise.all(pending.splice(0));
+  assert.ok(record);
+  assert.equal(record.interrupted, false);
+  assert.equal(record.complete, true);
+});
+
+/**
+ * The record of `all` as the old collector made it when fed `network`-byte chunks: its chunk() checked only the
+ * unfinished event left over after each chunk against 128000 characters. Rebuilt here from splitSseEvents so the
+ * reference does not use the per-event limit the collector now has; complete events are handed over one at a time.
+ */
+function oldChunkReading(all: Uint8Array, network: number): Record {
+  const out = new OutputCollector("messages", false, true);
+  const dec = new TextDecoder();
+  let rest = "";
+  for (let i = 0; i < all.length; i += network) {
+    const parsed = splitSseEvents(rest + dec.decode(all.slice(i, i + network), { stream: true }));
+    rest = parsed.rest;
+    for (const event of parsed.events) out.chunk(enc.encode(`${event}\n\n`));
+    if (rest.length > 128000) { rest = ""; out.truncated = true; out.overflow = true; }
+  }
+  out.chunk(enc.encode(rest));
+  out.finish();
+  return snapshot(out, false);
+}
+
+test("an event over 128000 characters overflows in 64 KiB blocks just as in network-sized chunks, whatever its size and alignment", () => {
+  // Fed chunks of `network` bytes, the old reading overflowed once the unfinished event passed 128000 characters at a
+  // chunk boundary, so an event up to one chunk longer than that could end first and escape; past that band the
+  // outcome did not depend on the chunking. Sizes below cover the band 64 KiB blocks alone would have let through.
+  for (const size of [100000, 127000, 146000, 150000, 160000, 170000, 180000, 193000, 200000, 260000]) {
+    for (const pad of [0, 1, 4097, 30000, 65535]) {
+      for (const char of ["x", "字"]) {
+        for (const lineEnd of ["\n", "\r\n"]) {
+          const stream = messagesStream({ thinking: 3, text: ["前".repeat(pad % 9000), char.repeat(size), "后"] });
+          const all = enc.encode(`: ${"p".repeat(pad)}\n\n${stream.join("")}`.replace(/\n/g, lineEnd));
+          const blocks = new OutputCollector("messages");
+          for (let i = 0; i < all.length; i += 65536) blocks.chunk(all.slice(i, i + 65536));
+          blocks.finish();
+          const got = snapshot(blocks, false);
+          for (const network of [1400, 16384]) {
+            assert.deepEqual(got, oldChunkReading(all, network), `${size} × ${char}, pad ${pad}, ${JSON.stringify(lineEnd)}, ${network}-byte chunks`);
+          }
+          assert.equal(got.overflow, size > 128000, `${size} characters overflow`);
+        }
+      }
     }
   }
 });

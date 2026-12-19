@@ -22,6 +22,13 @@ let workerdPath = "";
 // The npm package (a wrangler dependency) exports the path of the binary for this platform.
 try { workerdPath = (createRequire(import.meta.url)("workerd") as { default: string }).default; } catch { /* not installed */ }
 const available = Boolean(workerdPath && existsSync(workerdPath));
+// npm ci installs it on every platform workerd supports (it is a dependency of wrangler, the binary an optional
+// per-platform package), so in CI a missing binary is an install problem and fails these tests instead of skipping.
+const required = Boolean(process.env.CI);
+const skip = !available && !required && "workerd is not installed (the Workers path of observeResponse is NOT tested)";
+if (!available) {
+  console.error(`\n*** tests/record-stream-workerd.test.ts: workerd binary not found; ${required ? "failing (CI)" : "SKIPPING the workerd tests"} ***\n`);
+}
 
 const enc = new TextEncoder();
 const sse = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
@@ -47,6 +54,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/record") return Response.json(last);
+    if (url.pathname === "/progress") return Response.json({ chunks, recorded: last !== null });
     last = null; chunks = 0;
     const upstream = await fetch(env.UPSTREAM + url.search);
     return observeResponse(upstream, "messages", ctx, async (out, interrupted) => {
@@ -72,7 +80,10 @@ async function freePort(): Promise<number> {
 }
 
 before(async () => {
-  if (!available) return;
+  if (!available) {
+    if (required) throw new Error("workerd binary not found under CI: npm ci should have installed it with wrangler");
+    return;
+  }
   const upstream = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
     const events = messagesEvents(Number(u.searchParams.get("thinking")), Number(u.searchParams.get("text")));
@@ -80,6 +91,11 @@ before(async () => {
     res.writeHead(200, { "content-type": "text/event-stream", "x-upstream": "kept" });
     res.flushHeaders();
     upstreamLog = { written: 0, total: events.length, closedEarly: false };
+    if (u.searchParams.get("burst")) { // everything at once, as fast as the Worker reads it
+      res.on("close", () => { if (!res.writableFinished) upstreamLog.closedEarly = true; });
+      res.end(events.join(""), () => { upstreamLog.written = events.length; });
+      return;
+    }
     let i = 0;
     const timer = setInterval(() => {
       if (i === breakAt) { clearInterval(timer); res.destroy(); return; }
@@ -129,7 +145,7 @@ async function record(): Promise<Record<string, unknown>> {
 }
 
 test("workerd: the client gets the reply as it streams, unchanged, and the record wakes JavaScript per 64 KiB, not per event",
-  { skip: !available && "workerd is not installed" }, async (t) => {
+  { skip }, async (t) => {
     const events = messagesEvents(900, 100);
     const started = Date.now();
     const response = await fetch(`${base}/?thinking=900&text=100&gap=4`);
@@ -163,7 +179,7 @@ test("workerd: the client gets the reply as it streams, unchanged, and the recor
   });
 
 test("workerd: a client that leaves stops the upstream read and the part received is recorded as interrupted",
-  { skip: !available && "workerd is not installed" }, async () => {
+  { skip }, async () => {
     const controller = new AbortController();
     const response = await fetch(`${base}/?thinking=0&text=2000&gap=4`, { signal: controller.signal });
     assert.ok(response.body);
@@ -181,7 +197,7 @@ test("workerd: a client that leaves stops the upstream read and the part receive
   });
 
 test("workerd: an upstream that breaks mid-stream errors the client's stream and the part received is recorded as interrupted",
-  { skip: !available && "workerd is not installed" }, async () => {
+  { skip }, async () => {
     const response = await fetch(`${base}/?thinking=0&text=200&gap=2&breakAt=80`);
     let failed = false;
     try { await response.arrayBuffer(); } catch { failed = true; }
@@ -189,5 +205,70 @@ test("workerd: an upstream that breaks mid-stream errors the client's stream and
     const got = await record();
     assert.equal(got.interrupted, true);
     assert.equal(got.complete, false);
-    assert.match(String(got.text), /^第0句。第1句。/);
+    // Exactly what upstream wrote before it broke (it writes one event per tick, so all of them had arrived).
+    const reference = new OutputCollector("messages", true, true);
+    reference.chunk(enc.encode(messagesEvents(0, 200).slice(0, 80).join("")));
+    reference.finish();
+    assert.equal(got.text, reference.text);
+  });
+
+test("workerd: a client that stops after a fast upstream has ended is recorded as interrupted, not complete",
+  { skip }, async (t) => {
+    // Upstream writes 9 MB at once; the recording branch reads all of it while the client has read a little and
+    // paused (node:http, so the pause reaches the socket; fetch would buffer the body), more than the sockets in
+    // between hold, so the client's branch is still handing over. The record must wait for the client.
+    const events = messagesEvents(80000, 50);
+    const bytes = enc.encode(events.join("")).length;
+    const request = http.get(`${base}/?thinking=80000&text=50&burst=1`);
+    t.after(() => request.destroy()); // also when an assertion fails, so the paused socket does not hold the run open
+    const response = await new Promise<http.IncomingMessage>((r) => request.on("response", r));
+    let received = 0;
+    await new Promise<void>((r) => response.on("data", (piece: Buffer) => { received += piece.length; if (received > 100_000) { response.pause(); r(); } }));
+    let progress = { chunks: 0, recorded: false };
+    for (let k = 0; k < 50 && progress.chunks < Math.floor(bytes / 65536); k++) {
+      await new Promise((r) => setTimeout(r, 100));
+      progress = await (await fetch(`${base}/progress`)).json() as typeof progress;
+    }
+    assert.ok(progress.chunks >= Math.floor(bytes / 65536), `the recording branch read the whole ${bytes} bytes (${progress.chunks} blocks)`);
+    assert.equal(progress.recorded, false, `no record while the client is still reading (it has ${received} bytes)`);
+    request.destroy();
+    const got = await record();
+    assert.equal(got.interrupted, true);
+    assert.equal(got.complete, true, "the collector saw the whole reply; only the client stopped");
+  });
+
+test("workerd: a slow client gets all of a reply over 1 MB that upstream sent at once, and it is recorded",
+  { skip }, async (t) => {
+    // node:http with a pause after every piece, so the slowness reaches workerd through the socket (fetch would
+    // buffer the body as fast as it comes) and the tee has to hold what the client has not taken yet.
+    const events = messagesEvents(40000, 100);
+    const expected = events.join("");
+    const request = http.get(`${base}/?thinking=40000&text=100&burst=1`);
+    t.after(() => request.destroy());
+    const response = await new Promise<http.IncomingMessage>((r) => request.on("response", r));
+    const parts: Buffer[] = [];
+    let upstreamDoneAt = -1;
+    await new Promise<void>((resolve, reject) => {
+      response.on("data", (piece: Buffer) => {
+        parts.push(piece);
+        if (upstreamDoneAt < 0 && upstreamLog.written === events.length) upstreamDoneAt = parts.length;
+        response.pause();
+        setTimeout(() => response.resume(), 30);
+      });
+      response.on("end", resolve);
+      response.on("error", reject);
+    });
+    const bytes = Buffer.concat(parts);
+    assert.ok(bytes.length > 4_000_000);
+    assert.equal(bytes.toString(), expected, "byte for byte what upstream sent");
+    assert.ok(upstreamDoneAt > 0 && upstreamDoneAt < parts.length / 2,
+      `upstream had sent everything after ${upstreamDoneAt} of ${parts.length} client pieces: the rest waited in the tee`);
+    const got = await record();
+    const reference = new OutputCollector("messages", true, true);
+    reference.chunk(enc.encode(expected));
+    reference.finish();
+    assert.equal(got.interrupted, false);
+    assert.deepEqual({ text: got.text, model: got.model, complete: got.complete, failed: got.failed, truncated: got.truncated, overflow: got.overflow },
+      { text: reference.text, model: reference.model, complete: reference.complete, failed: reference.failed, truncated: reference.truncated, overflow: reference.overflow });
+    t.diagnostic(`${bytes.length} bytes in ${parts.length} paused client pieces; upstream finished after piece ${upstreamDoneAt}`);
   });
