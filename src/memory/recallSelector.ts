@@ -47,7 +47,42 @@ export interface SelectorInput {
 const MAX_CANDIDATES = 16;
 const MAX_WINDOWS = 4;
 const LATEST = /最近一次|最后一次|上一次|最新|last time|most recent|latest/i;
-const canonical = (s: string) => s.toLowerCase().replace(/[\s\p{P}]/gu, "");
+const canonical = (s: string) => withoutSpaceOrPunctuation(s.toLowerCase());
+
+// Exactly `s.replace(/[\s\p{P}]/gu, "")`, without running that regex over the whole string. With the u flag and a
+// Unicode property V8 matched it at about 50 ns per character, and the selector strips the request's whole visible
+// history with it on every recall (about 5 ms for a 100-message, 100000-character conversation in Node). Here each
+// UTF-16 unit outside surrogate pairs is looked up in a table filled on first sight by testing that one character
+// with the same regex, so the decision per character is the regex's own. A surrogate pair is tested as its one
+// code point (not cached); a lone surrogate is a code point of its own under the u flag, matched by neither \s nor
+// \p{P}, and the same single-character test keeps it.
+const SPACE_OR_PUNCTUATION = /[\s\p{P}]/u;
+/** Per BMP code unit: 0 not looked up yet, 1 kept, 2 dropped. */
+const DROPPED = new Uint8Array(0x10000);
+export function withoutSpaceOrPunctuation(s: string): string {
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    let width = 1;
+    let drop: boolean;
+    const next = code >= 0xd800 && code <= 0xdbff && i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+    if (next >= 0xdc00 && next <= 0xdfff) {
+      width = 2;
+      drop = SPACE_OR_PUNCTUATION.test(s.slice(i, i + 2));
+    } else {
+      let seen = DROPPED[code];
+      if (seen === 0) DROPPED[code] = seen = SPACE_OR_PUNCTUATION.test(s[i]) ? 2 : 1;
+      drop = seen === 2;
+    }
+    if (drop) {
+      if (i > from) out += s.slice(from, i);
+      from = i + width;
+    }
+    i += width - 1;
+  }
+  return from === 0 ? s : out + s.slice(from);
+}
 const trace = (entry: SurfaceEntry, reason: string): RecallDecision => ({
   id: entry.id, namespace: entry.namespace, kind: entry.kind, reason
 });
