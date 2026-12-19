@@ -510,7 +510,8 @@ export const ADMIN_SCRIPT_DREAM = `    async loadDiary() {
     typeCount(type) {
       const rows = this.stats.memory_type_counts || [];
       if (type === 'all') {
-        return rows.reduce(function(sum, row) { return sum + Number(row.count || 0); }, 0);
+        // 世界知识有自己的一页，不算进「全部」和记忆库容量。
+        return rows.reduce(function(sum, row) { return row.type === 'world_fact' ? sum : sum + Number(row.count || 0); }, 0);
       }
       const hit = rows.find(function(row) { return row.type === type; });
       return hit ? hit.count : 0;

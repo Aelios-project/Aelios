@@ -8,6 +8,7 @@
 //
 // 导入的记忆 created_at 用原来的日期，updated_at 是现在：过期按 updated_at 算，不能一导进来就过期。
 
+import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
 import { importOrigin } from "../provenance";
 import { createImportCandidate, createPrecious, upsertMemoryByFactKey } from "../../db/v2";
 import type { Env } from "../../types";
@@ -59,6 +60,7 @@ export async function generatedImportFactKey(type: string, content: string): Pro
   return `import:${type}:${hash.slice(0, 12)}`;
 }
 
+// 导入只写 8 类，判重不跨类别：同正文、同 key 都不拿世界知识当候选 (相似度那路在 findSimilarActiveMemory 里)。
 async function findExactActive(env: Env, namespace: string, contents: string[]): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   const unique = [...new Set(contents)];
@@ -69,24 +71,30 @@ async function findExactActive(env: Env, namespace: string, contents: string[]):
         `SELECT id, content FROM memories
          WHERE namespace = ? AND status = 'active'
            AND (version_status IS NULL OR version_status != 'superseded')
+           AND type <> ?
            AND content IN (${batch.map(() => "?").join(", ")})`
       )
-      .bind(namespace, ...batch)
+      .bind(namespace, WORLD_FACT_TYPE, ...batch)
       .all<{ id: string; content: string }>();
     for (const row of result.results ?? []) found.set(row.content, row.id);
   }
   return found;
 }
 
-async function findByFactKeys(env: Env, namespace: string, keys: string[]): Promise<Map<string, { id: string; content: string }>> {
+// 同 key 的世界知识不算候选，但记进 worldKeys：那个 key 已被世界知识占着，导入条目不能拿它去 upsert
+// (upsertMemoryByFactKey 会原地改写那条世界知识)。
+async function findByFactKeys(
+  env: Env, namespace: string, keys: string[]
+): Promise<{ byKey: Map<string, { id: string; content: string }>; worldKeys: Set<string> }> {
   const found = new Map<string, { id: string; content: string }>();
+  const worldKeys = new Set<string>();
   const unique = [...new Set(keys)];
   for (let index = 0; index < unique.length; index += 40) {
     const batch = unique.slice(index, index + 40);
     const marks = batch.map(() => "?").join(", ");
     const result = await env.DB
       .prepare(
-        `SELECT m.id, m.content, COALESCE(m.fact_key, lc.fact_key) AS fact_key
+        `SELECT m.id, m.content, m.type, COALESCE(m.fact_key, lc.fact_key) AS fact_key
          FROM memories m
          LEFT JOIN memory_lifecycle lc ON lc.memory_id = m.id
          WHERE m.namespace = ? AND m.status = 'active'
@@ -95,12 +103,15 @@ async function findByFactKeys(env: Env, namespace: string, keys: string[]): Prom
          ORDER BY m.updated_at DESC`
       )
       .bind(namespace, ...batch, ...batch)
-      .all<{ id: string; content: string; fact_key: string }>();
+      .all<{ id: string; content: string; type: string; fact_key: string }>();
     for (const row of result.results ?? []) {
-      if (!found.has(row.fact_key)) found.set(row.fact_key, { id: row.id, content: row.content });
+      if (isWorldKnowledge(row)) worldKeys.add(row.fact_key);
+      else if (!found.has(row.fact_key)) found.set(row.fact_key, { id: row.id, content: row.content });
     }
   }
-  return found;
+  // 同一个 key 既有普通记忆又有世界知识 (旧数据里 lifecycle 上的 key 可能重)：普通记忆优先持有，照常按 key 更新。
+  for (const key of found.keys()) worldKeys.delete(key);
+  return { byKey: found, worldKeys };
 }
 
 /** 已经排在审核页「导入的」里、还没批的同样正文：再导一次不重复排，也不绕过审核直接写。 */
@@ -169,7 +180,7 @@ export async function importMemoryEntries(
   const memoryEntries = entries.filter((entry) => entry.kind !== "precious");
   const preciousEntries = entries.filter((entry) => entry.kind === "precious");
 
-  const [exact, byKey, exactPrecious, pending] = await Promise.all([
+  const [exact, { byKey, worldKeys }, exactPrecious, pending] = await Promise.all([
     findExactActive(env, input.namespace, memoryEntries.map((entry) => entry.content)),
     findByFactKeys(env, input.namespace, memoryEntries.flatMap((entry) => (entry.factKey ? [entry.factKey] : []))),
     findExactPrecious(env, input.namespace, preciousEntries.map((entry) => entry.content)),
@@ -203,7 +214,9 @@ export async function importMemoryEntries(
       }
 
       const type = entry.type ?? "fact";
-      const keyed = entry.factKey ? byKey.get(entry.factKey) ?? null : null;
+      // key 被世界知识占着：当作没带 key 的条目处理 (判重看正文和相似度，写入用生成的 key)。
+      const ownKey = entry.factKey && !worldKeys.has(entry.factKey) ? entry.factKey : undefined;
+      const keyed = ownKey ? byKey.get(ownKey) ?? null : null;
 
       // 同 key 的那条正文一样：什么都不用做。
       if (keyed && keyed.content.trim() === entry.content.trim()) {
@@ -212,7 +225,7 @@ export async function importMemoryEntries(
       }
       // 没带 key、库里有一字不差的：跳过。
       const sameId = exact.get(entry.content);
-      if (!entry.factKey && sameId) {
+      if (!ownKey && sameId) {
         push({ index, action: "duplicate", memory_id: sameId });
         continue;
       }
@@ -230,14 +243,14 @@ export async function importMemoryEntries(
         similarId = hit?.memory.id ?? null;
       }
 
-      if (input.mode === "review" || (!entry.factKey && similarId)) {
+      if (input.mode === "review" || (!ownKey && similarId)) {
         const { candidate } = await createImportCandidate(env.DB, {
           namespace: input.namespace,
           importId: input.importId,
           source: "import_entries",
           type,
           content: entry.content,
-          factKey: entry.factKey,
+          factKey: ownKey,
           confidence: entry.confidence ?? 0.8,
           importance: entry.importance ?? 0.6,
           tags: entry.tags,
@@ -251,7 +264,7 @@ export async function importMemoryEntries(
         continue;
       }
 
-      const factKey = entry.factKey ?? (await generatedImportFactKey(type, entry.content));
+      const factKey = ownKey ?? (await generatedImportFactKey(type, entry.content));
       const result = await upsertMemoryByFactKey(env, {
         namespace: input.namespace,
         factKey,

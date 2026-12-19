@@ -1,3 +1,4 @@
+import { WORLD_FACT_TYPE } from "../canonicalTypes";
 import { groundCandidate } from "../grounding";
 import type { RollingPacket } from "./payload";
 import type { WindowEvent, WindowProposal } from "./extract";
@@ -75,9 +76,11 @@ export function groundWindowProposal(
     const sourceIds = [...new Set(checked.source_message_ids.map(id => messages.get(id)?.message_id ?? id))];
     const content = comparable(event.content);
     const quote = event.evidence_quote;
+    // 世界知识条目只按「正文一样」判重：搜网写的知识和同一回合里的私人事件来源相同，
+    // 不能因为引文碰巧是那条知识的一段就把私人事件当成已经写过。
     const duplicate = packet.explicit_writes.some((item) =>
       (content && comparable(item.content) === content)
-      || (item.source_message_ids.some(id => sourceIds.includes(id)) && item.content.includes(quote))
+      || (item.type !== WORLD_FACT_TYPE && item.source_message_ids.some(id => sourceIds.includes(id)) && item.content.includes(quote))
     );
     const proposedDecision = event.type === "decision" && event.attributed_role === "user" && event.decision && decisionKey(event.decision.scope_key)
       ? { ...event.decision, state_of: event.decision.state_of.filter(id => recalled.has(id)) }

@@ -3,7 +3,7 @@ import { bindWriteCursor, readCursor } from "../../db/retention";
 import { bindMemoryCandidateInsert } from "../../db/v2/candidates";
 import type { Env, OpenAIChatRequest } from "../../types";
 import { extractJsonObject, readString } from "../../utils/parse";
-import { WORLD_FACT_TYPE } from "../canonicalTypes";
+import { isWorldKnowledge } from "../canonicalTypes";
 import { isScopedDecisionRecord } from "../currentState/store";
 import { dreamOutputLimit, isDreamEnabled, readDreamModel } from "../dreamEnv";
 import { DREAM_MONTHLY_REVIEW_SOURCE, dreamOrigin, type MonthlyMemoryReview } from "../provenance";
@@ -121,7 +121,7 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
       for (const entry of entries) used.add(entry.id);
       pending.push(bindMemoryCandidateInsert(env.DB, {
         namespace, source: DREAM_MONTHLY_REVIEW_SOURCE, targetMemoryId: first.id,
-        type: first.type, allowWorldFact: first.type === WORLD_FACT_TYPE, content,
+        type: first.type, allowWorldFact: isWorldKnowledge(first), content,
         validFrom: first.valid_as_of, validUntil: first.valid_until,
         provenance: { ...dreamOrigin([], { target: first.id }), inputs: entries.map(entry => `memory:${entry.id}`),
           monthly_review: { month, kind, reason, entries } }

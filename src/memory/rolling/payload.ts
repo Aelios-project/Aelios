@@ -2,7 +2,8 @@ import type { Env, MemoryApiRecord } from "../../types";
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { readStringArray } from "../../utils/parse";
 import { isScopedDecisionRecord } from "../currentState/store";
-import { isExplicitMemory } from "../provenance";
+import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
+import { isHandWrittenForTidying } from "../rewriteGuard";
 import { toMemoryApiRecord } from "../search";
 import type { RollingState } from "./state";
 import type { InboxMessage } from "./window";
@@ -21,6 +22,8 @@ export interface RollingRecallHit {
 export interface RollingExplicitWrite {
   id: string;
   content: string;
+  /** 只在世界知识上出现 (world_fact)，让模型分得清。 */
+  type?: string;
   claimed_author?: string;
   source_message_ids: string[];
 }
@@ -87,10 +90,19 @@ export async function rollingRecallHits(
       status: memory.status,
       version_status: memory.version_status ?? "current",
       relation: "seen_only",
-      protected: isExplicitMemory(record) || isScopedDecisionRecord(record),
+      // 世界知识不能当白天整理的改写目标 (批准后类型会变成普通类型)；陌生操作仍带着它交给 Clef，只许归档。
+      protected: isHandWrittenForTidying(record) || isScopedDecisionRecord(record) || isWorldKnowledge(record),
     }];
   }).slice(0, 8);
 }
+
+// 窗口里刚写进的记忆：给白天整理去重 (「已经写过，别再提」)。世界知识和其他显式写入名额各算各的：
+// 住户一回合搜网最多写 3 条世界知识，混在一个 LIMIT 5 里会把真正的手写挤掉；分开取又不丢掉世界知识，
+// 免得搜网内容出现在对话里时整理再提一条普通记忆 (判重不跨类别，会存成两份)。
+// 世界知识最多 5 条：默认窗口 10 条消息 (约 5 个回合，可能不止一回合搜过网，每回合最多学 3 条)；
+// 每条截到 300 字，最多给 prompt 加约 1500 字，窗口原文默认上限 8000 字。
+const EXPLICIT_WRITE_LIMIT = 5;
+const WORLD_FACT_WRITE_LIMIT = 5;
 
 export async function rollingExplicitWrites(
   env: Env,
@@ -100,14 +112,16 @@ export async function rollingExplicitWrites(
   const range = windowTimes(messages);
   if (!range) return [];
   const end = new Date(Date.parse(range.end) + 120_000).toISOString();
-  const rows = await env.DB.prepare(`SELECT id,content,provenance,source_message_ids FROM memories
+  const query = (world: boolean, limit: number) => env.DB.prepare(`SELECT id,type,content,provenance,source_message_ids FROM memories
     WHERE namespace=? AND created_at>=? AND created_at<=?
       AND status='active' AND json_valid(provenance)
       AND json_extract(provenance,'$.creation_mode') IN ('agent_explicit','user_explicit')
-    ORDER BY created_at DESC LIMIT 5`)
-    .bind(namespace, range.start, end)
-    .all<{ id: string; content: string; provenance: string | null; source_message_ids: string | null }>();
-  return rows.results.map((row) => {
+      AND ${world ? "type = ?" : "type <> ?"}
+    ORDER BY created_at DESC LIMIT ?`)
+    .bind(namespace, range.start, end, WORLD_FACT_TYPE, limit)
+    .all<{ id: string; type: string; content: string; provenance: string | null; source_message_ids: string | null }>();
+  const [own, world] = await Promise.all([query(false, EXPLICIT_WRITE_LIMIT), query(true, WORLD_FACT_WRITE_LIMIT)]);
+  return [...own.results, ...world.results].map((row) => {
     let origin: { claimed_author?: unknown } | null = null;
     let sources: string[] = [];
     try {
@@ -120,6 +134,7 @@ export async function rollingExplicitWrites(
       id: row.id,
       content: Array.from(row.content).slice(0, 300).join(""),
       source_message_ids: sources.slice(0, 8),
+      ...(isWorldKnowledge(row) ? { type: WORLD_FACT_TYPE } : {}),
       ...(typeof origin?.claimed_author === "string" ? { claimed_author: origin.claimed_author } : {})
     };
   });

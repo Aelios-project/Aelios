@@ -1,3 +1,4 @@
+import { isWorldKnowledge } from "./canonicalTypes";
 import { isExplicitMemory } from "./provenance";
 import { getMemoryById } from "../db/memories";
 import type { Env, MemoryApiRecord } from "../types";
@@ -12,7 +13,8 @@ export interface SimilarHit {
 
 export async function findSimilarActiveMemory(
   env: Env,
-  input: { namespace: string; content: string; excludeIds?: string[] }
+  // worldKnowledge：要写的是不是世界知识。判重不跨类别，只和同一类比 (导入只写 8 类，默认 false)。
+  input: { namespace: string; content: string; excludeIds?: string[]; worldKnowledge?: boolean }
 ): Promise<SimilarHit | null> {
   try {
     const threshold = readNumber(env.DEDUP_COSINE, 0.85);
@@ -30,6 +32,7 @@ export async function findSimilarActiveMemory(
       if (score < threshold) continue;
       const d1Row = await getMemoryById(env.DB, { namespace: input.namespace, id: memory.id });
       if (!d1Row || d1Row.status !== "active" || d1Row.version_status === "superseded") continue;
+      if (isWorldKnowledge(d1Row) !== Boolean(input.worldKnowledge)) continue;
       if (!best || score > best.score) {
         best = { memory, score, explicitlyWritten: isExplicitMemory(d1Row) };
       }

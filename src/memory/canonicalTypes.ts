@@ -34,6 +34,14 @@ export function clampMemoryType(
 export const WORLD_FACT_TYPE = "world_fact";
 
 /**
+ * 这条记忆是不是世界知识：只看类型，不看它从哪条通道写进来。世界知识按自己的规矩算
+ * (不算手写、单独计数和列出、60 天不用硬删)，哪怕是 MCP remember 写的。
+ */
+export function isWorldKnowledge(memory: { type?: string | null }): boolean {
+  return memory.type === WORLD_FACT_TYPE;
+}
+
+/**
  * 新写入的 type：照 clampMemoryType 收进 8 类；allowWorldFact 时 world_fact 原样保留。
  * 目前放行的只有 MCP remember 明写 type=world_fact、改写一条世界知识时沿用它的类型、
  * 和 dream 直接更新世界知识；抽取器、候选审核、REST 新建、导入照旧只认 8 类。

@@ -307,12 +307,16 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       item.sources = null;
       return item;
     },
+    // 「全部」不含世界知识 (它有单独一页)；选了某一类就只列那一类。
+    memoryTypeParam() {
+      return this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '&exclude_type=world_fact';
+    },
     async loadMemories() {
       const revision = this.spaceRevision;
       const listRevision = ++this.memoriesRevision;
       this.memoriesLoadingMore = false;
       try {
-        const typeParam = this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '';
+        const typeParam = this.memoryTypeParam();
         const path = '/v1/memory?status=active&limit=100' + typeParam;
         const data = await this.request(this.withNamespace(path));
         if (revision !== this.spaceRevision || listRevision !== this.memoriesRevision) return;
@@ -331,7 +335,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       const listRevision = this.memoriesRevision;
       this.memoriesLoadingMore = true;
       try {
-        const typeParam = this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '';
+        const typeParam = this.memoryTypeParam();
         const path = '/v1/memory?status=active&limit=100' + typeParam + '&cursor=' + encodeURIComponent(this.memoriesCursor);
         const data = await this.request(this.withNamespace(path));
         if (revision !== this.spaceRevision || listRevision !== this.memoriesRevision) return;
