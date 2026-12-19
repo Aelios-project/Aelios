@@ -18,7 +18,7 @@ export const MEMORY_REWRITE_LIMIT = 200;
 
 export type MemoryWriteResult =
   | { action: "created" | "reused" | "replaced"; id: string; replaced: string | null }
-  // 自动整理 (review 模式) 撞上一条手写记忆：Clef 判成同一件事或要改它。手写记忆不改、也不另存一份，
+  // 自动审核 (review 模式且 dropIfHandWritten) 撞上一条手写记忆：Clef 判成同一件事或要改它。手写记忆不改、也不另存一份，
   // 调用方把候选作废 (approveCandidate)；id 是那条手写记忆。
   | { action: "covered_by_handwritten"; id: string; replaced: null }
   | { action: "needs_decision"; candidates: Array<{
@@ -33,6 +33,11 @@ type WriteInput = NewMemoryVersion & {
   evidence?: MessageRecord[];
   approval?: CandidateApprovalWrite;
   deadlineAt?: number;
+  /**
+   * 只有自动审核 (approveCandidate 的 "automatic") 传 true：review 模式撞上手写记忆时返回 covered_by_handwritten，
+   * 由调用方作废候选。默认 false 就是改动前的行为 (另存一条并存)，手写记忆两种情况下都不会被改。
+   */
+  dropIfHandWritten?: boolean;
 };
 
 function isCurrent({ record }: MemoryWithLifecycle): boolean {
@@ -202,15 +207,17 @@ export async function writeMemory(env: Env, proposed: WriteInput): Promise<Memor
         content: row.record.content,
         valid_as_of: row.lifecycle?.valid_as_of,
         valid_until: row.lifecycle?.valid_until,
-        // 手写记忆也问「是不是要改它」，只为认出这次提议会不会碰它；永远不会真的去改 (见下面 covered)。
-        can_update: (canRewriteAutomatically(row) || isHandWrittenMemory(row.record)) && Boolean(input.evidence?.length)
+        // 自动审核时手写记忆也问「是不是要改它」，只为认出这次提议会不会碰它；永远不会真的去改 (见下面 covered)。
+        can_update: (canRewriteAutomatically(row) || Boolean(input.dropIfHandWritten && isHandWrittenMemory(row.record))) &&
+          Boolean(input.evidence?.length)
       })), signal), timeout);
       // 完全是同一件事 (含有效期) 照旧沿用那条，手写的也一样：不改它、也不多存一份。
       const duplicate = plausible.find(({ row }, index) => decisions[index] === "same" && sameWindow(input, row));
       if (duplicate) return reuse(env, input, duplicate.row);
       // 撞上手写记忆 (同一件事但有效期不同，或要改它)：手写记忆优先，自动整理既不改它也不另存一份，提议作废。
       // 判成无关 (含拿不准) 照常往下走；Clef 出错或超时在上面就抛出，候选留着下次再审。
-      const covered = plausible.find(({ row }, index) => isHandWrittenMemory(row.record) &&
+      // 显式批准 (人、助手明确点的) 不走这里，照旧另存一条。
+      const covered = input.dropIfHandWritten && plausible.find(({ row }, index) => isHandWrittenMemory(row.record) &&
         (decisions[index] === "same" || decisions[index] === "update"));
       if (covered) return { action: "covered_by_handwritten", id: covered.row.record.id, replaced: null };
       const updates = plausible.filter(({ row }, index) => decisions[index] === "update" &&

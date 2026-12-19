@@ -249,7 +249,7 @@ export async function handleMemoryCandidates(request: Request, env: Env): Promis
         confidence: merge && target ? Math.max(confidence, target.confidence) : confidence,
         importance: merge && target ? Math.max(importance, target.importance) : importance
       }, tags, sourceMessageIds, "review", write, {
-        createdAt, replaces: active ? proposedTarget : null, provenance,
+        approval: "explicit", createdAt, replaces: active ? proposedTarget : null, provenance,
         mode: saveNew || imported || !isClefReviewOn(env) ? "save_new" : "review"
       });
     } catch (error) {

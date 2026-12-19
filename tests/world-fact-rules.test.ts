@@ -494,8 +494,8 @@ test("review-mode dedup never rewrites a hand-written memory or a world fact, ev
     vectorHits = [{ id: target, score: 0.95, content: row("memories", target).content, type: shape.type ?? "fact" }];
     const world = shape.type === "world_fact";
     const result = await writeMemory(env, { namespace: "default", content: `合成咖啡店改成晚上十点关门（${label}）。`,
-      type: world ? "world_fact" : "fact", allowWorldFact: world, mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"] });
-    // A hand-written memory is neither rewritten nor shadowed by a second copy: the write reports it as covered and the
+      type: world ? "world_fact" : "fact", allowWorldFact: world, mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"], dropIfHandWritten: true });
+    // Automatic review (dropIfHandWritten). A hand-written memory is neither rewritten nor shadowed by a second copy: the write reports it as covered and the
     // caller drops the proposal. A world fact is not hand-written: it is still not rewritten, and the new text is kept.
     assert.equal(result.action, world ? "created" : "covered_by_handwritten", label);
     if (!world) assert.equal(result.id, target, label);

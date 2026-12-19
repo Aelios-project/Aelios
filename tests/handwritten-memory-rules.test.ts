@@ -232,7 +232,7 @@ test("the monthly review offers no hand-written memory and refuses an older prop
   assert.equal(row("memory_candidates", proposal.id).status, "pending");
 });
 
-test("Dream that runs into a hand-written memory drops its proposal instead of storing a second copy", async () => {
+test("automatic review that runs into a hand-written memory drops the proposal instead of storing a second copy", async () => {
   message("m1", "小雨说合成咖啡店改成晚上十点关门。");
   memory("hand", "合成咖啡店晚上九点关门。", { source: "manual" });
   vectorHits = [{ id: "hand", score: 0.95, content: "合成咖啡店晚上九点关门。" }];
@@ -254,26 +254,45 @@ test("Dream that runs into a hand-written memory drops its proposal instead of s
   assert.equal(snapshot("hand"), before);
   assert.equal(memories(), 1);
 
-  // Undoing that decision would store the copy after all: refused, nothing changes.
+  // Undo is the only way back for a dropped proposal: it returns to review without writing anything.
   const undo = await api("/v1/candidates/update/undo", "POST");
-  assert.equal(undo.status, 409);
-  assert.match(JSON.stringify(undo.body), /手写记忆/);
-  assert.equal(row("memory_candidates", "update").status, "discarded");
+  assert.equal(undo.status, 200);
+  assert.equal(undo.body.data.status, "pending");
+  assert.equal(undo.body.data.memory_id, null);
+  const reopened = row("memory_candidates", "update");
+  assert.equal(reopened.status, "pending");
+  assert.equal(reopened.target_memory_id, null);
+  assert.match(reopened.decision_note, /^undo: judge\[clef\]: 这件事已经有一条手写记忆/);
   assert.equal(memories(), 1);
+  // The next nightly review leaves it alone (no Clef call, no second drop); undoing it again is refused.
+  const callsBefore = clefCalls.length;
+  const again = await runCandidateJudge(env, "default");
+  assert.equal(again.kept, 1);
+  assert.equal(clefCalls.length, callsBefore);
+  assert.equal(row("memory_candidates", "update").status, "pending");
+  assert.equal((await api("/v1/candidates/update/undo", "POST")).status, 409);
+  // A person approving it is an explicit decision: stored next to the hand-written memory, which stays untouched.
+  clefQueue.push({ same_0: 0.02 });
+  const kept = await api("/v1/candidates/update/approve", "POST");
+  assert.equal(kept.status, 200);
+  assert.notEqual(kept.body.data.memory_id, "hand");
+  assert.equal(kept.body.data.action, "created");
+  assert.equal(memories(), 2);
+  assert.equal(snapshot("hand"), before);
 
   // "Same fact" with a different validity window used to be stored next to the hand-written one.
   candidate("same-window", "合成咖啡店晚上九点关门。", "dream_extract", "2026-12-01");
   clefQueue.push({ grounded: 0.9, worth: 0.9 }, { same_0: 0.97, update_0: 0.02 });
   assert.equal((await runCandidateJudge(env, "default")).discarded, 1);
   assert.equal(row("memory_candidates", "same-window").status, "discarded");
-  assert.equal(memories(), 1);
+  assert.equal(memories(), 2);
 
   // Unrelated, or Clef is unsure: kept as a new memory as before.
   candidate("other", "合成咖啡店周一店休。");
   clefQueue.push({ grounded: 0.9, worth: 0.9 }, { same_0: 0.5, update_0: 0.5 });
   assert.equal((await runCandidateJudge(env, "default")).approved, 1);
   assert.equal(row("memory_candidates", "other").status, "approved");
-  assert.equal(memories(), 2);
+  assert.equal(memories(), 3);
 
   // Clef fails: the proposal waits for the next night.
   candidate("later", "合成咖啡店周二延长营业。");
@@ -283,50 +302,58 @@ test("Dream that runs into a hand-written memory drops its proposal instead of s
   assert.equal(snapshot("hand"), before);
 });
 
-test("approving by hand or through memory_review reports the dropped proposal; explicit writes are unchanged", async () => {
+test("approving by hand or through memory_review still stores a separate memory next to a hand-written one", async () => {
   message("m1", "小雨说合成面包店改到八点开门。");
   memory("hand", "合成面包店七点开门。", { source: "mcp", provenance: AGENT_EXPLICIT });
   vectorHits = [{ id: "hand", score: 0.95, content: "合成面包店七点开门。" }];
   const before = snapshot("hand");
 
+  // Clef calls it the same fact (different validity window): automatic review would drop it, a person's approval does not.
   candidate("by-hand", "合成面包店七点开门。", "dream_add", "2026-12-01");
   clefQueue.push({ same_0: 0.97 });
   const approved = await api("/v1/candidates/by-hand/approve", "POST");
   assert.equal(approved.status, 200);
-  assert.equal(approved.body.data.memory_id, null);
-  assert.equal(approved.body.data.candidate.status, "discarded");
-  assert.match(approved.body.data.candidate.decision_note, /^这件事已经有一条手写记忆/);
+  assert.equal(approved.body.data.action, "created");
+  assert.notEqual(approved.body.data.memory_id, "hand");
+  assert.equal(row("memory_candidates", "by-hand").status, "approved");
+  // An explicit approval never asks whether it updates the hand-written memory.
+  assert.equal("update_0" in clefCalls[0], false);
 
-  candidate("via-mcp", "合成面包店七点开门。", "dream_add", "2026-12-01");
-  clefQueue.push({ same_0: 0.97 });
+  candidate("via-mcp", "合成面包店改到八点开门。", "dream_add");
+  clefQueue.push({ same_0: 0.02 });
   const reviewed = await mcp("memory_review", { id: "via-mcp", decision: "approve" });
   const data = JSON.parse(reviewed.content[0].text).data;
-  assert.equal(data.status, "discarded");
-  assert.equal(data.covered_by, "hand");
+  assert.equal(data.status, "approved");
+  assert.ok(data.memory_id && data.memory_id !== "hand");
   assert.equal(snapshot("hand"), before);
-  assert.equal(count("SELECT COUNT(*) AS n FROM memories"), 1);
+  assert.equal(count("SELECT COUNT(*) AS n FROM memories"), 3);
 
   // remember still offers the nearby record first, and save_new still stores a separate memory when asked.
-  const offered = JSON.parse((await mcp("remember", { content: "合成面包店八点开门。" })).content[0].text).data;
+  const offered = JSON.parse((await mcp("remember", { content: "合成面包店九点开门。" })).content[0].text).data;
   assert.equal(offered.action, "needs_decision");
-  const separate = JSON.parse((await mcp("remember", { content: "合成面包店八点开门。", save_new: true })).content[0].text).data;
+  const separate = JSON.parse((await mcp("remember", { content: "合成面包店九点开门。", save_new: true })).content[0].text).data;
   assert.notEqual(separate.id, "hand");
   assert.equal(snapshot("hand"), before);
   assert.equal(clefCalls.length, 2);
 });
 
-test("writeMemory reports a covered hand-written memory only in review mode", async () => {
+test("writeMemory reports a covered hand-written memory only for automatic review", async () => {
   message("m1", "合成证据。");
   memory("hand", "合成花店九点开门。", { source: "remember_now" });
   vectorHits = [{ id: "hand", score: 0.95, content: "合成花店九点开门。" }];
   const evidence = [row("messages", "m1")];
   clefQueue.push({ same_0: 0.01, update_0: 0.99 });
   const reviewed = await writeMemory(env, { namespace: "default", content: "合成花店十点开门。", type: "fact",
-    mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"] });
+    mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"], dropIfHandWritten: true });
   assert.deepEqual(reviewed, { action: "covered_by_handwritten", id: "hand", replaced: null });
+  // Without the flag (the default) review mode behaves as before this change: a separate memory.
+  clefQueue.push({ same_0: 0.01 });
+  const explicit = await writeMemory(env, { namespace: "default", content: "合成花店十点开门。", type: "fact",
+    mode: "review", evidence, source: "review", sourceMessageIds: ["m1"] });
+  assert.equal(explicit.action, "created");
   const saved = await writeMemory(env, { namespace: "default", content: "合成花店十点开门。", type: "fact",
     mode: "save_new", source: "mcp", sourceMessageIds: [] });
-  assert.equal(saved.action, "created");
+  assert.equal(saved.action, "reused");
   assert.equal(row("memories", "hand").content, "合成花店九点开门。");
 });
 

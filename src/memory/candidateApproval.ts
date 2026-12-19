@@ -19,22 +19,44 @@ export async function loadCandidateTarget(env: Env, candidate: MemoryCandidateRo
 /** 候选因为撞上手写记忆被作废时，decision_note 里带的原因 (撤回时据此拒绝)。 */
 export const COVERED_BY_HANDWRITTEN_REASON = "这件事已经有一条手写记忆，自动整理不改手写记忆，也不另存一份，提议作废";
 
+/** 撤回一条因为已有手写记忆而作废的候选：只放回待审，不写入，批不批由人决定。 */
+export function isCoveredByHandWritten(candidate: { status: string; decision_note?: string | null }): boolean {
+  return candidate.status === "discarded" && Boolean(candidate.decision_note?.includes(COVERED_BY_HANDWRITTEN_REASON));
+}
+
 /**
- * 批准一条候选。返回写入 (或沿用) 的记忆 id；review 模式下撞上手写记忆时候选被作废、返回 null。
- * 显式写入 (save_new / confirm) 不走判重审查，不会返回 null。
+ * 这次批准是谁定的。必填、没有默认值：新增调用点时编译器逼着选一边，免得默认值在某一侧悄悄出错。
+ * - "automatic"：没有人明确点头的自动审核 (夜审 Clef 自动批准、陌生操作自动审核)。撞上手写记忆时
+ *   (Clef 判同一件事但有效期不同，或判成要改它) 候选作废、返回 null：自动整理不改手写记忆，也不另存一份。
+ * - "explicit"：人在审核页点批准、助手用 MCP memory_review 批准、人点撤回替它执行。照旧生效：
+ *   撞上手写记忆时另存一条，和手写那条并存 (手写那条一个字不动)，不会返回 null。
  */
+export type CandidateApproval = "automatic" | "explicit";
+
+interface ApproveOptions {
+  approval: CandidateApproval;
+  evidence?: MessageRecord[]; deadlineAt?: number; mode?: "review" | "save_new";
+  createdAt?: string | null; replaces?: string | null; provenance?: MemoryProvenance;
+}
+
+/** 批准一条候选，返回写入 (或沿用) 的记忆 id；自动审核撞上手写记忆时候选作废、返回 null。 */
+export async function approveCandidate(
+  env: Env, namespace: string, candidate: MemoryCandidateRow, tags: string[] | undefined, sourceMessageIds: string[],
+  source: string, write: CandidateApprovalWrite | undefined, options: ApproveOptions & { approval: "explicit" }
+): Promise<string>;
+export async function approveCandidate(
+  env: Env, namespace: string, candidate: MemoryCandidateRow, tags: string[] | undefined, sourceMessageIds: string[],
+  source: string, write: CandidateApprovalWrite | undefined, options: ApproveOptions
+): Promise<string | null>;
 export async function approveCandidate(
   env: Env,
   namespace: string,
   candidate: MemoryCandidateRow,
   tags: string[] | undefined,
   sourceMessageIds: string[],
-  source = "judge",
-  write?: CandidateApprovalWrite,
-  options: {
-    evidence?: MessageRecord[]; deadlineAt?: number; mode?: "review" | "save_new";
-    createdAt?: string | null; replaces?: string | null; provenance?: MemoryProvenance;
-  } = {}
+  source: string,
+  write: CandidateApprovalWrite | undefined,
+  options: ApproveOptions
 ): Promise<string | null> {
   const committed = async () => {
     const row = await getMemoryCandidateById(env.DB, { namespace, id: candidate.id });
@@ -59,8 +81,9 @@ export async function approveCandidate(
     if (!replaces && candidate.source === "dream_update" && options.replaces !== null) {
       throw new Error("The update target is unavailable.");
     }
+    const { approval, ...writeOptions } = options;
     const result = await writeMemory(env, {
-      ...options, namespace, content: candidate.content, factKey: candidate.fact_key,
+      ...writeOptions, dropIfHandWritten: approval === "automatic", namespace, content: candidate.content, factKey: candidate.fact_key,
       replaces,
       type: candidate.type, importance: candidate.importance, confidence: candidate.confidence,
       tags, source, sourceMessageIds, provenance: options.provenance ?? reviewedOrigin(candidate, source),

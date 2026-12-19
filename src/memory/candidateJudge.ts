@@ -21,7 +21,7 @@ import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } f
 import { autoRewriteBlock, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
-import { approveCandidate, COVERED_BY_HANDWRITTEN_REASON, loadCandidateTarget } from "./candidateApproval";
+import { approveCandidate, isCoveredByHandWritten, loadCandidateTarget } from "./candidateApproval";
 import { reviewDreamOperation } from "./operationReview";
 import { isDecisionDayComplete, reviewDailyDecision } from "./dream/dailyDecisionReview";
 import { withDreamModelDeadline } from "./dream/modelCall";
@@ -163,6 +163,11 @@ export async function runCandidateJudge(
       kept += 1;
       continue;
     }
+    // 撤回放回待审的候选 (决定备注带 undo: )：人已经接手，自动审核不再碰它，免得又作废一遍来回。
+    if (parseJudgeNote(candidate.decision_note)?.undone) {
+      kept += 1;
+      continue;
+    }
     try {
       const origin = candidate.type === "decision" ? parseOrigin(candidate.provenance) : undefined;
       const daily = origin?.daily_decision;
@@ -240,7 +245,7 @@ export async function runCandidateJudge(
       if (decision === "approve") {
         const write = candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target });
         const memoryId = await approveCandidate(env, namespace, candidate, tags, sourceMessageIds, "judge", write, {
-          evidence: messages, deadlineAt: options.deadlineAt, replaces: target?.id
+          approval: "automatic", evidence: messages, deadlineAt: options.deadlineAt, replaces: target?.id
         });
         // 撞上手写记忆：候选已作废 (approveCandidate)，计入丢弃。
         if (memoryId) approved += 1;
@@ -287,7 +292,7 @@ export function parseJudgeNote(note: string | null | undefined): JudgeNote | nul
 }
 
 export type UndoJudgeResult =
-  | { ok: true; status: "approved" | "discarded"; memoryId: string | null; restoredId?: string; candidate: MemoryCandidateRow | null }
+  | { ok: true; status: "approved" | "discarded" | "pending"; memoryId: string | null; restoredId?: string; candidate: MemoryCandidateRow | null }
   | { ok: false; httpStatus: 404 | 409; error: string };
 
 /**
@@ -307,9 +312,15 @@ export async function undoJudgeDecision(
   const decisionNote = `undo: ${candidate.decision_note}`;
 
   if (candidate.status === "discarded") {
-    // 因为撞上手写记忆作废的：撤回等于替它另存一份或去改那条手写记忆，自动决定不能这么做。
-    if (candidate.decision_note?.includes(COVERED_BY_HANDWRITTEN_REASON)) {
-      return { ok: false, httpStatus: 409, error: "这件事已经有一条手写记忆，撤回不了；要改请到记忆页手动改那条手写记忆" };
+    // 因为已有手写记忆被自动作废的：撤回是人把它找回来的唯一入口 (审核页对放下的候选只有撤回)，但不替它执行，
+    // 只放回待审 (决定备注加 undo: 前缀、清掉指向手写记忆的 target)，批不批由人在审核页定 (显式批准照旧另存)。
+    // 夜审不再自动处理带 undo: 的待审候选 (runCandidateJudge)，不会又作废一遍来回。
+    if (isCoveredByHandWritten(candidate)) {
+      const reopened = await env.DB.prepare(`UPDATE memory_candidates SET status='pending', decision_note=?, target_memory_id=NULL,
+        updated_at=? WHERE namespace=? AND id=? AND status='discarded' AND decision_note IS ?`)
+        .bind(decisionNote, new Date().toISOString(), namespace, candidate.id, candidate.decision_note ?? null).run();
+      if (!reopened.meta.changes) return { ok: false, httpStatus: 409, error: "这条候选刚被改过，刷新后再试" };
+      return { ok: true, status: "pending", memoryId: null, candidate: await getMemoryCandidateById(env.DB, { namespace, id: candidate.id }) };
     }
     if (candidate.source === "dream_delete" && candidate.target_memory_id) {
       const target = await env.DB.prepare("SELECT status FROM memories WHERE namespace = ? AND id = ?")
@@ -334,12 +345,11 @@ export async function undoJudgeDecision(
       candidate,
       candidate.tags === null ? undefined : parseJsonArray(candidate.tags),
       parseJsonArray(candidate.source_message_ids),
-      "review"
+      "review",
+      undefined,
+      // 撤回是人点的「替它执行」：显式批准，撞上手写记忆时照旧另存一条。
+      { approval: "explicit" }
     );
-    if (!memoryId) {
-      // 重审时撞上了手写记忆 (approveCandidate 只会作废 pending 的候选，这条保持原样)。
-      return { ok: false, httpStatus: 409, error: "这件事已经有一条手写记忆，撤回不了；要改请到记忆页手动改那条手写记忆" };
-    }
     const updated = await updateMemoryCandidateStatus(env.DB, {
       namespace,
       id: candidate.id,

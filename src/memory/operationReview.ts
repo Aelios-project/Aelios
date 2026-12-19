@@ -30,12 +30,9 @@ export async function keepOperationAsNewMemory(
 ): Promise<string> {
   const source = ACTION_SOURCES.add;
   const write = candidateApprovalWrite(env.DB, candidate, { source, target: null, note: input.note });
-  const memoryId = await approveCandidate(env, candidate.namespace, {
+  return approveCandidate(env, candidate.namespace, {
     ...candidate, source, fact_key: null, target_memory_id: null
-  }, input.tags, input.sourceIds, input.reviewer, write, { mode: "save_new" });
-  // save_new 不走判重审查，不会撞上手写记忆被作废。
-  if (!memoryId) throw new Error("Keeping the proposal as a new memory wrote nothing.");
-  return memoryId;
+  }, input.tags, input.sourceIds, input.reviewer, write, { approval: "explicit", mode: "save_new" });
 }
 
 export async function reviewDreamOperation(
@@ -92,7 +89,7 @@ export async function reviewDreamOperation(
   try {
     const memoryId = await approveCandidate(env, namespace, {
       ...candidate, source, fact_key: null, target_memory_id: target?.id ?? null
-    }, tags, sourceIds, "judge", write, { evidence: messages });
+    }, tags, sourceIds, "judge", write, { approval: "automatic", evidence: messages });
     // 判成新增、撞上一条手写记忆：候选已作废 (approveCandidate)。
     return memoryId ? "approved" : "discarded";
   } catch (error) {

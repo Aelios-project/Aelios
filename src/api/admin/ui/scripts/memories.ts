@@ -279,18 +279,24 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         : (item.status === 'approved' ? this.L('记住了', 'remembered') : this.L('放下了', 'let go'));
       return (item.judged_by || this.L('代审', 'auto')) + ' · ' + verdict;
     },
+    // 因为已有手写记忆被自动作废的，撤回只放回待审、不替它记下 (服务端 isCoveredByHandWritten)。
+    coveredByHandWritten(item) {
+      return item.status === 'discarded' && String(item.reason || '').indexOf('这件事已经有一条手写记忆') >= 0;
+    },
     judgeUndoLabel(item) {
+      if (this.coveredByHandWritten(item)) return this.L('撤回，放回待审', 'Undo: back to review');
       if (item.source === 'dream_delete') return item.status === 'approved' ? this.L('撤回，放回来', 'Undo: restore it') : this.L('撤回，归档它', 'Undo: archive it');
       return item.status === 'approved' ? this.L('撤回，不记了', 'Undo: forget it') : this.L('撤回，记下来', 'Undo: remember it');
     },
     async undoJudgeDecision(item) {
       try {
-        await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(item.id) + '/undo'), {
+        const result = await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(item.id) + '/undo'), {
           method: 'POST',
           body: JSON.stringify({})
         });
-        await Promise.all([this.loadJudgeDecisions(), this.loadMemories(), this.loadBoot()]);
-        this.notify(this.L('已撤回', 'Undone'));
+        const reopened = result && result.data && result.data.status === 'pending';
+        await Promise.all([this.loadJudgeDecisions(), this.loadMemories(), this.loadBoot()].concat(reopened ? [this.loadCandidates()] : []));
+        this.notify(reopened ? this.L('已放回待审，批不批由你定', 'Back in review for you to decide') : this.L('已撤回', 'Undone'));
       } catch (error) {
         this.notify(error.message);
       }
@@ -464,20 +470,17 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
     },
     async approveCandidate(candidate) {
       try {
-        const result = await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(candidate.id) + '/approve'), {
+        await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(candidate.id) + '/approve'), {
           method: 'POST',
           body: JSON.stringify(this.candidatePayload(candidate))
         });
-        const settled = result && result.data && result.data.candidate;
         if (candidate.import_id) {
           this.dropImportCandidate(candidate);
           await Promise.all([this.loadMemories(), this.loadBoot()]);
         } else {
           await Promise.all([this.loadCandidates(), this.loadMemories(), this.loadBoot()]);
         }
-        // 撞上一条手写记忆时候选被作废 (不改手写记忆、也不另存一份)，把原因告诉人。
-        if (settled && settled.status === 'discarded') this.notify(settled.decision_note || this.L('已有手写记忆，提议作废', 'Already in a handwritten memory; proposal dropped'));
-        else this.notify(candidate.source === 'dream_delete' ? this.L('已移除', 'Removed') : this.L('记住了', 'Remembered'));
+        this.notify(candidate.source === 'dream_delete' ? this.L('已移除', 'Removed') : this.L('记住了', 'Remembered'));
       } catch (error) {
         this.notify(error.message);
       }
