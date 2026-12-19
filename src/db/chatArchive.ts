@@ -21,13 +21,14 @@ export interface ArchiveMessage {
 type ArchiveHit = Pick<ArchiveMessage, "id" | "conversation_id" | "role" | "source" | "speaker" | "created_at"> & { text: string };
 type ArchiveRow = ArchiveMessage & { rowid: number };
 
-function normalized(text: string): string {
+/** Lowercased, CRLF-normalized text for bigram search (chat archive and journal share it). */
+export function normalized(text: string): string {
   // Dotted capital I otherwise expands to two code points under default JS lowercasing.
   return text.replace(/\r\n?/g, "\n").replace(/İ/g, "I").toLowerCase();
 }
 
 /** Adjacent Unicode code points, including punctuation. Fixed-width ASCII keeps each pair a single FTS token. */
-function bigrams(text: string): string {
+export function bigrams(text: string): string {
   const chars = Array.from(text, (char) => (char.codePointAt(0) ?? 0).toString(36).padStart(4, "0"));
   const pairs: string[] = [];
   for (let i = 1; i < chars.length; i++) pairs.push(chars[i - 1] + chars[i]);

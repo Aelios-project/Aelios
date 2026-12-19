@@ -15,6 +15,7 @@ import {
   getDailyLog,
   getNotebookPage,
   getWeeklyLog,
+  journalSummary,
   listNotebookPages,
   markPreciousInjected,
   NOTEBOOK_CONTENT_MAX,
@@ -47,6 +48,12 @@ function notebookNamesLine(pages: NotebookPageSummary[]): string | null {
   const names = pages.slice(0, WAKE_NOTEBOOK_NAMES).map((page) => page.name).join(", ");
   const more = pages.length > WAKE_NOTEBOOK_NAMES ? ` and ${pages.length - WAKE_NOTEBOOK_NAMES} more` : "";
   return `Notebook pages (open one with notebook): ${names}${more}.`;
+}
+
+// 手记只给条数和最近一条的日期，不带正文：想看就自己用 journal 翻或搜。
+function journalLine(summary: { count: number; latest: string | null }): string | null {
+  if (summary.count === 0) return null;
+  return `Journal: ${summary.count} ${summary.count === 1 ? "entry" : "entries"}, latest dated ${summary.latest} (list or search with journal).`;
 }
 
 async function missingPageNote(db: D1Database, namespace: string, name: string): Promise<string> {
@@ -116,7 +123,7 @@ export async function handleCoreTool(
     if (!hasScope(profile, "memory:read")) return toolError("Missing memory:read scope");
     if (!isV2Enabled(env)) return toolError("wake_up requires MEMORY_LIFECYCLE_ENABLED=true");
     const namespace = resolveNamespace(profile, args.namespace);
-    const [pkg, corePage, pages, handoff] = await Promise.all([
+    const [pkg, corePage, pages, handoff, journalCount] = await Promise.all([
       buildBootPackage(env, { namespace }),
       listMemoriesPage(env.DB, { namespace, status: "active", excludeType: WORLD_FACT_TYPE, limit: CORE_MEMORY_LIMIT, offset: 0 }),
       listNotebookPages(env.DB, { namespace }).catch((error) => {
@@ -126,6 +133,10 @@ export async function handleCoreTool(
       readHandoff(env.DB, namespace).catch((error) => {
         console.warn("wake_up: read handoff failed", error);
         return null;
+      }),
+      journalSummary(env.DB, namespace).catch((error) => {
+        console.warn("wake_up: count journal failed", error);
+        return { count: 0, latest: null };
       })
     ]);
     if (pkg.precious.length > 0) {
@@ -134,7 +145,9 @@ export async function handleCoreTool(
     // 置顶优先、再按重要度的前几条：官端用户日记常是空的，开场至少知道这个人是谁。
     const core = corePage.records.map((record) => ({ id: record.id, type: record.type, content: record.content }));
     const notebook = notebookNamesLine(pages);
-    return textToolResult({ data: { how_to_use: MEMORY_GUIDE, core, ...pkg, ...(notebook ? { notebook } : {}), ...(handoff && handoff.content !== null ? { handoff } : {}) } });
+    const journal = journalLine(journalCount);
+    return textToolResult({ data: { how_to_use: MEMORY_GUIDE, core, ...pkg, ...(notebook ? { notebook } : {}),
+      ...(journal ? { journal } : {}), ...(handoff && handoff.content !== null ? { handoff } : {}) } });
   }
 
   if (name === "handoff") {

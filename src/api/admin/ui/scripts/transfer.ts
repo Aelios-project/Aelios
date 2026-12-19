@@ -221,7 +221,8 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
         window.setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
         const count = response.headers.get('x-aelios-memories');
         const precious = response.headers.get('x-aelios-precious') || 0;
-        this.notify(count ? this.L('导出了 ' + count + ' 条记忆、' + precious + ' 条珍贵', 'Exported ' + count + ' memories and ' + precious + ' keepsakes') : this.L('导出好了', 'Exported'));
+        const journal = Number(response.headers.get('x-aelios-journal') || 0);
+        this.notify(count ? this.L('导出了 ' + count + ' 条记忆、' + precious + ' 条珍贵' + (journal ? '、' + journal + ' 条手记' : ''), 'Exported ' + count + ' memories and ' + precious + ' keepsakes' + (journal ? ' and ' + journal + ' journal entries' : '')) : this.L('导出好了', 'Exported'));
       } catch (error) {
         this.notify(this.L('导出失败：', 'Export failed: ') + error.message);
       }
@@ -272,7 +273,7 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
       const formats = { 'aelios-jsonl': this.L('Aelios 导出的 jsonl', 'Aelios jsonl export'), jsonl: 'jsonl', json: 'json', markdown: this.L('md / 文本', 'md / text') };
       const self = this;
       const types = Object.keys(preview.by_type || {}).map(function(key) {
-        return (key === 'precious' ? self.L('珍贵', 'keepsakes') : key === 'unknown' ? self.L('没写类型', 'no type') : self.typeLabel(key)) + ' ' + preview.by_type[key];
+        return (key === 'precious' ? self.L('珍贵', 'keepsakes') : key === 'journal' ? self.L('手记', 'journal entries') : key === 'unknown' ? self.L('没写类型', 'no type') : self.typeLabel(key)) + ' ' + preview.by_type[key];
       }).join(this.L('、', ', '));
       if (this.lang === 'en') {
         return 'Found ' + preview.total + ' (' + (formats[preview.format] || preview.format) + ')' + (types ? ': ' + types : '')
@@ -294,7 +295,7 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
       const mode = this.transfer.entriesMode;
       const entries = preview.entries;
       const fingerprint = (await this.sha256(this.transfer.entriesText)).slice(0, 40);
-      this.transfer.entriesRun = { running: true, total: entries.length, done: 0, failed: 0, importId: '', lastError: '', counts: { created: 0, updated: 0, unchanged: 0, duplicate: 0, queued: 0, precious: 0, failed: 0 } };
+      this.transfer.entriesRun = { running: true, total: entries.length, done: 0, failed: 0, importId: '', lastError: '', counts: { created: 0, updated: 0, unchanged: 0, duplicate: 0, queued: 0, precious: 0, journal: 0, failed: 0 } };
       // 改要经过 Alpine 包过的那一份，页面才会跟着变。
       const run = this.transfer.entriesRun;
       this.transfer.entriesBusy = true;
@@ -330,6 +331,7 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
       if (c.duplicate) parts.push(this.L('库里已有、跳过 ' + c.duplicate, c.duplicate + ' already there, skipped'));
       if (c.queued) parts.push(this.L('进待审 ' + c.queued, c.queued + ' sent to Review'));
       if (c.precious) parts.push(this.L('珍贵 ' + c.precious, c.precious + ' keepsakes'));
+      if (c.journal) parts.push(this.L('手记 ' + c.journal, c.journal + ' journal entries'));
       if (c.failed) parts.push(this.L('失败 ' + c.failed, c.failed + ' failed') + (run.lastError ? ' (' + run.lastError + ')' : ''));
       return (run.running ? this.L('在导入 ', 'Importing ') : this.L('导完了 ', 'Imported ')) + run.done + ' / ' + run.total + (parts.length ? this.L('：', ': ') + parts.join(this.L('，', ', ')) : '');
     },

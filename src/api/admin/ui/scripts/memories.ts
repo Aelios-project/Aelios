@@ -8,6 +8,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       if (this.page === 'diary') tasks.push(this.loadDiary());
       if (this.page === 'memory' && this.moreView === 'world') tasks.push(this.loadWorldFacts());
       if (this.page === 'memory' && this.moreView === 'notebook') tasks.push(this.loadNotebook());
+      if (this.page === 'memory' && this.moreView === 'journal') tasks.push(this.loadJournal());
       if (this.page === 'memory' && this.moreView === 'handoff') tasks.push(this.loadHandoff());
       if (this.page === 'transfer') tasks.push(this.loadTransferInfo(), this.loadImportBatches());
       if (this.page === 'review' && this.reviewTab === 'import') tasks.push(this.loadImportBatches(), this.loadImportCandidates(true));
@@ -399,6 +400,8 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         this.loadHandoff();
       } else if (this.moreView === 'notebook') {
         this.loadNotebook();
+      } else if (this.moreView === 'journal') {
+        this.loadJournal();
       } else if (this.moreView === 'important') {
         this.loadMemories();
       } else {
@@ -859,6 +862,49 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         this.notebookDraft = null;
         await this.loadNotebook();
         this.notify(this.L('这一页已删除', 'Page deleted'));
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+    journalPath(offset) {
+      const params = ['limit=50', 'offset=' + offset];
+      const query = this.journalQuery.trim();
+      if (query) params.push('q=' + encodeURIComponent(query));
+      if (this.journalFrom) params.push('from=' + encodeURIComponent(this.journalFrom));
+      if (this.journalTo) params.push('to=' + encodeURIComponent(this.journalTo));
+      return this.withNamespace('/v1/journal?' + params.join('&'));
+    },
+    // more 为 true 时接着上一页往下翻；否则按现在的搜索词和日期从头列。
+    async loadJournal(more) {
+      const revision = this.spaceRevision;
+      const offset = more ? this.journalNextOffset || 0 : 0;
+      this.journalLoading = true;
+      try {
+        const data = await this.request(this.journalPath(offset));
+        if (revision !== this.spaceRevision) return;
+        const rows = data.data || [];
+        this.journalItems = more ? this.journalItems.concat(rows) : rows;
+        this.journalNextOffset = data.paging && data.paging.has_more ? data.paging.next_offset : null;
+        this.journalLoaded = true;
+      } catch (error) {
+        if (revision !== this.spaceRevision) return;
+        this.notify(error.message);
+      } finally {
+        if (revision === this.spaceRevision) this.journalLoading = false;
+      }
+      this.icons();
+    },
+    clearJournalFilter() {
+      this.journalQuery = ''; this.journalFrom = ''; this.journalTo = '';
+      this.loadJournal();
+    },
+    async removeJournalEntry(item) {
+      const preview = String(item.content || '').slice(0, 30);
+      if (!window.confirm(this.L('确认删除 ' + item.entry_date + ' 的这条手记？「' + preview + '…」删了找不回来。', 'Delete this journal entry from ' + item.entry_date + '? “' + preview + '…” cannot be restored.'))) return;
+      try {
+        await this.request(this.withNamespace('/v1/journal/' + encodeURIComponent(item.id)), { method: 'DELETE' });
+        this.journalItems = this.journalItems.filter(function(entry) { return entry.id !== item.id; });
+        this.notify(this.L('这条手记已删除', 'Journal entry deleted'));
       } catch (error) {
         this.notify(error.message);
       }

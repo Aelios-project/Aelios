@@ -168,7 +168,7 @@ git push
 | **首页** | 今日对话和最近一批白天整理的结果。「昨晚整理」按同一个对话日期显示整理、审核和日记的进度 |
 | **待审** | 候选记忆队列。Clef 夜间核对原话时会一并判断白天整理的陌生操作，无法确定的提案会保留并显示原因。已变更的记忆列在 **本周自动处理** 中，支持一键撤回。关闭 Clef 后，候选由人工或助手经 MCP 审核，陌生操作的提案可以记成新记忆或丢弃。导入候选始终在 **导入的** 分栏等待手动确认 |
 | **日记** | 每日日记、每周汇总与每月汇总（约五周前的周记自动并入月记），原文仍在保留期内可点击 **用原文重写这篇** |
-| **记忆库** | 按 **重要**、**珍贵**、**黑话**、**小本本**、**交接信**、**世界知识** 六栏浏览、搜索、编辑、合并与恢复修订历史 |
+| **记忆库** | 按 **重要**、**珍贵**、**黑话**、**小本本**、**手记**、**交接信**、**世界知识** 七栏浏览、搜索、编辑、合并与恢复修订历史（**手记** 栏可按日期翻、搜索和删除助手自己写的手记） |
 | **星图** | 在独立页面（`/admin/starmap`）展示 3D 记忆星图 |
 | **整理记录** | 查看白天重试、夜间批次和实际的记忆变动。展开技术详情可查看模型和任务编号。支持按日期从保存的进度继续 |
 | **导入导出** | 导出备份（`md` 或 `jsonl`）、导入记忆清单、解析聊天记录抽候选，以及零模型调用的聊天原文归档 |
@@ -309,6 +309,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | `GET` | `/v1/memory_boot` | 冷启动包（不含当前交接信） |
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | 当前交接信，写删需携带 `expected_revision` 乐观锁 |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`、`/v1/notebook/:id` | 命名小本本页面（`DELETE ?confirm=all` 清空当前空间） |
+| `GET` / `POST` / `DELETE` | `/v1/journal`、`/v1/journal/:id` | 助手自己的手记，只增不改：按日期翻（`date`、`from`、`to`）、关键词搜（`q`）、读单条、写入（`content`，可选 `date`、`client_key`）与删单条。不自动召回、不过期、Dream 不碰 |
 | `GET` / `POST` / `DELETE` | `/v1/precious`、`/v1/glossary` | 珍贵原话（`POST /v1/precious` 带 `client_key` 时同一个键只存一条，再写返回已有的那条；之前没带键、内容一样的那条会补上这个键，也不新写）与共享黑话 |
 | `GET` / `POST` | `/v1/diary`、`/v1/diary/recent`、`/admin/diary-rewrite` | 日记读取与按原文重写单日日记 |
 | `GET` / `POST` | `/v1/dream/status`、`/run`、`/resolve`、`/admin/dream/harvest` | Dream 状态、同步或后台手动执行、卡死任务收尾与单晚收成 |
@@ -317,7 +318,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 
 ## MCP 工具
 
-- **默认 12 个工具** `wake_up`、`recall`、`remember`、`keep_moment`、`forget`、`learn_word`、`read_diary`、`search_chat`、`log_conversation`、`list_memories`、`handoff`、`notebook`
+- **默认 13 个工具** `wake_up`、`recall`、`remember`、`keep_moment`、`forget`、`learn_word`、`read_diary`、`search_chat`、`log_conversation`、`list_memories`、`handoff`、`notebook`、`journal`
 - **关闭 `CLEF_AUTO_REVIEW` 时** 额外列出 `memory_candidates` 与 `memory_review`
 - **带 `&tools=all` 参数时** 额外列出 `memory_get` 与 `memory_export`
 - **旧工具别名** `memory_boot`、`memory_recall`、`memory_search`、`memory_upsert`、`memory_supersede`、`memory_archive`、`memory_delete`、`memory_ingest`、`memory_pin`、`glossary_set`、`diary_get` 与 `memory_list` 仍可调用以兼容旧脚本，不再出现在默认列表里

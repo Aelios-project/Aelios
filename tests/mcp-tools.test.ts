@@ -12,7 +12,7 @@ import { invalidateSettingsCache } from "../src/gateway/config";
 let sqlite: DatabaseSync;
 let env: any;
 
-const CORE = ["wake_up", "recall", "remember", "keep_moment", "forget", "learn_word", "read_diary", "search_chat", "log_conversation", "list_memories", "handoff", "notebook"];
+const CORE = ["wake_up", "recall", "remember", "keep_moment", "forget", "learn_word", "read_diary", "search_chat", "log_conversation", "list_memories", "handoff", "notebook", "journal"];
 
 beforeEach(() => {
   sqlite?.close(); sqlite = new DatabaseSync(":memory:");

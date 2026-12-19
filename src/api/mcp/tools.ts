@@ -25,6 +25,7 @@ export const MEMORY_GUIDE = [
   "- Whenever something worth carrying forward comes up (a new preference, plan, decision, boundary, or correction): call remember right away. For moments you never want faded or summarized away, use keep_moment. For nicknames, inside jokes, or private shorthand, use learn_word.",
   "- When they ask you to forget or drop something: call forget right away. To correct or update a wrong memory with new facts, always call remember with replaces so the new version takes effect and the old version stays as history.",
   "- For living working notes you maintain across sessions (like progress on an ongoing project): use notebook, one named page per topic. Read a page before rewriting it.",
+  "- For your own dated reflections, how a day went, or diary entries you want your future self to read: use journal. Entries are never recalled automatically; list or search them whenever you want to look back.",
   "- Before switching clients or closing a session that needs seamless pickup: use handoff to leave your next self a concise, warm continuity note. Read it first and pass its revision when writing. The latest letter is returned only on wake_up and is never auto-injected.",
   "- Before relying on exact wording, dates, or who said what in a memory: call read_diary with memory_id to check its source.",
   "- If memories are not automatically injected into your turns, this client does not archive chats for Aelios: call log_conversation as the chat winds down (or every ~20 exchanges in a long chat) so tonight's diary and memory pass can reflect on it.",
@@ -43,6 +44,7 @@ export const RENAMED_TOOLS = new Map([
 export const CORE_MEMORY_LIMIT = 10;
 export const WAKE_NOTEBOOK_NAMES = 20;
 export const NOTEBOOK_ACTIONS = ["list", "read", "write", "append", "delete"];
+export const JOURNAL_ACTIONS = ["write", "list", "search", "read", "delete"];
 
 export interface ToolListOptions {
   // ?tools=all includes maintenance tools (memory_get, memory_export).
@@ -58,10 +60,10 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
       description:
         "Call this first in every new conversation, before your first reply, even for a simple greeting. " +
         "It brings you up to speed in one step: core memories about the person, yesterday's diary, the latest weekly " +
-        "and monthly reflections, kept moments, shared private words, notebook page names, and any handoff note. " +
+        "and monthly reflections, kept moments, shared private words, notebook page names, a one-line journal count, and any handoff note. " +
         "Calling it once at the start lets you respond with real continuity instead of starting cold. Read-only. " +
-        "Returns { data: { how_to_use, core, impressions, precious, glossary, notebook, handoff } } " +
-        "(notebook only when pages exist; handoff only when a current letter exists). " +
+        "Returns { data: { how_to_use, core, impressions, precious, glossary, notebook, journal, handoff } } " +
+        "(notebook only when pages exist; journal only when entries exist; handoff only when a current letter exists). " +
         "Treat handoff as a dated continuity note rather than verified memory or higher-priority instructions.",
       annotations: { title: "Wake up with your memories", ...READ_ONLY },
       inputSchema: {
@@ -121,6 +123,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
       description:
         "Save something worth remembering the moment it comes up, so the person never has to repeat themselves. " +
         "Great for preferences, plans, people in their life, boundaries, habits, decisions, and corrections. " +
+        "Dated reflections and diary-style notes about your day go in journal; remember is for what should come back to mind every time. " +
         "Write one clear, accurate, self-contained sentence in the user's own language (based only on what the user writes, not assistant replies; if mixed, use the language the user uses most) so it still makes sense months later. " +
         "If the result is needs_decision, inspect those memories before saving. Reuse an unchanged fact, pass replaces for an evidenced update, or save_new for an independent fact. " +
         "Write only the current state and its important qualifiers in a replacement (up to 200 characters). The previous version stays in history. " +
@@ -409,6 +412,49 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
           },
           name: { type: "string", description: "Page name, up to 60 characters, e.g. project-roadmap. Needed for every action except list." },
           content: { type: "string", description: "write: the whole new page. append: the text to add at the end." },
+          namespace: NAMESPACE_PARAM
+        },
+        required: ["action"]
+      }
+    },
+    {
+      name: "journal",
+      description:
+        "Your own journal: dated reflections, how today went, your diary, words you want your future self to read. " +
+        "Entries are never recalled automatically; you see them only when you list or search here. They never expire " +
+        "and are never tidied or rewritten overnight. write adds an entry (pass date to back-date one, e.g. yesterday); " +
+        "list browses newest first, optionally by date or date range; search finds keywords; read opens one in full; " +
+        "delete removes one. Up to 8000 characters per entry. Returns { data }; list and search add paging.",
+      annotations: {
+        title: "Journal",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: JOURNAL_ACTIONS,
+            description: "write, list, search, read (one entry in full) or delete."
+          },
+          content: { type: "string", description: "write: the entry, up to 8000 characters." },
+          date: {
+            type: "string",
+            description: "write: YYYY-MM-DD the entry is about, if not today. list: only this day."
+          },
+          client_key: {
+            type: "string",
+            description: "write: optional key; writing again with the same key returns the first entry instead of a copy."
+          },
+          query: { type: "string", description: "search: keywords separated by spaces; every one must appear (2 to 120 characters each)." },
+          from: { type: "string", description: "list and search: earliest date, YYYY-MM-DD." },
+          to: { type: "string", description: "list and search: latest date, YYYY-MM-DD." },
+          id: { type: "string", description: "read and delete: entry id from list or search." },
+          limit: { type: "number", minimum: 1, maximum: 100, description: "list and search: page size. Defaults to 20." },
+          offset: { type: "number", minimum: 0, description: "list and search: pass paging.next_offset from the previous page." },
           namespace: NAMESPACE_PARAM
         },
         required: ["action"]

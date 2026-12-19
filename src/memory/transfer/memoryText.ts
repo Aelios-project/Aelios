@@ -1,3 +1,4 @@
+import { JOURNAL_CONTENT_MAX } from "../../db/v2/journal";
 import { CANONICAL_MEMORY_TYPES, type CanonicalMemoryType } from "../canonicalTypes";
 
 // 记忆的文字格式：导出成人能看、能直接改的 md (和字段齐全的 jsonl)，以及把这两种、
@@ -6,17 +7,18 @@ import { CANONICAL_MEMORY_TYPES, type CanonicalMemoryType } from "../canonicalTy
 // md 一行一条：
 //   - 2026-09-21 咲咲答题要先给答案，再讲选项。 #学习 #答题 `preference:answer-style`
 // 开头是日期 (可省)，接着可以有 [类型]，然后正文；末尾 # 开头的是标签，反引号里的是 fact_key。
-// 二级标题决定类型 (「## 偏好 preference」下面的都是偏好)；「## 珍贵」下面的是珍贵原文。
+// 二级标题决定类型 (「## 偏好 preference」下面的都是偏好)；「## 珍贵」下面的是珍贵原文，「## 手记」下面的是手记
+// (开头的日期是这条记的是哪天)。
 // 正文换行时续行缩进两格。正文里本来就有的 # 和反引号写成 \# 和 \`，免得被当成标签和 key。
 
-export type TransferKind = "memory" | "precious";
+export type TransferKind = "memory" | "precious" | "journal";
 
 export interface ImportEntry {
   kind: TransferKind;
   content: string;
   /** 8 个固定类型之一；没写就是 null，导入时按 fact 处理。 */
   type: CanonicalMemoryType | null;
-  /** YYYY-MM-DD */
+  /** YYYY-MM-DD。手记是它的 entry_date (记的是哪天)。 */
   date: string | null;
   /** jsonl 里带的完整时间 */
   createdAt: string | null;
@@ -63,6 +65,14 @@ export interface ExportPreciousRow {
   created_at: string;
 }
 
+export interface ExportJournalRow {
+  id: string;
+  content: string;
+  entry_date: string;
+  source: string;
+  created_at: string;
+}
+
 export const MEMORY_TYPE_LABELS: Record<CanonicalMemoryType, string> = {
   fact: "事实",
   event: "事件",
@@ -77,6 +87,11 @@ export const MEMORY_TYPE_LABELS: Record<CanonicalMemoryType, string> = {
 export const MAX_IMPORT_ENTRIES = 5000;
 export const MAX_ENTRY_CHARS = 4000;
 
+/** 一条最多多少字：手记跟着手记表的上限，其余是 MAX_ENTRY_CHARS。 */
+export function maxEntryChars(kind: TransferKind): number {
+  return kind === "journal" ? JOURNAL_CONTENT_MAX : MAX_ENTRY_CHARS;
+}
+
 // 标题、[类型] 里出现这些词就归到对应类型。先查珍贵，再查英文名，最后中文词。
 const TYPE_WORDS: Array<[CanonicalMemoryType, string[]]> = [
   ["relationship", ["关系", "感情", "恋爱", "人际", "我们俩", "我们"]],
@@ -89,6 +104,7 @@ const TYPE_WORDS: Array<[CanonicalMemoryType, string[]]> = [
   ["note", ["笔记", "备注", "其他", "其它", "杂项", "补充"]]
 ];
 const PRECIOUS_WORDS = ["珍贵", "珍藏", "precious"];
+const JOURNAL_WORDS = ["手记", "journal"];
 
 export function mapTypeName(name: string | null | undefined): CanonicalMemoryType | null {
   const text = (name ?? "").trim().toLowerCase();
@@ -105,6 +121,11 @@ export function mapTypeName(name: string | null | undefined): CanonicalMemoryTyp
 function isPreciousName(name: string): boolean {
   const text = name.trim().toLowerCase();
   return PRECIOUS_WORDS.some((word) => text.includes(word));
+}
+
+function isJournalName(name: string): boolean {
+  const text = name.trim().toLowerCase();
+  return JOURNAL_WORDS.some((word) => text.includes(word));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,12 +192,14 @@ export function formatMemoriesMarkdown(input: {
   timeZone: string;
   memories: ExportMemoryRow[];
   precious: ExportPreciousRow[];
+  journal?: ExportJournalRow[];
 }): string {
+  const journal = input.journal ?? [];
   const heading = input.title ? `${input.title}（${input.namespace}）` : input.namespace;
   const lines = [
     `# Aelios 记忆：${heading}`,
     "",
-    `> 导出于 ${timeLabelIn(input.exportedAt, input.timeZone)}（${input.timeZone}），记忆 ${input.memories.length} 条，珍贵 ${input.precious.length} 条。`,
+    `> 导出于 ${timeLabelIn(input.exportedAt, input.timeZone)}（${input.timeZone}），记忆 ${input.memories.length} 条，珍贵 ${input.precious.length} 条${journal.length > 0 ? `，手记 ${journal.length} 条` : ""}。`,
     ">",
     "> 这份文件可以直接改，改完在 Aelios 后台「更多 → 导入导出」导回去。",
     "> 一行一条：开头是日期，接着是正文；# 开头的是标签，最后反引号里是这条记忆的 key。",
@@ -216,6 +239,14 @@ export function formatMemoriesMarkdown(input: {
     }
   }
 
+  // 手记：开头的日期是 entry_date。md 里段落之间的空行会并掉，要原样留着请导 jsonl。
+  if (journal.length > 0) {
+    lines.push("", "## 手记 journal", "");
+    const rows = [...journal].sort((a, b) =>
+      a.entry_date.localeCompare(b.entry_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    for (const item of rows) lines.push(formatEntryLine({ date: item.entry_date, content: item.content }));
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -224,7 +255,9 @@ export function formatMemoriesJsonl(input: {
   exportedAt: string;
   memories: ExportMemoryRow[];
   precious: ExportPreciousRow[];
+  journal?: ExportJournalRow[];
 }): string {
+  const journal = input.journal ?? [];
   const lines = [
     JSON.stringify({
       kind: "aelios_export",
@@ -232,10 +265,12 @@ export function formatMemoriesJsonl(input: {
       namespace: input.namespace,
       exported_at: input.exportedAt,
       memories: input.memories.length,
-      precious: input.precious.length
+      precious: input.precious.length,
+      ...(journal.length > 0 ? { journal: journal.length } : {})
     }),
     ...input.memories.map((memory) => JSON.stringify({ kind: "memory", ...memory })),
-    ...input.precious.map((item) => JSON.stringify({ kind: "precious", ...item }))
+    ...input.precious.map((item) => JSON.stringify({ kind: "precious", ...item })),
+    ...journal.map((item) => JSON.stringify({ kind: "journal", ...item }))
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -360,18 +395,19 @@ function parseMarkdown(text: string): ParsedImport {
       skipped += 1;
       return;
     }
-    if (Array.from(parsed.content).length > MAX_ENTRY_CHARS) {
+    const limit = maxEntryChars(sectionKind);
+    if (Array.from(parsed.content).length > limit) {
       skipped += 1;
-      warnings.push(`有一条超过 ${MAX_ENTRY_CHARS} 字，跳过了：「${Array.from(parsed.content).slice(0, 30).join("")}…」`);
+      warnings.push(`有一条超过 ${limit} 字，跳过了：「${Array.from(parsed.content).slice(0, 30).join("")}…」`);
       return;
     }
     entries.push({
       kind: sectionKind,
       content: parsed.content,
-      type: parsed.type ?? sectionType,
+      type: sectionKind === "journal" ? null : parsed.type ?? sectionType,
       date: parsed.date,
       createdAt: null,
-      tags: parsed.tags,
+      tags: sectionKind === "journal" ? [] : parsed.tags,
       factKey: sectionKind === "memory" ? parsed.factKey : null,
       importance: null,
       confidence: null,
@@ -382,6 +418,11 @@ function parseMarkdown(text: string): ParsedImport {
   const setSection = (title: string) => {
     if (isPreciousName(title)) {
       sectionKind = "precious";
+      sectionType = null;
+      return;
+    }
+    if (isJournalName(title)) {
+      sectionKind = "journal";
       sectionType = null;
       return;
     }
@@ -484,7 +525,14 @@ function entryFromObject(value: unknown): ImportEntry | "header" | null {
       createdAt = new Date(createdRaw).toISOString();
     }
   }
-  const kind: TransferKind = object.kind === "precious" ? "precious" : "memory";
+  const kind: TransferKind = object.kind === "precious" ? "precious" : object.kind === "journal" ? "journal" : "memory";
+  // 手记的日期是 entry_date (记的是哪天，可以早于写下的时间)。
+  if (kind === "journal") {
+    const entryDate = readObjectString(object, ["entry_date"]);
+    const head = entryDate?.match(DATE_HEAD_RE);
+    const day = head ? normalizeDate(head[1], head[2], head[3]) : null;
+    if (day) date = day;
+  }
   const typeName = readObjectString(object, ["type", "category"]) ?? readObjectString(metadata, ["type", "category"]);
   return {
     kind,
@@ -492,7 +540,7 @@ function entryFromObject(value: unknown): ImportEntry | "header" | null {
     type: kind === "memory" ? mapTypeName(typeName) : null,
     date,
     createdAt,
-    tags: cleanTags(object.tags ?? metadata.tags),
+    tags: kind === "journal" ? [] : cleanTags(object.tags ?? metadata.tags),
     factKey: kind === "memory" ? cleanFactKey(object.fact_key ?? object.key ?? metadata.fact_key) : null,
     importance: clampUnit(object.importance ?? metadata.importance),
     confidence: clampUnit(object.confidence ?? metadata.confidence),
@@ -527,9 +575,10 @@ function parseJsonItems(items: unknown[], format: ImportTextFormat): ParsedImpor
       skipped += 1;
       continue;
     }
-    if (Array.from(entry.content).length > MAX_ENTRY_CHARS) {
+    const limit = maxEntryChars(entry.kind);
+    if (Array.from(entry.content).length > limit) {
       skipped += 1;
-      warnings.push(`有一条超过 ${MAX_ENTRY_CHARS} 字，跳过了：「${Array.from(entry.content).slice(0, 30).join("")}…」`);
+      warnings.push(`有一条超过 ${limit} 字，跳过了：「${Array.from(entry.content).slice(0, 30).join("")}…」`);
       continue;
     }
     entries.push(entry);

@@ -1,12 +1,12 @@
 # Aelios 记忆机制与生命周期
 
-本文说明 Aelios 的记忆存储、对话捕获、召回、白天与夜间整理（Dream）、来源溯源、当前决定投影、交接信、小本本、聊天档案以及数据留存策略。网关转发、协议路由与接入配置见 [docs/memory-gateway.md](memory-gateway.md)。
+本文说明 Aelios 的记忆存储、对话捕获、召回、白天与夜间整理（Dream）、来源溯源、当前决定投影、交接信、小本本、手记、聊天档案以及数据留存策略。网关转发、协议路由与接入配置见 [docs/memory-gateway.md](memory-gateway.md)。
 
 ## 存储分工
 
 | 存储层 | 承担内容 |
 | --- | --- |
-| D1 (`companion_memory_proxy`) | 原始对话 `messages`、长期记忆 `memories` 与 `memory_lifecycle`、待审候选 `memory_candidates`、日记 `daily_log` / `weekly_log` / `monthly_log`、珍贵原话、黑话、交接信 `current_handoff`、小本本 `notebook`、聊天档案、Dream 运行记录与游标、来源映射与撤销表、白天整理收件箱 |
+| D1 (`companion_memory_proxy`) | 原始对话 `messages`、长期记忆 `memories` 与 `memory_lifecycle`、待审候选 `memory_candidates`、日记 `daily_log` / `weekly_log` / `monthly_log`、珍贵原话、黑话、交接信 `current_handoff`、小本本 `notebook`、手记 `journal_entries`、聊天档案、Dream 运行记录与游标、来源映射与撤销表、白天整理收件箱 |
 | Vectorize (`memo-kb`) | 1024 维余弦向量索引（默认模型 `workers-ai/@cf/baai/bge-m3`），按 `namespace` 隔离检索 |
 | D1 FTS | 长期记忆和对话原话的全文词面索引，由写入路径与每日维护任务补建 |
 | Queue (`companion-memory`) | 异步写入对话记录、调度白天整理窗口以及执行后台手动 Dream |
@@ -53,7 +53,7 @@
 ### 主动召回与冷启动
 
 - MCP `recall` 与未传 `mode: "auto"` 的 `POST /v1/memory/recall` 返回完整记忆内容、ID 与来源信息，默认开启 `RECALL_PROVENANCE_SELECTION`。当问题明确询问亲笔记录、当前决定或原话措辞时，优先返回对应来源的证据。对话明确要求引用原话时，仅带入原始对话片段。
-- MCP `wake_up` 返回核心记忆（不含世界知识）、近期印象（昨日日记与最近周/月记，预算由 `IMPRESSION_LADDER_MAX_CHARS` 控制，默认 `1000` 字符）、珍贵原话、黑话、小本本目录以及当前交接信。REST `GET /v1/memory_boot` 返回冷启动包，其中省略交接信。冷启动包在单个 Worker isolate 内缓存 60 秒。
+- MCP `wake_up` 返回核心记忆（不含世界知识）、近期印象（昨日日记与最近周/月记，预算由 `IMPRESSION_LADDER_MAX_CHARS` 控制，默认 `1000` 字符）、珍贵原话、黑话、小本本目录、一行手记摘要（条数和最近一条的日期，不带正文）以及当前交接信。REST `GET /v1/memory_boot` 返回冷启动包，其中省略交接信。冷启动包在单个 Worker isolate 内缓存 60 秒。
 
 ## 白天整理（Daytime Dream）
 
@@ -136,7 +136,7 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 | 纠错与更新记忆 | MCP `remember` 带 `replaces`，或 `/admin` 编辑 | 写入新版本，旧版本保留在修订历史中，不触发级联撤回 |
 | 删除记忆 | `DELETE /v1/memories/:id` 或 MCP `forget`（`permanent: true`） | 软删除目标记忆并清理已知派生记忆，响应包含 `withdrawn_memories`。MCP `forget` 默认仅归档该条记忆，保留历史 |
 
-**撤回边界** 逻辑撤回覆盖可追溯的当前活跃记忆、候选与向量，并写入撤销表阻止同一批任务重新恢复。已经折叠且失去来源映射的历史月记、手工交接信、独立珍藏的珍贵片段、小本本、已导出备份和外部模型日志各自独立，不凭文本相似度自动追删。逻辑下架也不提供密码学擦除保证。
+**撤回边界** 逻辑撤回覆盖可追溯的当前活跃记忆、候选与向量，并写入撤销表阻止同一批任务重新恢复。已经折叠且失去来源映射的历史月记、手工交接信、独立珍藏的珍贵片段、小本本、手记、已导出备份和外部模型日志各自独立，不凭文本相似度自动追删。逻辑下架也不提供密码学擦除保证。
 
 ## 当日决定和召回排序
 
@@ -162,11 +162,29 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 
 `injection_count` 从迁移生效后重新起算。网关的上游成功响应后，只给重排和预算裁剪后进入提示词的 D1 记忆逐条计一次，同时更新该条的 `last_injected_at`。同一轮重试沿用 `x-aelios-request-id`，缺省按会话及用户消息前缀识别。Hook 由客户端在成功调用模型后回传已使用的 `recall_id`。候选提名和显式搜索只读这些统计。旧 `recall_count` 保留原值供核对。
 
-## 交接信、小本本与聊天档案
+## 交接信、小本本、手记与聊天档案
 
 - **交接信（Handoff）** 每个记忆空间保存一份当前交接信（上限 20,000 字符），接口为 `GET / PUT / DELETE /v1/handoff` 与 MCP `handoff` 工具，读写采用乐观锁 `expected_revision`（版本过期返回 `409`）。仅在显式调用 MCP `wake_up` 时返回，常规网关请求与 REST `/v1/memory_boot` 均不自动注入，也不参与 Dream 抽取。Aelios-resident 投递交接信时携带稳定投递 ID 与原始生成时间，避免重试或旧信覆盖新版本或人工修改。
 - **小本本（Notebook）** 通过 `/v1/notebook` 或 MCP `notebook` 按名称读写的工作笔记页，永不自动召回、不参与 Dream、不过期，适合持续任务记录。
+- **手记（Journal）** 见下一节。
 - **聊天档案（Chat Archive）** 独立于短期聊天原文表，用于原文全文搜索。既可在 `/admin` 导入页选择「仅归档原文」零模型调用入库，也可在「设置 → 数据留存」开启 `CHAT_ARCHIVE_ENABLED`（默认关）自动归档新聊天。MCP `search_chat` 支持 2 至 120 字符的字面关键词或短语检索，将命中的消息 ID 传入同一工具的 `around` 参数即可查看同会话上下文。档案按 `CHAT_ARCHIVE_RETENTION_DAYS` 清理，留空或 `0` 表示长期保留。
+
+## 手记
+
+手记是助手自己的日记：带日期的感想、今天过得怎么样、想留给以后的自己看的话。它存在单独的 `journal_entries` 表（迁移 `0041_journal.sql`），通过 MCP `journal` 工具（`write` / `list` / `search` / `read` / `delete`）或 REST `/v1/journal` 读写，面板在「记忆库 → 手记」。
+
+为什么单独放：模型常把这类带日期的记录写进 `remember`。它们不是「以后每次都该想起来的事」，混在 `memories` 里会和事实一起参与每轮召回排序、挤占位置，还会被 Dream 改写、合并、过期。Aelios 不限制助手记什么、记多少，只给这类内容一个合适的去处；`remember` 和 `MEMORY_GUIDE` 的说明里写的是「这种放 journal」。
+
+四个性质，全部靠「别的流程根本不读这张表」来保证：
+
+1. **不参与自动召回**：网关每轮注入、MCP `recall`、REST 召回、`list_memories`、`search_chat` 都不读它。助手只有自己用 `journal` 翻或搜才看得到。`wake_up` 只带一行条数和最近一条的日期，不带正文。
+2. **不过期、不硬删**：留存清理不扫它。只增不改，没有改正文的操作；只有人或助手明确按 id 删一条，没有批量清空。
+3. **自动整理不碰**：白天整理、夜间抽取、生命周期、Clef 夜审、月度回顾、日记与周/月记都不读、不改、不删、不合并它。
+4. **能翻能搜**：按 `entry_date`（这条记的是哪天，默认按 Dream 时区的今天，可以补记以前的日子，不能写到今天以后）倒序分页，可按日期或日期区间筛；关键词搜索用和聊天档案相同的相邻两字 bigram FTS（`journal_fts`），空格隔开的几个词都要出现，每个词 2 至 120 字。
+
+单条最多 8,000 字，超出整条拒绝并说明上限，不截断；条数不设上限。写入可带 `client_key`，同一空间同一个键只存一条，重试不会多出一份。所有入口写进同一个库，不按客户端或钥匙区分可见范围，只按记忆空间隔离。导出 md / jsonl 时整本带上（md 里段落之间的空行会并掉，jsonl 原样），导回时原样收回手记，保留原来的日期和写入时间，同一天一字不差的跳过。
+
+**以后新增任何召回、过期或自动整理流程，都不得读 `journal_entries` / `journal_fts`。** `tests/journal-isolation.test.ts` 会检查只有手记自己的代码、`wake_up` 摘要和导出导入碰这两张表。
 
 ## 数据留存与清理
 
@@ -180,4 +198,5 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 | 带 `valid_until` 的记忆 | 到期后由维护任务归档 | 保留 D1 文本供历史查询。必要时可用 `PATCH /v1/memories/:id` 恢复为 `active`，原有效期仍适用 |
 | 已过期记忆 | 标记过期后 30 天硬删除 | 同步移除 D1 行、FTS 索引与 Vectorize 向量。此前已标记过期的手写记忆不再硬删除，保持过期状态，可用 `PATCH /v1/memories/:id` 恢复 |
 | 聊天档案 | `CHAT_ARCHIVE_RETENTION_DAYS`（默认长期保留） | 按入档日期计算 |
+| 手记 `journal_entries` | 长期保留 | 留存清理不扫这张表，只有人或助手按 id 删单条 |
 | 用量与事件日志 | 30 天 | 幂等键保留 7 天 |

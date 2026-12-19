@@ -5,6 +5,7 @@ import type { Env, MemoryApiRecord, MemoryRecord } from "../types";
 import { createEmbedding } from "./embedding";
 import { toMemoryApiRecord } from "./search";
 import {
+  type ExportJournalRow,
   type ExportMemoryRow,
   type ExportPreciousRow,
   formatMemoriesJsonl,
@@ -336,7 +337,7 @@ function parseStringList(value: string | null): string[] {
 export async function loadExportRows(
   db: D1Database,
   namespace: string
-): Promise<{ memories: ExportMemoryRow[]; precious: ExportPreciousRow[] }> {
+): Promise<{ memories: ExportMemoryRow[]; precious: ExportPreciousRow[]; journal: ExportJournalRow[] }> {
   const memories: ExportMemoryRow[] = [];
   for (let offset = 0; ; offset += EXPORT_PAGE_SIZE) {
     const page = await db
@@ -385,24 +386,40 @@ export async function loadExportRows(
     )
     .bind(namespace)
     .all<ExportPreciousRow>();
-  return { memories, precious: precious.results ?? [] };
+
+  // 手记整本带走 (只有导出导入会这样读它)。
+  const journal: ExportJournalRow[] = [];
+  for (let offset = 0; ; offset += EXPORT_PAGE_SIZE) {
+    const page = await db
+      .prepare(
+        `SELECT id, content, entry_date, source, created_at FROM journal_entries
+         WHERE namespace = ? ORDER BY entry_date ASC, created_at ASC, rowid ASC LIMIT ? OFFSET ?`
+      )
+      .bind(namespace, EXPORT_PAGE_SIZE, offset)
+      .all<ExportJournalRow>();
+    const rows = page.results ?? [];
+    journal.push(...rows);
+    if (rows.length < EXPORT_PAGE_SIZE) break;
+  }
+  return { memories, precious: precious.results ?? [], journal };
 }
 
 export async function exportMemoryDocument(
   env: Env,
   input: { namespace: string; format: MemoryDocumentFormat; title?: string | null; timeZone: string }
-): Promise<{ body: string; contentType: string; filename: string; memories: number; precious: number }> {
-  const { memories, precious } = await loadExportRows(env.DB, input.namespace);
+): Promise<{ body: string; contentType: string; filename: string; memories: number; precious: number; journal: number }> {
+  const { memories, precious, journal } = await loadExportRows(env.DB, input.namespace);
   const exportedAt = new Date().toISOString();
   const day = exportedAt.slice(0, 10);
   const safeNamespace = input.namespace.replace(/[^A-Za-z0-9_-]+/g, "_") || "space";
   if (input.format === "jsonl") {
     return {
-      body: formatMemoriesJsonl({ namespace: input.namespace, exportedAt, memories, precious }),
+      body: formatMemoriesJsonl({ namespace: input.namespace, exportedAt, memories, precious, journal }),
       contentType: "application/x-ndjson; charset=utf-8",
       filename: `aelios-${safeNamespace}-${day}.jsonl`,
       memories: memories.length,
-      precious: precious.length
+      precious: precious.length,
+      journal: journal.length
     };
   }
   return {
@@ -412,11 +429,13 @@ export async function exportMemoryDocument(
       exportedAt,
       timeZone: input.timeZone,
       memories,
-      precious
+      precious,
+      journal
     }),
     contentType: "text/markdown; charset=utf-8",
     filename: `aelios-${safeNamespace}-${day}.md`,
     memories: memories.length,
-    precious: precious.length
+    precious: precious.length,
+    journal: journal.length
   };
 }

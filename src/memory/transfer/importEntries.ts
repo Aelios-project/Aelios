@@ -5,20 +5,23 @@
 //   跟库里一字不差的跳过；跟库里某条很像的不硬写，排进审核页「导入的」等人定；其余新建。
 // - review：全部排进审核页「导入的」，一条条过。
 // 「珍贵」的条目两种做法都直接收进珍贵 (那是人亲手标的，不过审核)，一字不差的跳过。
+// 「手记」的条目也一样，原样收回手记 (entry_date、created_at 用原来的)，同一天一字不差的跳过。
 //
 // 导入的记忆 created_at 用原来的日期，updated_at 是现在：过期按 updated_at 算，不能一导进来就过期。
 
 import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
 import { importOrigin } from "../provenance";
-import { createImportCandidate, createPrecious, upsertMemoryByFactKey } from "../../db/v2";
+import { createImportCandidate, createPrecious, upsertMemoryByFactKey, writeJournalEntry } from "../../db/v2";
 import type { Env } from "../../types";
 import { sha256Hex } from "../../utils/hash";
+import { formatDateLabel } from "../../utils/time";
+import { readDreamTimeZoneFromEnv } from "../dreamEnv";
 import { neutralizeMemoryTags } from "../../utils/sanitize";
 import { findSimilarActiveMemory } from "../dedupGate";
 import type { ImportEntry } from "./memoryText";
 
 export type EntryImportMode = "direct" | "review";
-export type EntryImportAction = "created" | "updated" | "unchanged" | "duplicate" | "queued" | "precious" | "failed";
+export type EntryImportAction = "created" | "updated" | "unchanged" | "duplicate" | "queued" | "precious" | "journal" | "failed";
 
 export interface EntryImportItem {
   index: number;
@@ -38,7 +41,7 @@ export interface EntryImportResult {
 export const ENTRY_IMPORT_SOURCE = "import";
 
 function emptyCounts(): Record<EntryImportAction, number> {
-  return { created: 0, updated: 0, unchanged: 0, duplicate: 0, queued: 0, precious: 0, failed: 0 };
+  return { created: 0, updated: 0, unchanged: 0, duplicate: 0, queued: 0, precious: 0, journal: 0, failed: 0 };
 }
 
 /** 条目的日期 → created_at。只有日期的取当天正午 (UTC)，前后十一个时区里都还是那一天。 */
@@ -147,6 +150,21 @@ async function findExactPrecious(env: Env, namespace: string, contents: string[]
   return found;
 }
 
+/** 手记里已有的 (同一天、一字不差)，键是 `日期\n正文`。 */
+async function findExactJournal(env: Env, namespace: string, contents: string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  const unique = [...new Set(contents)];
+  for (let index = 0; index < unique.length; index += 80) {
+    const batch = unique.slice(index, index + 80);
+    const result = await env.DB
+      .prepare(`SELECT entry_date, content FROM journal_entries WHERE namespace = ? AND content IN (${batch.map(() => "?").join(", ")})`)
+      .bind(namespace, ...batch)
+      .all<{ entry_date: string; content: string }>();
+    for (const row of result.results ?? []) found.add(`${row.entry_date}\n${row.content}`);
+  }
+  return found;
+}
+
 // Imports are run by hand from the admin page, like the REST writes: forged tags neutralized, nothing removed or
 // redacted, so an export imported again matches what is stored and adds no new version.
 function neutralizeImportEntry(entry: ImportEntry): ImportEntry {
@@ -177,14 +195,19 @@ export async function importMemoryEntries(
   const start = input.startIndex ?? 0;
   // Before any dedup lookup, so lookups compare the text as it will be stored.
   const entries = input.entries.map((entry) => neutralizeImportEntry(entry));
-  const memoryEntries = entries.filter((entry) => entry.kind !== "precious");
+  const memoryEntries = entries.filter((entry) => entry.kind === "memory");
   const preciousEntries = entries.filter((entry) => entry.kind === "precious");
+  const journalEntries = entries.filter((entry) => entry.kind === "journal");
+  const timeZone = readDreamTimeZoneFromEnv(env);
 
-  const [exact, { byKey, worldKeys }, exactPrecious, pending] = await Promise.all([
+  const [exact, { byKey, worldKeys }, exactPrecious, pending, exactJournal] = await Promise.all([
     findExactActive(env, input.namespace, memoryEntries.map((entry) => entry.content)),
     findByFactKeys(env, input.namespace, memoryEntries.flatMap((entry) => (entry.factKey ? [entry.factKey] : []))),
     findExactPrecious(env, input.namespace, preciousEntries.map((entry) => entry.content)),
-    findPendingImported(env, input.namespace, memoryEntries.map((entry) => entry.content))
+    findPendingImported(env, input.namespace, memoryEntries.map((entry) => entry.content)),
+    journalEntries.length > 0
+      ? findExactJournal(env, input.namespace, journalEntries.map((entry) => entry.content))
+      : Promise.resolve(new Set<string>())
   ]);
 
   const push = (item: EntryImportItem) => {
@@ -210,6 +233,25 @@ export async function importMemoryEntries(
         });
         exactPrecious.add(entry.content);
         push({ index, action: "precious", memory_id: row.id });
+        continue;
+      }
+
+      if (entry.kind === "journal") {
+        const entryDate = entry.date ?? formatDateLabel(createdAt ? new Date(createdAt) : new Date(), timeZone);
+        const key = `${entryDate}\n${entry.content}`;
+        if (exactJournal.has(key)) {
+          push({ index, action: "duplicate" });
+          continue;
+        }
+        const { entry: row } = await writeJournalEntry(env.DB, {
+          namespace: input.namespace,
+          content: entry.content,
+          entryDate,
+          source: ENTRY_IMPORT_SOURCE,
+          createdAt
+        });
+        exactJournal.add(key);
+        push({ index, action: "journal", memory_id: row.id });
         continue;
       }
 
