@@ -1,5 +1,6 @@
 import { readScopedDecision } from "../currentState/scopeKey";
-import { isExplicitMemory } from "../provenance";
+import { WORLD_FACT_TYPE } from "../canonicalTypes";
+import { isHandWrittenForTidying } from "../rewriteGuard";
 import { finishDreamRun, insertDreamRun } from "../../db/dreamRuns";
 import type { DreamRunTrigger } from "../../db/dreamRuns";
 import { listMemoriesPage } from "../../db/memories";
@@ -299,7 +300,7 @@ export async function cleanEmptyMemories(
 
 export function isWorldFactMemory(input: { type?: string | null; factKey?: string | null }): boolean {
   const type = input.type?.trim().toLowerCase();
-  if (type === "world_fact") return true;
+  if (type === WORLD_FACT_TYPE) return true;
   const factKey = input.factKey?.trim().toLowerCase();
   return Boolean(factKey && (factKey.startsWith("world_fact:") || factKey.startsWith("world:")));
 }
@@ -312,7 +313,7 @@ export async function resolveWorldFactTarget(
   if (!existing || existing.namespace !== input.namespace || existing.status !== "active") return null;
   const lifecycleRows = await fetchMemoryLifecycleRows(env.DB, [existing.id]);
   const factKey = lifecycleRows[0]?.fact_key ?? null;
-  if (isExplicitMemory(existing)) return null;
+  if (isHandWrittenForTidying(existing)) return null;
   if (!isWorldFactMemory({ type: existing.type, factKey })) return null;
   return { type: existing.type, factKey };
 }

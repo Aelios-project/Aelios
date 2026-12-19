@@ -27,6 +27,8 @@ export interface CreateMemoryInput {
 export interface ListMemoryFilters {
   namespace: string;
   type?: string;
+  /** 不要这一类 (列表默认把世界知识分开时用)。和 type 同时给时以 type 为准。 */
+  excludeType?: string;
   status?: string;
   limit: number;
   offset?: number;
@@ -169,6 +171,9 @@ export async function listMemoriesPage(db: D1Database, filters: ListMemoryFilter
   if (filters.type) {
     sql += " AND type = ?";
     binds.push(filters.type);
+  } else if (filters.excludeType) {
+    sql += " AND type <> ?";
+    binds.push(filters.excludeType);
   }
 
   if (filters.status) {

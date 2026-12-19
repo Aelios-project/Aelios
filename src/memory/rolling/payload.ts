@@ -2,7 +2,7 @@ import type { Env, MemoryApiRecord } from "../../types";
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { readStringArray } from "../../utils/parse";
 import { isScopedDecisionRecord } from "../currentState/store";
-import { isExplicitMemory } from "../provenance";
+import { isHandWrittenForTidying } from "../rewriteGuard";
 import { toMemoryApiRecord } from "../search";
 import type { RollingState } from "./state";
 import type { InboxMessage } from "./window";
@@ -87,7 +87,7 @@ export async function rollingRecallHits(
       status: memory.status,
       version_status: memory.version_status ?? "current",
       relation: "seen_only",
-      protected: isExplicitMemory(record) || isScopedDecisionRecord(record),
+      protected: isHandWrittenForTidying(record) || isScopedDecisionRecord(record),
     }];
   }).slice(0, 8);
 }

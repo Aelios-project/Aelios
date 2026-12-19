@@ -6,7 +6,7 @@ import {
 import { getMemoryById } from "../../db/memories";
 import { dreamOrigin } from "../provenance";
 import { autoRewriteBlock } from "../rewriteGuard";
-import { WORLD_FACT_TYPE } from "../canonicalTypes";
+import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
 import type { Env, MessageRecord } from "../../types";
 import { readString } from "../../utils/parse";
 import type { ExtractedMemory } from "../extract";
@@ -112,8 +112,8 @@ export async function applyDreamV2(
       const inheritedFactKey = await resolveMemoryFactKey(env, item.target_id, namespace);
       await createMemoryCandidate(env.DB, {
         namespace,
-        type: target.type === WORLD_FACT_TYPE ? WORLD_FACT_TYPE : item.type ?? target.type,
-        allowWorldFact: target.type === WORLD_FACT_TYPE,
+        type: isWorldKnowledge(target) ? WORLD_FACT_TYPE : item.type ?? target.type,
+        allowWorldFact: isWorldKnowledge(target),
         content: item.content,
         factKey: inheritedFactKey,
         confidence: item.confidence ?? 0.72,

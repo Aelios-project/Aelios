@@ -110,6 +110,7 @@ export const CANDIDATE_CARD = `<article class="panel cand">
                   </div>
                 </template>
                 <p x-show="candidate.source === 'dream_monthly_review'" class="cand-note" x-text="L('自动审核不处理月度整理提议，只能手动批准或丢弃。', 'Auto-review skips monthly review proposals; approve or discard them by hand.')"></p>
+                <p x-show="candidate.source === 'dream_update' && candidate.decision_note === 'world_fact_update_held'" class="cand-note" x-text="L('这是改写一条世界知识，自动审核不替你批，请手动批准或保持原样。', 'This rewrites a world fact. Auto-review leaves that to you; approve it or keep the old one.')"></p>
                 <p x-show="candidate.provenance && candidate.provenance.daily_decision" class="cand-note" x-text="dailyDecisionHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_unclassified' && !(candidate.provenance && candidate.provenance.daily_decision)" class="cand-note" x-text="operationReviewHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_delete'" class="cand-note">

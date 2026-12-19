@@ -18,7 +18,8 @@ import {
   type MemoryCandidateRow
 } from "../db/v2";
 import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
-import { autoRewriteBlock, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
+import { autoRewriteBlock, REWRITE_BLOCK_REASONS, WORLD_FACT_UPDATE_HELD } from "./rewriteGuard";
+import { isWorldKnowledge } from "./canonicalTypes";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
 import { approveCandidate, loadCandidateTarget } from "./candidateApproval";
@@ -137,7 +138,8 @@ export async function runCandidateJudge(
     status: "pending",
     limit,
     dailyDecisionsBefore: today,
-    excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE]
+    excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE],
+    excludeDecisionNote: WORLD_FACT_UPDATE_HELD
   });
   if (candidates.length === 0) {
     return { ran: true, judged: 0, approved: 0, discarded: 0, kept: 0, failed: 0, model, judgedBy, reason: "no_candidates" };
@@ -189,6 +191,12 @@ export async function runCandidateJudge(
           judged += 1;
           discarded += 1;
         } else kept += 1;
+        continue;
+      }
+      // 改写一条世界知识：提议可以有，但不替人批 (见 WORLD_FACT_UPDATE_HELD)。留在审核页，以后的夜审不再看它。
+      if (judgeKindFor(candidate.source) === "update" && target && isWorldKnowledge(target)) {
+        await settlePendingCandidate(env.DB, candidate, { status: "pending", note: WORLD_FACT_UPDATE_HELD }).run();
+        kept += 1;
         continue;
       }
       const sourceMessageIds = parseJsonArray(candidate.source_message_ids);

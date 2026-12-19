@@ -147,6 +147,7 @@ export async function handleListMemories(request: Request, env: Env, profile: Ke
     namespace,
     status: readString(url.searchParams.get("status")) || "active",
     type: readString(url.searchParams.get("type")),
+    excludeType: readString(url.searchParams.get("exclude_type")),
     limit,
     offset,
     cursor

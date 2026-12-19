@@ -5,7 +5,7 @@ import { supersedeMemory } from "../db/v2/memories";
 import type { Env } from "../types";
 import { nowIso } from "../utils/time";
 import { parseJsonArray } from "./candidateJudge";
-import { WORLD_FACT_TYPE } from "./canonicalTypes";
+import { isWorldKnowledge } from "./canonicalTypes";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { DREAM_MONTHLY_REVIEW_SOURCE, MONTHLY_MERGE_REASON, parseOrigin, reviewedOrigin } from "./provenance";
 import { MEMORY_REWRITE_LIMIT } from "./writePolicy";
@@ -49,7 +49,7 @@ export async function approveMonthlyMemoryReview(env: Env, candidate: MemoryCand
   try {
     const result = await supersedeMemory(env, {
       namespace, oldId: keeper.id, newContent: candidate.content, newType: keeper.type,
-      allowWorldFact: keeper.type === WORLD_FACT_TYPE, tags,
+      allowWorldFact: isWorldKnowledge(keeper), tags,
       validAsOf: first.valid_as_of, validUntil: first.valid_until, closePreviousValidity: false,
       reason: duplicates.length ? MONTHLY_MERGE_REASON : "monthly_memory_shorten",
       confidence: Math.max(...rows.map(row => row.record.confidence)),

@@ -1,5 +1,6 @@
 import { authenticate } from "../auth/apiKey";
 import { getMessagesByIds } from "../db/messages";
+import { WORLD_FACT_TYPE } from "../memory/canonicalTypes";
 import type { Env } from "../types";
 import { identityNamespace, identityReadNamespaces, invalidateSettingsCache, loadConfig, object, validateConfig, type GatewayConfig, type Identity } from "./config";
 import { describeSettings } from "./settings";
@@ -57,9 +58,10 @@ export async function handleGatewayAdmin(request: Request, env: Env): Promise<Re
  */
 export async function handleGatewaySpaces(request: Request, env: Env): Promise<Response> {
   if (!await ownerOnly(request, env)) return Response.json({ error: "Owner key required" }, { status: 401 });
+  // 世界知识不算在内，和后台「记忆库」的数一致。
   const rows = await env.DB.prepare(`SELECT namespace, COUNT(*) AS memories FROM memories
-    WHERE status = 'active' GROUP BY namespace ORDER BY memories DESC, namespace LIMIT 200`)
-    .all<{ namespace: string; memories: number }>();
+    WHERE status = 'active' AND type <> ? GROUP BY namespace ORDER BY memories DESC, namespace LIMIT 200`)
+    .bind(WORLD_FACT_TYPE).all<{ namespace: string; memories: number }>();
   return Response.json({ spaces: (rows.results || []).map(row => ({ namespace: row.namespace, memories: Number(row.memories) })) },
     { headers: { "cache-control": "no-store" } });
 }

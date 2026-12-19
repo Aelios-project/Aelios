@@ -1,20 +1,21 @@
 import { getMemoryById } from "../db/memories";
 import type { MemoryCandidateRow } from "../db/v2/candidates";
-import { isHandAuthorSource } from "../db/v2/memories";
 import { candidateApprovalWrite, settlePendingCandidate } from "../db/v2/candidateReview";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { approveCandidate } from "./candidateApproval";
+import { isWorldKnowledge } from "./canonicalTypes";
 import { classifyDreamOperation, CLEF_REVIEW_TIMEOUT_MS } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { DreamModelTimeoutError, withDreamModelDeadline } from "./dream/modelCall";
-import { isExplicitMemory, parseOrigin } from "./provenance";
+import { parseOrigin } from "./provenance";
+import { isHandWrittenForTidying, WORLD_FACT_UPDATE_HELD } from "./rewriteGuard";
 import type { DreamSpeakers } from "./speakers";
 
 const ACTION_SOURCES = { add: "dream_add", update: "dream_update", archive: "dream_delete" };
 
 function isWritableTarget(memory: MemoryRecord, revision: string): boolean {
   return memory.status === "active" && memory.version_status !== "superseded" && !memory.pinned &&
-    memory.updated_at === revision && !isExplicitMemory(memory) && !isHandAuthorSource(memory.source) &&
+    memory.updated_at === revision && !isHandWrittenForTidying(memory, { handSources: true }) &&
     !isScopedDecisionRecord(memory);
 }
 
@@ -73,6 +74,7 @@ export async function reviewDreamOperation(
 
   const target = action === "add" ? null : old;
   if (action !== "add" && (!target || !writable)) return hold("operation_target_unavailable");
+  if (action === "update" && target && isWorldKnowledge(target)) return hold(WORLD_FACT_UPDATE_HELD);
   if (action === "update" && target?.content.trim() === candidate.content.trim()) return hold("operation_uncertain");
   const source = ACTION_SOURCES[action];
   const write = candidateApprovalWrite(db, candidate, {

@@ -1,13 +1,13 @@
 import { fetchMemoriesWithLifecycleByIds, type MemoryWithLifecycle } from "../db/memories";
 import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
-import { getActiveMemoryByFactKey, insertMemoryVersion, isHandAuthorSource, supersedeMemory, type NewMemoryVersion } from "../db/v2/memories";
+import { getActiveMemoryByFactKey, insertMemoryVersion, supersedeMemory, type NewMemoryVersion } from "../db/v2/memories";
 import type { Env, MessageRecord } from "../types";
 import { neutralizeMemoryTags } from "../utils/sanitize";
 import { readNumber } from "../utils/request";
 import { reviewMemoryMatches } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { withDreamModelDeadline } from "./dream/modelCall";
-import { isExplicitMemory } from "./provenance";
+import { isHandWrittenForTidying } from "./rewriteGuard";
 import { compareValidityTimes, normalizeValidityDate, sameValidityTime } from "./validity";
 import { searchVectorMemories } from "./vectorStore";
 
@@ -45,7 +45,7 @@ function sameState(input: NewMemoryVersion, row: MemoryWithLifecycle): boolean {
 }
 
 function canRewriteAutomatically(row: MemoryWithLifecycle): boolean {
-  return !row.record.pinned && !isExplicitMemory(row.record) && !isHandAuthorSource(row.record.source) &&
+  return !row.record.pinned && !isHandWrittenForTidying(row.record, { handSources: true }) &&
     !isScopedDecisionRecord(row.record);
 }
 

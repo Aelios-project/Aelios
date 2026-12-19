@@ -164,6 +164,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         operation_clef_timeout: ['Clef 评审超时，候选仍在等待。', 'Clef review timed out. The proposal is still pending.'],
         operation_evidence_missing: ['原话已不完整，等待处理。', 'Some or all cited messages are missing.'],
         operation_target_unavailable: ['要变更的记忆不存在、已变化或受保护。', 'The target memory is missing, changed, or protected.'],
+        world_fact_update_held: ['要改写的是一条世界知识，自动审核不替你批改写。', 'This would rewrite a world fact; auto-review leaves rewrites of world facts to you.'],
         operation_write_failed: ['评审后写入失败，候选仍在等待。', 'The write after review failed. The proposal is still pending.']
       };
       const note = notes[candidate.decision_note] || (this.autoReview
@@ -307,12 +308,16 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       item.sources = null;
       return item;
     },
+    // 「全部」不含世界知识 (它有单独一页)；选了某一类就只列那一类。
+    memoryTypeParam() {
+      return this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '&exclude_type=world_fact';
+    },
     async loadMemories() {
       const revision = this.spaceRevision;
       const listRevision = ++this.memoriesRevision;
       this.memoriesLoadingMore = false;
       try {
-        const typeParam = this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '';
+        const typeParam = this.memoryTypeParam();
         const path = '/v1/memory?status=active&limit=100' + typeParam;
         const data = await this.request(this.withNamespace(path));
         if (revision !== this.spaceRevision || listRevision !== this.memoriesRevision) return;
@@ -331,7 +336,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       const listRevision = this.memoriesRevision;
       this.memoriesLoadingMore = true;
       try {
-        const typeParam = this.memoryType && this.memoryType !== 'all' ? '&type=' + encodeURIComponent(this.memoryType) : '';
+        const typeParam = this.memoryTypeParam();
         const path = '/v1/memory?status=active&limit=100' + typeParam + '&cursor=' + encodeURIComponent(this.memoriesCursor);
         const data = await this.request(this.withNamespace(path));
         if (revision !== this.spaceRevision || listRevision !== this.memoriesRevision) return;

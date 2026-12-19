@@ -352,6 +352,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
         "Browse everything you remember, most important first, when the person asks what you know about them " +
         "('what do you remember about me', '你都记得我什么') or wants to review and tidy their memories. " +
         "For looking up a specific topic, recall is faster and more focused. " +
+        "General world knowledge (type world_fact) is listed only when you pass type=world_fact. " +
         "Read-only. Returns { data, paging: { limit, has_more, next_offset } }; pass next_offset back as offset.",
       annotations: { title: "List memories", ...READ_ONLY },
       inputSchema: {
@@ -359,7 +360,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
         properties: {
           limit: { type: "number", minimum: 1, maximum: 1000, description: "Page size. Defaults to 100." },
           offset: { type: "number", minimum: 0, description: "Records to skip; use paging.next_offset from the previous page." },
-          type: { type: "string", description: `Only list one memory type (${MEMORY_TYPES_TEXT}).` },
+          type: { type: "string", description: `Only list one memory type (${MEMORY_TYPES_TEXT}, or world_fact).` },
           status: {
             type: "string",
             description: "active (default), archived or superseded."

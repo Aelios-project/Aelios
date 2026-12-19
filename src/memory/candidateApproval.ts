@@ -3,6 +3,7 @@ import { archiveMemory, getActiveMemoryByFactKey } from "../db/v2/memories";
 import { approvedCandidateMemory, getMemoryCandidateById, type MemoryCandidateRow } from "../db/v2/candidates";
 import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
 import type { Env, MessageRecord } from "../types";
+import { isWorldKnowledge } from "./canonicalTypes";
 import { reviewedOrigin, type MemoryProvenance } from "./provenance";
 import { writeMemory } from "./writePolicy";
 
@@ -57,7 +58,7 @@ export async function approveCandidate(
       type: candidate.type, importance: candidate.importance, confidence: candidate.confidence,
       tags, source, sourceMessageIds, provenance: options.provenance ?? reviewedOrigin(candidate, source),
       validAsOf: candidate.valid_from, validUntil: candidate.valid_until,
-      allowWorldFact: candidate.type === "world_fact",
+      allowWorldFact: isWorldKnowledge(candidate),
       reason: "candidate_approval", mode: options.mode ?? "review", approval: write
     });
     if (result.action === "needs_decision") throw new Error("Candidate still needs a memory write decision.");

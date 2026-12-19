@@ -28,6 +28,7 @@ import { withImpressionDisclaimer } from "../../../memory/impression";
 import { getIsoWeekLabelForDateLabel } from "../../../memory/weeklyRollup";
 import { traceMemorySource } from "../../../memory/memorySource";
 import { getYesterdayDateLabel } from "../../../memory/dreamDates";
+import { WORLD_FACT_TYPE } from "../../../memory/canonicalTypes";
 import type { Env, KeyProfile } from "../../../types";
 import { cleanMemoryField, cleanMemoryWrite } from "../../../utils/sanitize";
 import { formatDateLabel } from "../../../utils/time";
@@ -117,7 +118,7 @@ export async function handleCoreTool(
     const namespace = resolveNamespace(profile, args.namespace);
     const [pkg, corePage, pages, handoff] = await Promise.all([
       buildBootPackage(env, { namespace }),
-      listMemoriesPage(env.DB, { namespace, status: "active", limit: CORE_MEMORY_LIMIT, offset: 0 }),
+      listMemoriesPage(env.DB, { namespace, status: "active", excludeType: WORLD_FACT_TYPE, limit: CORE_MEMORY_LIMIT, offset: 0 }),
       listNotebookPages(env.DB, { namespace }).catch((error) => {
         console.warn("wake_up: list notebook failed", error);
         return [] as NotebookPageSummary[];

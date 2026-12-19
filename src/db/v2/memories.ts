@@ -2,7 +2,7 @@ import { invalidateKnownInputs } from "./revocation";
 import type { MemoryProvenance } from "../../memory/provenance";
 import { upsertMemoryEmbedding } from "../../memory/embedding";
 import { deleteFtsRow, insertMemoryFts, upsertMemoryFts } from "../../memory/fts";
-import { storedMemoryType, WORLD_FACT_TYPE } from "../../memory/canonicalTypes";
+import { isWorldKnowledge, storedMemoryType, WORLD_FACT_TYPE } from "../../memory/canonicalTypes";
 import type {
   Env,
   MemoryLifecycleRow,
@@ -306,7 +306,7 @@ export async function upsertMemoryByFactKey(
       .bind(
         input.content,
         // 原地改写一条世界知识还是世界知识：memory_upsert、REST 总会带一个 type (默认 fact)，分不出是不是想改类型。
-        existing.type === WORLD_FACT_TYPE ? WORLD_FACT_TYPE : storedMemoryType(input.type, "fact", input.allowWorldFact),
+        isWorldKnowledge(existing) ? WORLD_FACT_TYPE : storedMemoryType(input.type, "fact", input.allowWorldFact),
         input.importance ?? 0.6,
         input.confidence ?? 0.8,
         JSON.stringify(input.tags ?? []),
@@ -604,7 +604,7 @@ export async function supersedeMemory(
       fact_key, version_status, superseded_by, authored_by, response_tendency, provenance
     ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, null, ?, 'current', null, ?, ?, ?)`)
       .bind(nextId, input.namespace,
-        storedMemoryType(input.newType ?? old?.type, "fact", input.allowWorldFact || (input.newType == null && old?.type === WORLD_FACT_TYPE)),
+        storedMemoryType(input.newType ?? old?.type, "fact", input.allowWorldFact || (input.newType == null && Boolean(old && isWorldKnowledge(old)))),
         input.newContent, input.importance ?? 0.6, input.confidence ?? 0.8, old?.pinned ?? 0,
         input.tags === undefined ? old?.tags ?? "[]" : JSON.stringify(input.tags),
         effectiveSource, JSON.stringify(input.sourceMessageIds ?? []), nextVectorId, input.createdAt || now, now,

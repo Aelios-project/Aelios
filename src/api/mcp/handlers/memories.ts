@@ -24,6 +24,7 @@ import {
   getVectorMemory,
   listVectorMemories
 } from "../../../memory/vectorStore";
+import { WORLD_FACT_TYPE } from "../../../memory/canonicalTypes";
 import type { Env, KeyProfile } from "../../../types";
 import { newId } from "../../../utils/ids";
 import { cleanMemoryField, cleanMemoryWrite } from "../../../utils/sanitize";
@@ -162,6 +163,8 @@ export async function handleMemoryTool(
       const page = await listMemoriesPage(env.DB, {
         namespace,
         type: readString(args.type),
+        // 世界知识单独列：不指定 type 时不混进来，要看就传 type=world_fact。
+        excludeType: WORLD_FACT_TYPE,
         status: readString(args.status) ?? "active",
         limit,
         offset: readNonNegativeInt(args.offset ?? 0, 0, 1000000)
