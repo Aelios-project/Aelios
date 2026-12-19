@@ -5,6 +5,7 @@ import type { Env, OpenAIChatRequest } from "../../types";
 import { extractJsonObject, readString } from "../../utils/parse";
 import { isWorldKnowledge } from "../canonicalTypes";
 import { isScopedDecisionRecord } from "../currentState/store";
+import { handWrittenSql, isHandWrittenMemory } from "../rewriteGuard";
 import { dreamOutputLimit, isDreamEnabled, readDreamModel } from "../dreamEnv";
 import { DREAM_MONTHLY_REVIEW_SOURCE, dreamOrigin, type MonthlyMemoryReview } from "../provenance";
 import { sameValidityTime } from "../validity";
@@ -51,6 +52,7 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
   const eligible = `FROM memories m LEFT JOIN memory_lifecycle lc ON lc.memory_id=m.id
     WHERE m.namespace=? AND m.status='active' AND m.pinned=0 AND COALESCE(m.version_status, 'current')='current'
       AND m.type IN ('fact','event','preference','relationship','boundary','habit','decision','note','world_fact')
+      AND NOT ${handWrittenSql("m")}
       AND length(m.content) <= 1500 AND (lc.valid_until IS NULL OR julianday(lc.valid_until) > julianday('now'))
       AND NOT EXISTS (SELECT 1 FROM memory_candidates c,
         json_each(CASE WHEN json_valid(c.provenance) THEN
@@ -70,7 +72,7 @@ export async function runMonthlyMemoryReview(env: Env, namespace: string, month:
   const offered = new Map<string, MonthlyMemoryReview["entries"][number]>();
   let size = 0;
   for (const { record, lifecycle } of rows) {
-    if (record.status !== "active" || record.pinned || isScopedDecisionRecord(record)) continue;
+    if (record.status !== "active" || record.pinned || isScopedDecisionRecord(record) || isHandWrittenMemory(record)) continue;
     if (size + record.content.length > TEXT_BUDGET) continue;
     size += record.content.length;
     offered.set(record.id, { id: record.id, content: record.content, revision: record.updated_at,

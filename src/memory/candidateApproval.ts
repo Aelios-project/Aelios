@@ -1,7 +1,7 @@
 import { getMemoryById } from "../db/memories";
 import { archiveMemory, getActiveMemoryByFactKey } from "../db/v2/memories";
 import { approvedCandidateMemory, getMemoryCandidateById, type MemoryCandidateRow } from "../db/v2/candidates";
-import type { CandidateApprovalWrite } from "../db/v2/candidateReview";
+import { settlePendingCandidate, type CandidateApprovalWrite } from "../db/v2/candidateReview";
 import type { Env, MessageRecord } from "../types";
 import { isWorldKnowledge } from "./canonicalTypes";
 import { reviewedOrigin, type MemoryProvenance } from "./provenance";
@@ -16,6 +16,13 @@ export async function loadCandidateTarget(env: Env, candidate: MemoryCandidateRo
   return keyed ? getMemoryById(env.DB, { namespace, id: keyed.id }) : null;
 }
 
+/** 候选因为撞上手写记忆被作废时，decision_note 里带的原因 (撤回时据此拒绝)。 */
+export const COVERED_BY_HANDWRITTEN_REASON = "这件事已经有一条手写记忆，自动整理不改手写记忆，也不另存一份，提议作废";
+
+/**
+ * 批准一条候选。返回写入 (或沿用) 的记忆 id；review 模式下撞上手写记忆时候选被作废、返回 null。
+ * 显式写入 (save_new / confirm) 不走判重审查，不会返回 null。
+ */
 export async function approveCandidate(
   env: Env,
   namespace: string,
@@ -28,7 +35,7 @@ export async function approveCandidate(
     evidence?: MessageRecord[]; deadlineAt?: number; mode?: "review" | "save_new";
     createdAt?: string | null; replaces?: string | null; provenance?: MemoryProvenance;
   } = {}
-): Promise<string> {
+): Promise<string | null> {
   const committed = async () => {
     const row = await getMemoryCandidateById(env.DB, { namespace, id: candidate.id });
     return row?.status === "approved" || row?.status === "merged" ? row.target_memory_id : null;
@@ -62,6 +69,14 @@ export async function approveCandidate(
       reason: "candidate_approval", mode: options.mode ?? "review", approval: write
     });
     if (result.action === "needs_decision") throw new Error("Candidate still needs a memory write decision.");
+    if (result.action === "covered_by_handwritten") {
+      // 沿用 judge 前缀 (judge[名字]: / judge: )，好认出是谁审的；人工批准的没有前缀。
+      const prefix = write?.note.match(/^judge(?:\[[^\]\n]{1,64}\])?: /)?.[0] ?? "";
+      const note = `${prefix}${COVERED_BY_HANDWRITTEN_REASON}`;
+      if (write) await env.DB.batch([write.guard, write.discard(note, result.id)]);
+      else await settlePendingCandidate(env.DB, candidate, { status: "discarded", note, memoryId: result.id }).run();
+      return null;
+    }
     return result.id;
   } catch (error) {
     const done = await committed();

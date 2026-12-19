@@ -1,6 +1,6 @@
 import { readScopedDecision } from "../currentState/scopeKey";
 import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
-import { isHandWrittenForTidying } from "../rewriteGuard";
+import { isHandWrittenMemory } from "../rewriteGuard";
 import { finishDreamRun, insertDreamRun } from "../../db/dreamRuns";
 import type { DreamRunTrigger } from "../../db/dreamRuns";
 import { listMemoriesPage } from "../../db/memories";
@@ -314,7 +314,7 @@ export async function resolveWorldFactTarget(
   const lifecycleRows = await fetchMemoryLifecycleRows(env.DB, [existing.id]);
   const factKey = lifecycleRows[0]?.fact_key ?? null;
   // 世界知识不接受自动改写 (rewriteGuard)，这里只剩 world: 开头 key 的旧记录可能被标成直达。
-  if (isHandWrittenForTidying(existing) || isWorldKnowledge(existing)) return null;
+  if (isHandWrittenMemory(existing) || isWorldKnowledge(existing)) return null;
   if (!isWorldFactMemory({ type: existing.type, factKey })) return null;
   return { type: existing.type, factKey };
 }

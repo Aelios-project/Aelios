@@ -464,17 +464,20 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
     },
     async approveCandidate(candidate) {
       try {
-        await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(candidate.id) + '/approve'), {
+        const result = await this.request(this.withNamespace('/v1/candidates/' + encodeURIComponent(candidate.id) + '/approve'), {
           method: 'POST',
           body: JSON.stringify(this.candidatePayload(candidate))
         });
+        const settled = result && result.data && result.data.candidate;
         if (candidate.import_id) {
           this.dropImportCandidate(candidate);
           await Promise.all([this.loadMemories(), this.loadBoot()]);
         } else {
           await Promise.all([this.loadCandidates(), this.loadMemories(), this.loadBoot()]);
         }
-        this.notify(candidate.source === 'dream_delete' ? this.L('已移除', 'Removed') : this.L('记住了', 'Remembered'));
+        // 撞上一条手写记忆时候选被作废 (不改手写记忆、也不另存一份)，把原因告诉人。
+        if (settled && settled.status === 'discarded') this.notify(settled.decision_note || this.L('已有手写记忆，提议作废', 'Already in a handwritten memory; proposal dropped'));
+        else this.notify(candidate.source === 'dream_delete' ? this.L('已移除', 'Removed') : this.L('记住了', 'Remembered'));
       } catch (error) {
         this.notify(error.message);
       }

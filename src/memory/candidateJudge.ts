@@ -21,7 +21,7 @@ import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } f
 import { autoRewriteBlock, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
-import { approveCandidate, loadCandidateTarget } from "./candidateApproval";
+import { approveCandidate, COVERED_BY_HANDWRITTEN_REASON, loadCandidateTarget } from "./candidateApproval";
 import { reviewDreamOperation } from "./operationReview";
 import { isDecisionDayComplete, reviewDailyDecision } from "./dream/dailyDecisionReview";
 import { withDreamModelDeadline } from "./dream/modelCall";
@@ -239,10 +239,12 @@ export async function runCandidateJudge(
 
       if (decision === "approve") {
         const write = candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target });
-        await approveCandidate(env, namespace, candidate, tags, sourceMessageIds, "judge", write, {
+        const memoryId = await approveCandidate(env, namespace, candidate, tags, sourceMessageIds, "judge", write, {
           evidence: messages, deadlineAt: options.deadlineAt, replaces: target?.id
         });
-        approved += 1;
+        // 撞上手写记忆：候选已作废 (approveCandidate)，计入丢弃。
+        if (memoryId) approved += 1;
+        else discarded += 1;
       } else {
         const settled = await settlePendingCandidate(env.DB, candidate, { status: "discarded", note: decisionNote }).run();
         if (settled.meta.changes) discarded += 1;
@@ -305,6 +307,10 @@ export async function undoJudgeDecision(
   const decisionNote = `undo: ${candidate.decision_note}`;
 
   if (candidate.status === "discarded") {
+    // 因为撞上手写记忆作废的：撤回等于替它另存一份或去改那条手写记忆，自动决定不能这么做。
+    if (candidate.decision_note?.includes(COVERED_BY_HANDWRITTEN_REASON)) {
+      return { ok: false, httpStatus: 409, error: "这件事已经有一条手写记忆，撤回不了；要改请到记忆页手动改那条手写记忆" };
+    }
     if (candidate.source === "dream_delete" && candidate.target_memory_id) {
       const target = await env.DB.prepare("SELECT status FROM memories WHERE namespace = ? AND id = ?")
         .bind(namespace, candidate.target_memory_id)
@@ -330,6 +336,10 @@ export async function undoJudgeDecision(
       parseJsonArray(candidate.source_message_ids),
       "review"
     );
+    if (!memoryId) {
+      // 重审时撞上了手写记忆 (approveCandidate 只会作废 pending 的候选，这条保持原样)。
+      return { ok: false, httpStatus: 409, error: "这件事已经有一条手写记忆，撤回不了；要改请到记忆页手动改那条手写记忆" };
+    }
     const updated = await updateMemoryCandidateStatus(env.DB, {
       namespace,
       id: candidate.id,

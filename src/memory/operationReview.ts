@@ -8,14 +8,14 @@ import { classifyDreamOperation, CLEF_REVIEW_TIMEOUT_MS } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { DreamModelTimeoutError, withDreamModelDeadline } from "./dream/modelCall";
 import { parseOrigin } from "./provenance";
-import { isHandWrittenForTidying, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
+import { isHandWrittenMemory, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { DreamSpeakers } from "./speakers";
 
 const ACTION_SOURCES = { add: "dream_add", update: "dream_update", archive: "dream_delete" };
 
 function isWritableTarget(memory: MemoryRecord, revision: string): boolean {
   return memory.status === "active" && memory.version_status !== "superseded" && !memory.pinned &&
-    memory.updated_at === revision && !isHandWrittenForTidying(memory, { handSources: true }) &&
+    memory.updated_at === revision && !isHandWrittenMemory(memory) &&
     !isScopedDecisionRecord(memory);
 }
 
@@ -30,9 +30,12 @@ export async function keepOperationAsNewMemory(
 ): Promise<string> {
   const source = ACTION_SOURCES.add;
   const write = candidateApprovalWrite(env.DB, candidate, { source, target: null, note: input.note });
-  return approveCandidate(env, candidate.namespace, {
+  const memoryId = await approveCandidate(env, candidate.namespace, {
     ...candidate, source, fact_key: null, target_memory_id: null
   }, input.tags, input.sourceIds, input.reviewer, write, { mode: "save_new" });
+  // save_new 不走判重审查，不会撞上手写记忆被作废。
+  if (!memoryId) throw new Error("Keeping the proposal as a new memory wrote nothing.");
+  return memoryId;
 }
 
 export async function reviewDreamOperation(
@@ -87,10 +90,11 @@ export async function reviewDreamOperation(
     source, target, note: `${judgePrefix}Classified unfamiliar Dream operation as ${action} based on the cited messages.`
   });
   try {
-    await approveCandidate(env, namespace, {
+    const memoryId = await approveCandidate(env, namespace, {
       ...candidate, source, fact_key: null, target_memory_id: target?.id ?? null
     }, tags, sourceIds, "judge", write, { evidence: messages });
-    return "approved";
+    // 判成新增、撞上一条手写记忆：候选已作废 (approveCandidate)。
+    return memoryId ? "approved" : "discarded";
   } catch (error) {
     console.warn("candidate judge: classified operation write failed", { namespace, id, error });
     return hold("operation_write_failed", "failed");

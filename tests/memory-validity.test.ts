@@ -130,6 +130,7 @@ test("an approved candidate carries its validity window onto the memory", async 
       validFrom: "2026-11-18", validUntil: "2026-12-06"
     });
     const id = await approveCandidate(w.env, EVAL_NAMESPACE, candidate, [], []);
+    assert.ok(id);
     assert.deepEqual(await lifecycle(w.env, id), { valid_as_of: "2026-11-18", valid_until: "2026-12-06" });
   } finally {
     w.close();

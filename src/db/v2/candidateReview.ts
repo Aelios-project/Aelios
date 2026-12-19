@@ -4,9 +4,13 @@ import type { MemoryCandidateRow } from "./candidates";
 
 export interface CandidateApprovalWrite {
   guard: D1PreparedStatement;
+  /** 这次决定的 decision_note (complete 用它)。 */
+  note: string;
   checks?: D1PreparedStatement[];
   effects?: D1PreparedStatement[];
   complete(memoryId: string, reused?: boolean): D1PreparedStatement;
+  /** 不写记忆、把候选作废 (自动整理撞上手写记忆时)；memoryId 记下撞上的那条。和 guard 同批跑。 */
+  discard(note: string, memoryId: string): D1PreparedStatement;
 }
 
 function pendingSnapshot(candidate: MemoryCandidateRow) {
@@ -56,9 +60,11 @@ export function candidateApprovalWrite(
       target.version_status ?? null] : []));
   return {
     guard,
+    note: decision.note,
     complete: (memoryId, reused) => settlePendingCandidate(db, candidate, {
       source: decision.source, note: reused ? `reused: ${decision.note}` : decision.note,
       status: decision.status ?? "approved", memoryId
-    })
+    }),
+    discard: (note, memoryId) => settlePendingCandidate(db, candidate, { source: decision.source, note, status: "discarded", memoryId })
   };
 }

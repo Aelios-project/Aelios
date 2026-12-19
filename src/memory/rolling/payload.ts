@@ -3,7 +3,7 @@ import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { readStringArray } from "../../utils/parse";
 import { isScopedDecisionRecord } from "../currentState/store";
 import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
-import { isHandWrittenForTidying } from "../rewriteGuard";
+import { handWrittenSql, isHandWrittenMemory } from "../rewriteGuard";
 import { toMemoryApiRecord } from "../search";
 import type { RollingState } from "./state";
 import type { InboxMessage } from "./window";
@@ -91,7 +91,7 @@ export async function rollingRecallHits(
       version_status: memory.version_status ?? "current",
       relation: "seen_only",
       // 世界知识不能当白天整理的改写目标 (批准后类型会变成普通类型)；陌生操作仍带着它交给 Clef，只许归档。
-      protected: isHandWrittenForTidying(record) || isScopedDecisionRecord(record) || isWorldKnowledge(record),
+      protected: isHandWrittenMemory(record) || isScopedDecisionRecord(record) || isWorldKnowledge(record),
     }];
   }).slice(0, 8);
 }
@@ -112,11 +112,12 @@ export async function rollingExplicitWrites(
   const range = windowTimes(messages);
   if (!range) return [];
   const end = new Date(Date.parse(range.end) + 120_000).toISOString();
+  // 非世界知识按手写记忆的同一口径 (handWrittenSql：署名、亲手来源、explicit provenance 任一)，
+  // 记忆页新建 (manual)、只带署名的也算；世界知识照旧只取显式写入的 (搜网学到的)。
   const query = (world: boolean, limit: number) => env.DB.prepare(`SELECT id,type,content,provenance,source_message_ids FROM memories
-    WHERE namespace=? AND created_at>=? AND created_at<=?
-      AND status='active' AND json_valid(provenance)
-      AND json_extract(provenance,'$.creation_mode') IN ('agent_explicit','user_explicit')
-      AND ${world ? "type = ?" : "type <> ?"}
+    WHERE namespace=? AND created_at>=? AND created_at<=? AND status='active'
+      AND ${world ? `type = ? AND json_valid(provenance)
+      AND json_extract(provenance,'$.creation_mode') IN ('agent_explicit','user_explicit')` : `type <> ? AND ${handWrittenSql()}`}
     ORDER BY created_at DESC LIMIT ?`)
     .bind(namespace, range.start, end, WORLD_FACT_TYPE, limit)
     .all<{ id: string; type: string; content: string; provenance: string | null; source_message_ids: string | null }>();

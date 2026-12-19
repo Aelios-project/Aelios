@@ -9,7 +9,7 @@ import { candidateApprovalWrite, settlePendingCandidate } from "../../db/v2/cand
 import { approveCandidate, loadCandidateTarget } from "../../memory/candidateApproval";
 import { keepOperationAsNewMemory } from "../../memory/operationReview";
 import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, reviewedOrigin, UNCLASSIFIED_DREAM_SOURCE } from "../../memory/provenance";
-import { approveMonthlyMemoryReview } from "../../memory/monthlyReviewApproval";
+import { approveMonthlyMemoryReview, MonthlyReviewHandWrittenError } from "../../memory/monthlyReviewApproval";
 import { reviewDailyDecisionByHand } from "../../memory/dream/dailyDecisionReview";
 import { clampMemoryType } from "../../memory/canonicalTypes";
 import {
@@ -118,7 +118,8 @@ export async function handleMemoryCandidates(request: Request, env: Env): Promis
         const memoryId = await approveMonthlyMemoryReview(env, candidate);
         const updated = await getMemoryCandidateById(env.DB, { namespace, id });
         return json({ data: { candidate: updated ? toCandidateApiRecord(updated) : null, memory_id: memoryId } });
-      } catch {
+      } catch (error) {
+        if (error instanceof MonthlyReviewHandWrittenError) return openAiError(error.message, 409);
         return openAiError("The monthly suggestion or a source memory changed. Reload the review page.", 409);
       }
     }

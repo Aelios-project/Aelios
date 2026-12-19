@@ -12,6 +12,7 @@ import { clampMemoryType } from "./canonicalTypes";
 import { nameOnlyRule, speakerLabel } from "./speakers";
 import type { ExtractedMemory } from "./extract";
 import { normalizeValidityDate } from "./validity";
+import { handWrittenSql } from "./rewriteGuard";
 
 // Same budget as the digest call: a smaller extract cap truncated the candidate list (and any reasoning tokens) of a full batch.
 
@@ -134,11 +135,30 @@ function backgroundSection(background: DiaryBackground[]): string[] {
   ];
 }
 
+// 这批聊天期间亲手写下的记忆 (remember、记忆页新建、「记住：…」)。抽取器原先只看得到 fact_key，
+// remember 不带 key 时是 remember:<随机>，看不出写的是什么，同一件事会再抽一遍、进审核队列。
+const HAND_WRITTEN_CONTEXT_LIMIT = 20;
+const HAND_WRITTEN_CONTEXT_CHARS = 240;
+// 助手常在回完话之后才调 remember，窗口往后多看一点。
+const HAND_WRITTEN_CONTEXT_TAIL_MS = 120_000;
+
+function handWrittenSection(handWritten: string[]): string[] {
+  if (handWritten.length === 0) return [];
+  return [
+    "",
+    "Already written down by hand during this conversation (these are saved memories, not chat; do not extract the same fact again, even reworded; still extract anything they do not cover):",
+    "<written>",
+    ...handWritten.map(content => `- ${escapeChatTags(clipMiddle(content.replace(/\s+/g, " ").trim(), HAND_WRITTEN_CONTEXT_CHARS))}`),
+    "</written>"
+  ];
+}
+
 export function buildDreamExtractPrompt(
   messages: MessageRecord[],
   existingFactKeys: string[] = [],
   speakers: DreamSpeakers | null = null,
-  background: DiaryBackground[] = []
+  background: DiaryBackground[] = [],
+  handWritten: string[] = []
 ): string {
   const factKeySection = existingFactKeys.length > 0
     ? [
@@ -208,6 +228,7 @@ export function buildDreamExtractPrompt(
     "If nothing merits long-term memory, output:",
     JSON.stringify({ memories: [] }),
     ...backgroundSection(background),
+    ...handWrittenSection(handWritten),
     "",
     "Conversation:",
     formatTranscript(messages, speakers)
@@ -220,6 +241,7 @@ async function callDreamExtractModel(
   existingFactKeys: string[],
   speakers: DreamSpeakers | null,
   background: DiaryBackground[],
+  handWritten: string[],
   deadlineAt?: number,
   decisionInstructions?: string
 ): Promise<DreamExtractModelResult> {
@@ -230,7 +252,7 @@ async function callDreamExtractModel(
     model,
     messages: [
       { role: "system", content: "You are a strict JSON generator. Output valid JSON only." },
-      { role: "user", content: [decisionInstructions, buildDreamExtractPrompt(messages, existingFactKeys, speakers, background)].filter(Boolean).join("\n") }
+      { role: "user", content: [decisionInstructions, buildDreamExtractPrompt(messages, existingFactKeys, speakers, background, handWritten)].filter(Boolean).join("\n") }
     ],
     ...dreamOutputLimit(env, model),
     response_format: { type: "json_object" },
@@ -262,6 +284,25 @@ async function callDreamExtractModel(
   } catch (error) {
     console.error("dream extract: model failed", { model, error });
     return { memories: [], model, reason: error instanceof DreamModelTimeoutError ? "model_timeout" : "model_error" };
+  }
+}
+
+/** 这批消息时间范围内 (最晚一条之后再多 2 分钟) 写下的手写记忆正文，按写入顺序，最多 20 条。读失败就当没有。 */
+async function loadHandWrittenDuring(env: Env, namespace: string, messages: MessageRecord[]): Promise<string[]> {
+  const times = messages.map(message => Date.parse(message.created_at)).filter(Number.isFinite);
+  if (!times.length) return [];
+  try {
+    const rows = await env.DB.prepare(`SELECT content FROM memories
+      WHERE namespace=? AND status='active' AND ${handWrittenSql()}
+        AND julianday(created_at) >= julianday(?) AND julianday(created_at) <= julianday(?)
+      ORDER BY created_at, id LIMIT ?`)
+      .bind(namespace, new Date(Math.min(...times)).toISOString(),
+        new Date(Math.max(...times) + HAND_WRITTEN_CONTEXT_TAIL_MS).toISOString(), HAND_WRITTEN_CONTEXT_LIMIT)
+      .all<{ content: string }>();
+    return rows.results.map(row => row.content);
+  } catch (error) {
+    console.error("dream extract: failed to load hand-written memories", { namespace, error });
+    return [];
   }
 }
 
@@ -298,11 +339,12 @@ export async function extractDreamMemoriesFromMessages(
 ): Promise<DreamExtractModelResult> {
   const messages = input.messages.filter(message => message.namespace === input.namespace);
   if (!messages.length) return { memories: [] };
-  const [activeFactKeys, background] = await Promise.all([
+  const [activeFactKeys, background, handWritten] = await Promise.all([
     listActiveFactKeys(env.DB, { namespace: input.namespace }),
     input.dateLabel && input.diaryBackground !== false
       ? loadDiaryBackground(env, input.namespace, input.dateLabel)
-      : Promise.resolve([])
+      : Promise.resolve([]),
+    loadHandWrittenDuring(env, input.namespace, messages)
   ]);
   const existingFactKeys = input.extraFactKeys?.length
     ? [...new Set([...activeFactKeys, ...input.extraFactKeys])]
@@ -310,5 +352,5 @@ export async function extractDreamMemoriesFromMessages(
   const speakers = input.speakers !== undefined
     ? input.speakers
     : speakersForNamespace(await loadConfig(env), input.namespace);
-  return callDreamExtractModel(env, messages, existingFactKeys, speakers, background, input.deadlineAt, input.decisionInstructions);
+  return callDreamExtractModel(env, messages, existingFactKeys, speakers, background, handWritten, input.deadlineAt, input.decisionInstructions);
 }

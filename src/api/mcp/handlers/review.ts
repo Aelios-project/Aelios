@@ -135,6 +135,12 @@ export async function handleReviewTool(
         candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target: kind === "delete" ? target : null }),
         { mode: isClefReviewOn(env) ? "review" : "save_new" }
       );
+      if (!memoryId) {
+        // 撞上手写记忆：候选已作废，不改那条手写记忆、也不另存一份。
+        const updated = await getMemoryCandidateById(env.DB, { namespace, id });
+        return textToolResult({ data: { id, status: "discarded", memory_id: null,
+          covered_by: updated?.target_memory_id ?? null, note: updated?.decision_note ?? null } });
+      }
       return textToolResult({ data: { id, status: "approved", memory_id: memoryId } });
     } catch (error) {
       return toolError(error instanceof Error ? error.message : "memory_review failed");

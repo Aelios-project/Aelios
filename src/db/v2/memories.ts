@@ -147,13 +147,15 @@ export async function listActiveFactKeys(
 
 // =====================================================================
 // LMC-5 E 轴署名 (0011)。
-// authored_by / response_tendency 只许"亲手"来源写：mcp (旦九的手)、manual、api。
-// 蒸馏链 (dream/judge/extract/review/supersede 默认值等) 不能给记忆署名，但可以改写亲笔记忆；
-// 改写时署名和响应倾向沿用旧条，亲笔加成跟着走。(原先的"亲笔不许蒸馏链改写"保护已拆掉：
-// 审核时批不进去、只能逐条丢弃，太麻烦。)
+// authored_by / response_tendency 只许"亲手"来源写：mcp (旦九的手)、manual、api、remember_now。
+// 蒸馏链 (dream/judge/extract/review/supersede 默认值等) 不能给记忆署名。人手动改写亲笔记忆时
+// 署名和响应倾向沿用旧条，亲笔加成跟着走。自动整理不改手写记忆 (memory/rewriteGuard.ts 的 isHandWrittenMemory)：
+// 撞上了就作废提议，不挂起等人批。
 // =====================================================================
 
-const HAND_AUTHOR_SOURCES = new Set(["mcp", "manual", "api", "remember_now"]);
+/** 亲手写的来源：mcp (remember / memory_upsert / memory_create)、manual (管理页新建)、api (客户端自填)、remember_now (「记住：…」原话)。 */
+export const HAND_AUTHOR_SOURCE_LIST = ["mcp", "manual", "api", "remember_now"] as const;
+const HAND_AUTHOR_SOURCES = new Set<string>(HAND_AUTHOR_SOURCE_LIST);
 
 export function isHandAuthorSource(source: string | null | undefined): boolean {
   return typeof source === "string" && HAND_AUTHOR_SOURCES.has(source);
