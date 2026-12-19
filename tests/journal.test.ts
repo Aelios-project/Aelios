@@ -5,6 +5,7 @@ import { beforeEach, test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { ADMIN_APP_SCRIPT, ADMIN_HTML } from "../src/api/admin/ui";
 import { JOURNAL_CONTENT_MAX, writeJournalEntry } from "../src/db/v2";
+import { addDaysToDateLabel } from "../src/memory/dreamDates";
 import { invalidateSettingsCache } from "../src/gateway/config";
 import worker from "../src/index";
 import { maxEntryChars, parseMemoryImport } from "../src/memory/transfer/memoryText";
@@ -76,7 +77,7 @@ test("the journal tool is listed with its actions and a destructive annotation, 
   assert.match((await rpc("initialize")).instructions, /use journal\./);
 });
 
-test("write stores today's entry as written by the model; date back-dates it; the future is refused", async () => {
+test("write stores today's entry as written by the model; date back-dates it; later than tomorrow is refused", async () => {
   const written = await data({ action: "write", content: "今天和咲咲一起整理了书架。\n\n第二段也留着。" });
   assert.equal(written.created, true);
   assert.equal(written.entry_date, today());
@@ -89,10 +90,13 @@ test("write stores today's entry as written by the model; date back-dates it; th
 
   const back = await data({ action: "write", content: "补记：昨天下了雨。", date: daysAgo(1) });
   assert.equal(back.entry_date, daysAgo(1));
-  assert.match(await errorText({ action: "write", content: "明天的事", date: daysAgo(-2) }), /must not be later than today/);
+  // Tomorrow is allowed: a client further east may already be on its own today.
+  assert.equal((await data({ action: "write", content: "东边已经是明天了。", date: daysAgo(-1) })).entry_date, daysAgo(-1));
+  assert.equal(await errorText({ action: "write", content: "后天的事", date: daysAgo(-2) }),
+    `date must not be later than ${daysAgo(-1)} (today is ${today()} in UTC, the memory's time zone)`);
   assert.equal(await errorText({ action: "write", content: "x", date: "2026-02-30" }), "date must be YYYY-MM-DD");
   assert.equal(await errorText({ action: "write", content: "  " }), "content is required");
-  assert.equal(rows().length, 2);
+  assert.equal(rows().length, 3);
 });
 
 test("an entry over 8000 characters is refused with the limit; 8000 fits; nothing is truncated", async () => {
@@ -279,9 +283,9 @@ test("export carries the journal in md and jsonl, and importing jsonl restores i
   const md = await rest("/v1/memories/export?format=md&namespace=default");
   assert.equal(md.headers.get("x-aelios-journal"), "2");
   assert.match(md.text, /手记 2 条/);
-  assert.match(md.text, /## 手记 journal\n\n- 2025-11-30 补记的那天。\n- 2025-12-01 第一段。\n {2}第二段 \\#不是标签。/);
+  assert.match(md.text, /## 手记 journal\n\n> 手记里段落之间的空行.*\n\n- 2025-11-30 补记的那天。\n- 2025-12-01 第一段。\n {2}\\\n {2}第二段 \\#不是标签。/);
   const fromMd = parseMemoryImport(md.text).entries.filter((e) => e.kind === "journal");
-  assert.deepEqual(fromMd.map((e) => [e.date, e.content]), [["2025-11-30", "补记的那天。"], ["2025-12-01", "第一段。\n第二段 #不是标签。"]]);
+  assert.deepEqual(fromMd.map((e) => [e.date, e.content]), [["2025-11-30", "补记的那天。"], ["2025-12-01", "第一段。\n\n第二段 #不是标签。"]]);
 
   const jsonl = await rest("/v1/memories/export?format=jsonl&namespace=default");
   const lines = jsonl.text.trim().split("\n").map((line) => JSON.parse(line));
@@ -349,6 +353,163 @@ test("the admin panel lists, searches by words and dates, pages and deletes one 
     ["GET", `/v1/journal?limit=50&offset=0&q=${encodeURIComponent("樱花 咲咲")}&from=2026-09-01&to=2026-10-01&namespace=default`],
     ["DELETE", "/v1/journal/j1?namespace=default"]
   ]);
+  // Deleting one moved the next page one place forward, so "load more" misses nothing.
+  assert.equal(app.journalNextOffset, 49);
+  // Words typed but not searched yet: "load more" keeps to the last search, and the next page skips rows it already has.
+  app.journalQuery = "没提交的词";
+  app.journalFrom = "";
+  calls.length = 0;
+  app.request = async (path: string) => {
+    calls.push(["GET", path]);
+    return { data: [entry("j2"), entry("j4")], paging: { limit: 50, has_more: false, next_offset: null } };
+  };
+  await app.loadJournal(true);
+  assert.deepEqual(calls, [["GET", `/v1/journal?limit=50&offset=49&q=${encodeURIComponent("樱花 咲咲")}&from=2026-09-01&to=2026-10-01&namespace=default`]]);
+  assert.deepEqual(app.journalItems.map((e: any) => e.id), ["j2", "j4"]);
+  assert.equal(app.journalNextOffset, null);
   assert.match(ADMIN_HTML, /x-for="item in journalItems"/);
   assert.match(ADMIN_HTML, /removeJournalEntry\(item\)/);
+});
+
+test("the day limit follows the memory's time zone: tomorrow there is fine, the day after is refused and says which zone", async () => {
+  env.DREAM_TIME_ZONE = "Pacific/Kiritimati"; // UTC+14
+  const zoneToday = formatDateLabel(new Date(), "Pacific/Kiritimati");
+  assert.equal((await data({ action: "write", content: "今天。" })).entry_date, zoneToday);
+  const tomorrow = addDaysToDateLabel(zoneToday, 1, "Pacific/Kiritimati");
+  assert.equal((await data({ action: "write", content: "明天。", date: tomorrow })).entry_date, tomorrow);
+  const after = addDaysToDateLabel(zoneToday, 2, "Pacific/Kiritimati");
+  assert.equal(await errorText({ action: "write", content: "后天。", date: after }),
+    `date must not be later than ${tomorrow} (today is ${zoneToday} in Pacific/Kiritimati, the memory's time zone)`);
+  const rest400 = await rest("/v1/journal", { method: "POST", body: { content: "后天。", date: after } });
+  assert.equal(rest400.status, 400);
+  assert.match(rest400.body.error.message, /in Pacific\/Kiritimati/);
+});
+
+test("the limit counts code points: 8000 emoji fit, 8001 do not, and a very long write still names the 8000 limit", async () => {
+  const emoji = "😀";
+  assert.equal((await data({ action: "write", content: emoji.repeat(8000) })).size, 8000);
+  assert.equal(await errorText({ action: "write", content: emoji.repeat(8001) }),
+    "Entry is too long (8001 characters); one entry holds at most 8000. Split it into several entries");
+  // Past the rough UTF-16 check that runs before cleaning: the same sentence, not "UTF-16 units".
+  assert.equal(await errorText({ action: "write", content: "字".repeat(16001) }),
+    "Entry is too long (16001 characters); one entry holds at most 8000. Split it into several entries");
+  assert.equal((await rest("/v1/journal", { method: "POST", body: { content: emoji.repeat(8000) } })).status, 201);
+  assert.equal((await rest("/v1/journal", { method: "POST", body: { content: emoji.repeat(8001) } })).status, 400);
+  assert.equal(rows().length, 2);
+});
+
+test("two writes with one client_key at the same moment keep one entry and one index row", async () => {
+  const [a, b] = await Promise.all([
+    data({ action: "write", content: "同时写的。", client_key: "race" }),
+    data({ action: "write", content: "同时写的。", client_key: "race" })
+  ]);
+  assert.equal(a.id, b.id);
+  assert.deepEqual([a.created, b.created].sort(), [false, true]);
+  assert.equal(rows().length, 1);
+  assert.equal((sqlite.prepare("SELECT count(*) AS n FROM journal_fts").get() as any).n, 1);
+});
+
+test("a write that stores nothing without a client_key is an error, never a made-up entry", async () => {
+  const statement = () => ({ bind() { return statement(); }, async first() { return null; } });
+  const db = { prepare: statement, async batch() { return [{ meta: { changes: 0 } }, { meta: { changes: 0 } }]; } };
+  await assert.rejects(writeJournalEntry(db as any, { namespace: "default", content: "x", entryDate: "2026-01-01", source: "mcp" }),
+    /the entry was not written/);
+  await assert.rejects(writeJournalEntry(db as any, { namespace: "default", content: "x", entryDate: "2026-01-01", source: "mcp", clientKey: "k" }),
+    /the entry was not written/);
+});
+
+test("search pages with offset like list", async () => {
+  for (let i = 1; i <= 5; i += 1) await data({ action: "write", content: `第${i}次看到萤火虫。`, date: daysAgo(10 - i) });
+  const first = await call({ action: "search", query: "萤火虫", limit: 2 });
+  assert.deepEqual(first.data.map((e: any) => e.content), ["第5次看到萤火虫。", "第4次看到萤火虫。"]);
+  assert.deepEqual(first.paging, { limit: 2, has_more: true, next_offset: 2 });
+  const second = await call({ action: "search", query: "萤火虫", limit: 2, offset: first.paging.next_offset });
+  assert.deepEqual(second.data.map((e: any) => e.content), ["第3次看到萤火虫。", "第2次看到萤火虫。"]);
+  const last = await call({ action: "search", query: "萤火虫", limit: 2, offset: 4 });
+  assert.deepEqual(last.data.map((e: any) => e.content), ["第1次看到萤火虫。"]);
+  assert.deepEqual(last.paging, { limit: 2, has_more: false, next_offset: null });
+  const rested = await rest(`/v1/journal?q=${encodeURIComponent("萤火虫")}&limit=2&offset=2`);
+  assert.deepEqual(rested.body.data.map((e: any) => e.content), ["第3次看到萤火虫。", "第2次看到萤火虫。"]);
+});
+
+test("REST with a key bound to one space stays in it; a malformed id is a 400, not a crash", async () => {
+  const written = await rest("/v1/journal?namespace=wangshu", { method: "POST", key: "mcp-key", body: { content: "绑定钥匙写的。", namespace: "wangshu" } });
+  assert.equal(written.status, 201);
+  assert.equal(written.body.data.namespace, "default");
+  assert.equal(rows("wangshu").length, 0);
+  const other = await rest("/v1/journal?namespace=wangshu", { method: "POST", body: { content: "望舒的。" } });
+  assert.deepEqual((await rest("/v1/journal?namespace=wangshu", { key: "mcp-key" })).body.data.map((e: any) => e.content), ["绑定钥匙写的。"]);
+  assert.equal((await rest(`/v1/journal/${other.body.data.id}?namespace=wangshu`, { key: "mcp-key" })).status, 404);
+  assert.equal((await rest(`/v1/journal/${other.body.data.id}?namespace=wangshu`, { method: "DELETE", key: "mcp-key" })).status, 404);
+  assert.equal(rows("wangshu").length, 1);
+  const bad = await rest("/v1/journal/%E0%A4%A");
+  assert.equal(bad.status, 400);
+  assert.equal((await rest("/v1/journal/%E0%A4%A", { method: "DELETE" })).status, 400);
+});
+
+test("md keeps the blank lines between paragraphs; importing it back adds nothing, and into an empty space it is word for word", async () => {
+  const contents = ["第一段。\n\n第二段 #不是标签。\n\n\n第三段，前面两行空行。", "只有一段。", "反斜杠单独一行：\n\\\n\n\\\\\n结尾"];
+  for (const [i, content] of contents.entries()) {
+    await writeJournalEntry(env.DB, { namespace: "default", content, entryDate: `2025-12-0${i + 1}`, source: "mcp",
+      createdAt: `2025-12-0${i + 1}T09:30:00.000Z` });
+  }
+  const md = await rest("/v1/memories/export?format=md&namespace=default");
+  assert.match(md.text, /- 2025-12-01 第一段。\n {2}\\\n {2}第二段 \\#不是标签。\n {2}\\\n {2}\\\n {2}第三段/);
+  const entries = parseMemoryImport(md.text).entries.filter((e) => e.kind === "journal");
+  assert.deepEqual(entries.map((e) => e.content), contents);
+
+  const back = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "md-back", mode: "direct", entries } });
+  assert.equal(back.body.data.counts.duplicate, 3);
+  assert.equal(rows().length, 3);
+
+  const fresh = await rest("/v1/import/entries?namespace=fresh", { method: "POST", body: { fingerprint: "md-fresh", mode: "direct", entries } });
+  assert.equal(fresh.body.data.counts.journal, 3);
+  assert.deepEqual(rows("fresh").map((r) => [r.entry_date, r.content]), contents.map((c, i) => [`2025-12-0${i + 1}`, c]));
+});
+
+test("an older md that merged the blank lines, or lost the line indents, is still recognised as already there", async () => {
+  await writeJournalEntry(env.DB, { namespace: "default", content: "第一段。\n\n  第二段。  ", entryDate: "2025-12-01", source: "mcp" });
+  const old = "## 手记 journal\n\n- 2025-12-01 第一段。\n  第二段。\n- 2025-12-02 另一天的新条目。\n";
+  const entries = parseMemoryImport(old).entries;
+  const result = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "old-md", mode: "direct", entries } });
+  assert.equal(result.body.data.counts.duplicate, 1);
+  assert.equal(result.body.data.counts.journal, 1);
+  assert.equal(rows().length, 2);
+});
+
+test("journal import: dates that do not exist are skipped with a warning before importing; future dates are let through", async () => {
+  const future = addDaysToDateLabel(today(), 30, "UTC");
+  const jsonl = [
+    JSON.stringify({ kind: "aelios_export", version: 1 }),
+    JSON.stringify({ kind: "journal", content: "二月没有三十一号。", entry_date: "2026-02-31", created_at: "2026-03-01T00:00:00.000Z" }),
+    JSON.stringify({ kind: "journal", content: "备份里一条未来的。", entry_date: future, created_at: "2026-03-01T00:00:00.000Z" })
+  ].join("\n");
+  const parsed = parseMemoryImport(jsonl);
+  assert.deepEqual(parsed.entries.map((e) => e.content), ["备份里一条未来的。"]);
+  assert.equal(parsed.skipped, 1);
+  assert.match(parsed.warnings.join("\n"), /手记的日期 2026-02-31 不存在/);
+  const md = parseMemoryImport("## 手记 journal\n\n- 2026-02-31 不存在的日子。\n- 2026-02-28 存在的日子。\n");
+  assert.deepEqual(md.entries.map((e) => e.date), ["2026-02-28"]);
+  assert.match(md.warnings.join("\n"), /2026-02-31 不存在/);
+
+  const result = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "future", mode: "direct", entries: parsed.entries } });
+  assert.equal(result.body.data.counts.journal, 1);
+  assert.equal(rows()[0].entry_date, future);
+  // Sent straight to the endpoint, a journal entry with an impossible date is refused as invalid.
+  const bad = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "bad", mode: "direct",
+    entries: [{ kind: "journal", content: "x", date: "2026-02-31", tags: [] }] } });
+  assert.equal(bad.status, 400);
+});
+
+test("import limits count code points per kind: a 5000-character journal entry passes, a 4001-character memory does not", async () => {
+  const send = (entries: any[]) => rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "limits", mode: "direct", entries } });
+  const ok = await send([{ kind: "journal", content: "字".repeat(5000), date: "2025-12-01", tags: [] },
+    { kind: "journal", content: "😀".repeat(7000), date: "2025-12-02", tags: [] }]);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.data.counts.journal, 2);
+  const tooLong = await send([{ kind: "memory", content: "字".repeat(4001), tags: [] }]);
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.body.error.message, /entries\[0\] is not a valid entry/);
+  // A memory of 4000 emoji is 8000 UTF-16 units but 4000 characters: it is let through.
+  assert.equal((await send([{ kind: "memory", content: "😀".repeat(4000), tags: [] }])).status, 200);
 });

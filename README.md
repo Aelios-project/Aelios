@@ -235,7 +235,7 @@ You have access to my Aelios memory connector for long-term memory. Call wake_up
 ```
 
 - **Direct-chat clients** Chats in the official Claude app skip the gateway, so `log_conversation` hands the transcript to Aelios for daytime/nightly Dream and journals. Gateway clients record automatically and skip `log_conversation`.
-- **Tool sets** Twelve everyday tools are listed by default. Append `&tools=all` to include maintenance tools (`memory_get` and `memory_export`).
+- **Tool sets** Thirteen everyday tools are listed by default. Append `&tools=all` to include maintenance tools (`memory_get` and `memory_export`).
 
 ### Magpie gateway plugin
 

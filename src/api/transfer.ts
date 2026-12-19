@@ -17,6 +17,7 @@ import { getMemoryById } from "../db/memories";
 import {
   countImportCandidates,
   getImportBatch,
+  isJournalDate,
   type ImportCandidateFilter,
   listImportBatches,
   listImportCandidateIds,
@@ -69,9 +70,12 @@ export function sanitizeImportEntry(value: unknown): ImportEntry | null {
   if (!isRecord(value)) return null;
   const content = typeof value.content === "string" ? value.content.trim() : "";
   const kind = value.kind === "precious" ? "precious" : value.kind === "journal" ? "journal" : "memory";
-  if (!content || content.length > maxEntryChars(kind)) return null;
+  // 按码点数，和解析、写入时的上限一个口径。
+  if (!content || Array.from(content).length > maxEntryChars(kind)) return null;
   const type = typeof value.type === "string" ? mapTypeName(value.type) : null;
   const date = typeof value.date === "string" && DAY_RE.test(value.date) ? value.date : null;
+  // 手记的日期要是日历上真有的一天；预览时已经跳过并说明了，这里只挡直接调接口送来的。
+  if (kind === "journal" && date !== null && !isJournalDate(date)) return null;
   let createdAt: string | null = null;
   if (typeof value.createdAt === "string" && value.createdAt) {
     const parsed = new Date(value.createdAt);

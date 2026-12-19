@@ -102,6 +102,8 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
     journalFrom: '',
     journalTo: '',
     journalNextOffset: null,
+    // 上一次成功列出时用的搜索词和日期：「加载更多」接着它翻，不拿输入框里还没提交的条件接旧的 offset。
+    journalApplied: { q: '', from: '', to: '' },
     journalLoading: false,
 
     diaryDailies: [],

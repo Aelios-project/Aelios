@@ -1,4 +1,4 @@
-import { JOURNAL_CONTENT_MAX } from "../../db/v2/journal";
+import { isJournalDate, JOURNAL_CONTENT_MAX } from "../../db/v2/journal";
 import { CANONICAL_MEMORY_TYPES, type CanonicalMemoryType } from "../canonicalTypes";
 
 // 记忆的文字格式：导出成人能看、能直接改的 md (和字段齐全的 jsonl)，以及把这两种、
@@ -144,6 +144,32 @@ function escapeContent(content: string): string {
   return /^[[【\\|｜:：,，、—–-]/.test(escaped) || DATE_HEAD_RE.test(escaped) ? `\\${escaped}` : escaped;
 }
 
+// 手记多半是几段话，段落间的空行要能往返：md 里条目内不能有空行 (会把条目断开)，所以手记一节里
+// 空行写成只有一个 \ 的续行，本来就只有反斜杠的一行再多垫一个 \。第一行不动 (它前面有日期，另有垫 \ 的规矩)。
+// 只用于「## 手记」这一节；普通记忆和珍贵的写法不变。
+const BACKSLASH_LINE = /^\\+$/;
+
+function escapeJournalContent(content: string): string {
+  const escaped = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(/`/g, "\\`")
+    .replace(/(^|\s)#/g, "$1\\#")
+    .split("\n")
+    .map((line, index) => {
+      if (index === 0) return line;
+      if (!line.trim()) return "\\";
+      return BACKSLASH_LINE.test(line.trim()) ? `\\${line.trim()}` : line;
+    })
+    .join("\n  ");
+  return /^[[【\\|｜:：,，、—–-]/.test(escaped) || DATE_HEAD_RE.test(escaped) ? `\\${escaped}` : escaped;
+}
+
+/** 手记一节里读回来的续行：只有反斜杠的一行去掉一个 \ (只剩一个的就是空行)。 */
+function unescapeJournalLines(lines: string[]): string[] {
+  return lines.map((line, index) => (index > 0 && BACKSLASH_LINE.test(line) ? line.slice(1) : line));
+}
+
 function formatTag(tag: string): string | null {
   const clean = tag.trim().replace(/\s+/g, "_").replace(/[#`]/g, "");
   return clean ? `#${clean}` : null;
@@ -239,12 +265,12 @@ export function formatMemoriesMarkdown(input: {
     }
   }
 
-  // 手记：开头的日期是 entry_date。md 里段落之间的空行会并掉，要原样留着请导 jsonl。
+  // 手记：开头的日期是 entry_date；段落间的空行写成只有 \ 的续行 (escapeJournalContent)。
   if (journal.length > 0) {
-    lines.push("", "## 手记 journal", "");
+    lines.push("", "## 手记 journal", "", "> 手记里段落之间的空行写成只有一个 \\ 的一行，导回去会还原成空行。", "");
     const rows = [...journal].sort((a, b) =>
       a.entry_date.localeCompare(b.entry_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-    for (const item of rows) lines.push(formatEntryLine({ date: item.entry_date, content: item.content }));
+    for (const item of rows) lines.push(`- ${item.entry_date} ${escapeJournalContent(item.content)}`);
   }
 
   return `${lines.join("\n")}\n`;
@@ -389,10 +415,16 @@ function parseMarkdown(text: string): ParsedImport {
 
   const flush = () => {
     if (!current) return;
-    const parsed = parseEntryText(current.join("\n"));
+    const parsed = parseEntryText((sectionKind === "journal" ? unescapeJournalLines(current) : current).join("\n"));
     current = null;
     if (!parsed.content) {
       skipped += 1;
+      return;
+    }
+    const dateWarning = sectionKind === "journal" ? journalDateWarning(parsed.date, parsed.content) : null;
+    if (dateWarning) {
+      skipped += 1;
+      warnings.push(dateWarning);
       return;
     }
     const limit = maxEntryChars(sectionKind);
@@ -560,6 +592,15 @@ function collectJsonItems(value: unknown): unknown[] {
   return [];
 }
 
+/**
+ * 手记的日期要是日历上真有的一天 (2026-02-31 这种在预览时就跳过并说明，不等写入时失败)。
+ * 晚于今天的日期是放行的：恢复备份、跨时区都会遇到，这是有意的 (只有 journal 工具和 REST 写入才卡「最晚明天」)。
+ */
+function journalDateWarning(date: string | null, content: string): string | null {
+  if (date === null || isJournalDate(date)) return null;
+  return `有一条手记的日期 ${date} 不存在，跳过了：「${Array.from(content).slice(0, 30).join("")}…」`;
+}
+
 function parseJsonItems(items: unknown[], format: ImportTextFormat): ParsedImport {
   const entries: ImportEntry[] = [];
   const warnings: string[] = [];
@@ -579,6 +620,12 @@ function parseJsonItems(items: unknown[], format: ImportTextFormat): ParsedImpor
     if (Array.from(entry.content).length > limit) {
       skipped += 1;
       warnings.push(`有一条超过 ${limit} 字，跳过了：「${Array.from(entry.content).slice(0, 30).join("")}…」`);
+      continue;
+    }
+    const dateWarning = entry.kind === "journal" ? journalDateWarning(entry.date, entry.content) : null;
+    if (dateWarning) {
+      skipped += 1;
+      warnings.push(dateWarning);
       continue;
     }
     entries.push(entry);

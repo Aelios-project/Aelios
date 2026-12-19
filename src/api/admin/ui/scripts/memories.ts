@@ -866,24 +866,32 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         this.notify(error.message);
       }
     },
-    journalPath(offset) {
+    journalPath(offset, filter) {
       const params = ['limit=50', 'offset=' + offset];
-      const query = this.journalQuery.trim();
-      if (query) params.push('q=' + encodeURIComponent(query));
-      if (this.journalFrom) params.push('from=' + encodeURIComponent(this.journalFrom));
-      if (this.journalTo) params.push('to=' + encodeURIComponent(this.journalTo));
+      if (filter.q) params.push('q=' + encodeURIComponent(filter.q));
+      if (filter.from) params.push('from=' + encodeURIComponent(filter.from));
+      if (filter.to) params.push('to=' + encodeURIComponent(filter.to));
       return this.withNamespace('/v1/journal?' + params.join('&'));
     },
-    // more 为 true 时接着上一页往下翻；否则按现在的搜索词和日期从头列。
+    // more 为 true 时用上一次成功列出的条件接着往下翻；否则按输入框里现在的搜索词和日期从头列。
     async loadJournal(more) {
       const revision = this.spaceRevision;
+      const filter = more ? this.journalApplied : { q: this.journalQuery.trim(), from: this.journalFrom, to: this.journalTo };
       const offset = more ? this.journalNextOffset || 0 : 0;
       this.journalLoading = true;
       try {
-        const data = await this.request(this.journalPath(offset));
+        const data = await this.request(this.journalPath(offset, filter));
         if (revision !== this.spaceRevision) return;
         const rows = data.data || [];
-        this.journalItems = more ? this.journalItems.concat(rows) : rows;
+        if (more) {
+          // 翻页期间别处新写了一条，下一页会重出上一页最后一条：按 id 去掉已有的。
+          const seen = {};
+          this.journalItems.forEach(function(entry) { seen[entry.id] = true; });
+          this.journalItems = this.journalItems.concat(rows.filter(function(entry) { return !seen[entry.id]; }));
+        } else {
+          this.journalItems = rows;
+          this.journalApplied = filter;
+        }
         this.journalNextOffset = data.paging && data.paging.has_more ? data.paging.next_offset : null;
         this.journalLoaded = true;
       } catch (error) {
@@ -904,6 +912,8 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       try {
         await this.request(this.withNamespace('/v1/journal/' + encodeURIComponent(item.id)), { method: 'DELETE' });
         this.journalItems = this.journalItems.filter(function(entry) { return entry.id !== item.id; });
+        // 删掉的那条原本占着一个位置，下一页要往前挪一位，不然会漏掉一条。
+        if (this.journalNextOffset !== null) this.journalNextOffset = Math.max(0, this.journalNextOffset - 1);
         this.notify(this.L('这条手记已删除', 'Journal entry deleted'));
       } catch (error) {
         this.notify(error.message);

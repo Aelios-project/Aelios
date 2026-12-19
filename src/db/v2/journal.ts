@@ -51,14 +51,17 @@ export function isJournalDate(value: unknown): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** 超长时给对方的话：一律说明上限、请拆开。MCP 写入的粗略长度检查也用这一句。 */
+export function journalTooLong(size: number): JournalError {
+  return new JournalError(
+    `Entry is too long (${size} characters); one entry holds at most ${JOURNAL_CONTENT_MAX}. Split it into several entries`
+  );
+}
+
 function checkContent(content: string): void {
   if (!content.trim()) throw new JournalError("content is required");
   const size = charCount(content);
-  if (size > JOURNAL_CONTENT_MAX) {
-    throw new JournalError(
-      `Entry is too long (${size} characters); one entry holds at most ${JOURNAL_CONTENT_MAX}. Split it into several entries`
-    );
-  }
+  if (size > JOURNAL_CONTENT_MAX) throw journalTooLong(size);
 }
 
 async function getByClientKey(db: D1Database, namespace: string, clientKey: string): Promise<JournalEntryRow | null> {
@@ -107,7 +110,7 @@ export async function writeJournalEntry(
   const scope = await sha256Hex(input.namespace);
   // 正文和倒排放在同一批 (D1 的 batch 是一个事务)。OR IGNORE：同一个 client_key 同时写两次，
   // 后一次什么都不写，下面按键找回先写成的那条；倒排那句也就找不到这次的 id，不会多写。
-  await db.batch([
+  const [inserted] = await db.batch([
     db
       .prepare(
         `INSERT OR IGNORE INTO journal_entries (id, namespace, content, entry_date, source, client_key, created_at)
@@ -119,9 +122,14 @@ export async function writeJournalEntry(
       .bind(scope, bigrams(normalized(entry.content)), entry.id)
   ]);
 
+  const changes = inserted?.meta?.changes ?? 0;
   if (clientKey) {
     const kept = await getByClientKey(db, input.namespace, clientKey);
     if (kept && kept.id !== entry.id) return { entry: kept, created: false };
+    if (!kept) throw new Error("journal: the entry was not written");
+  } else if (changes === 0) {
+    // OR IGNORE 只为同一个 client_key 并发写入而设；没带键时什么都没写进去就是出错了，不能当成写好了。
+    throw new Error("journal: the entry was not written");
   }
   return { entry, created: true };
 }

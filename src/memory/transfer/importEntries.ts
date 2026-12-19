@@ -5,7 +5,9 @@
 //   跟库里一字不差的跳过；跟库里某条很像的不硬写，排进审核页「导入的」等人定；其余新建。
 // - review：全部排进审核页「导入的」，一条条过。
 // 「珍贵」的条目两种做法都直接收进珍贵 (那是人亲手标的，不过审核)，一字不差的跳过。
-// 「手记」的条目也一样，原样收回手记 (entry_date、created_at 用原来的)，同一天一字不差的跳过。
+// 「手记」的条目也一样，原样收回手记 (entry_date、created_at 用原来的)。同一天、正文只差空白的算已有，跳过：
+// 旧的 md 导出把段落间空行并掉了，md 续行的首尾空白也留不住，这样导回同一空间也不会多出一份。
+// 手记日期晚于今天也照收 (恢复备份、跨时区都会遇到)，这是有意的；日历上不存在的日期在解析时就跳过了。
 //
 // 导入的记忆 created_at 用原来的日期，updated_at 是现在：过期按 updated_at 算，不能一导进来就过期。
 
@@ -150,17 +152,22 @@ async function findExactPrecious(env: Env, namespace: string, contents: string[]
   return found;
 }
 
-/** 手记里已有的 (同一天、一字不差)，键是 `日期\n正文`。 */
-async function findExactJournal(env: Env, namespace: string, contents: string[]): Promise<Set<string>> {
+/** 手记判重的键：日期加上空白归一化后的正文 (所有连续空白，含换行和空行，并成一个空格)。 */
+export function journalDedupKey(entryDate: string, content: string): string {
+  return `${entryDate}\n${content.replace(/\s+/g, " ").trim()}`;
+}
+
+/** 这几天里手记已有的条目，按 journalDedupKey 收。 */
+async function findJournalKeys(env: Env, namespace: string, dates: string[]): Promise<Set<string>> {
   const found = new Set<string>();
-  const unique = [...new Set(contents)];
+  const unique = [...new Set(dates)];
   for (let index = 0; index < unique.length; index += 80) {
     const batch = unique.slice(index, index + 80);
     const result = await env.DB
-      .prepare(`SELECT entry_date, content FROM journal_entries WHERE namespace = ? AND content IN (${batch.map(() => "?").join(", ")})`)
+      .prepare(`SELECT entry_date, content FROM journal_entries WHERE namespace = ? AND entry_date IN (${batch.map(() => "?").join(", ")})`)
       .bind(namespace, ...batch)
       .all<{ entry_date: string; content: string }>();
-    for (const row of result.results ?? []) found.add(`${row.entry_date}\n${row.content}`);
+    for (const row of result.results ?? []) found.add(journalDedupKey(row.entry_date, row.content));
   }
   return found;
 }
@@ -199,6 +206,11 @@ export async function importMemoryEntries(
   const preciousEntries = entries.filter((entry) => entry.kind === "precious");
   const journalEntries = entries.filter((entry) => entry.kind === "journal");
   const timeZone = readDreamTimeZoneFromEnv(env);
+  // 手记记的是哪天：条目自己的日期，没有就按写下的时间 (或现在) 在 Dream 时区算。
+  const journalDate = (entry: ImportEntry) => {
+    const createdAt = entryCreatedAt(entry);
+    return entry.date ?? formatDateLabel(createdAt ? new Date(createdAt) : new Date(), timeZone);
+  };
 
   const [exact, { byKey, worldKeys }, exactPrecious, pending, exactJournal] = await Promise.all([
     findExactActive(env, input.namespace, memoryEntries.map((entry) => entry.content)),
@@ -206,7 +218,7 @@ export async function importMemoryEntries(
     findExactPrecious(env, input.namespace, preciousEntries.map((entry) => entry.content)),
     findPendingImported(env, input.namespace, memoryEntries.map((entry) => entry.content)),
     journalEntries.length > 0
-      ? findExactJournal(env, input.namespace, journalEntries.map((entry) => entry.content))
+      ? findJournalKeys(env, input.namespace, journalEntries.map(journalDate))
       : Promise.resolve(new Set<string>())
   ]);
 
@@ -237,8 +249,8 @@ export async function importMemoryEntries(
       }
 
       if (entry.kind === "journal") {
-        const entryDate = entry.date ?? formatDateLabel(createdAt ? new Date(createdAt) : new Date(), timeZone);
-        const key = `${entryDate}\n${entry.content}`;
+        const entryDate = journalDate(entry);
+        const key = journalDedupKey(entryDate, entry.content);
         if (exactJournal.has(key)) {
           push({ index, action: "duplicate" });
           continue;

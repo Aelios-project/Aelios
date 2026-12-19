@@ -24,9 +24,14 @@ export async function handleJournalApi(request: Request, env: Env): Promise<Resp
   const url = new URL(request.url);
   const namespace = resolveNamespace(auth.profile, url.searchParams.get("namespace"));
   const parts = url.pathname.split("/").filter(Boolean);
-  const id = parts[2] ? decodeURIComponent(parts[2]) : undefined;
 
   try {
+    let id: string | undefined;
+    try {
+      id = parts[2] ? decodeURIComponent(parts[2]) : undefined;
+    } catch {
+      return openAiError("Invalid journal entry id", 400);
+    }
     if (request.method === "GET") {
       const scopeError = requireScope(auth.profile, "memory:read");
       if (scopeError) return scopeError;

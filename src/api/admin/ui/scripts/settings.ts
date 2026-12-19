@@ -283,6 +283,7 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       this.precious = []; this.glossary = [];
       this.notebookPages = []; this.notebookDraft = null; this.notebookLoaded = false;
       this.journalItems = []; this.journalLoaded = false; this.journalNextOffset = null; this.journalLoading = false;
+      this.journalApplied = { q: '', from: '', to: '' };
       this.handoffNote = { content: null, revision: 0, source: '', updated_at: null };
       this.handoffDraft = ''; this.handoffGuide = ''; this.handoffLoaded = false; this.handoffBusy = false;
       this.stopDiaryPolling();

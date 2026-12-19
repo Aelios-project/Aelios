@@ -1,4 +1,4 @@
--- 手记 journal：模型自己的日记 (MCP journal 工具，REST /v1/journal，面板「更多 → 手记」)
+-- 手记 journal：模型自己的日记 (MCP journal 工具，REST /v1/journal，面板「记忆库 → 手记」)
 --
 -- ！！任何召回、过期、自动整理流程都不要读这张表！！
 -- (网关每轮注入、recall、REST 召回、retention、Dream 抽取、生命周期、夜审、白天整理 rolling、月度回顾、z_audit……

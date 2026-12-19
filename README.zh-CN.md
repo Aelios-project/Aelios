@@ -235,7 +235,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 ```
 
 - **不经过网关的客户端** 官方 App 的对话不经过 Aelios 网关，需要助手调用 `log_conversation` 提交对话以便白天/夜间整理和写日记。已走网关的客户端自动记录，无需调用 `log_conversation`。
-- **工具集合** 默认暴露 12 个常用工具，在地址末尾加上 `&tools=all` 可额外启用 `memory_get` 与 `memory_export`。
+- **工具集合** 默认暴露 13 个常用工具，在地址末尾加上 `&tools=all` 可额外启用 `memory_get` 与 `memory_export`。
 
 ### 作为 magpie 插件使用
 
