@@ -522,5 +522,7 @@ test("import limits count code points per kind: a 5000-character journal entry p
   assert.equal(tooLong.status, 400);
   assert.match(tooLong.body.error.message, /entries\[0\] is not a valid entry/);
   // A memory of 4000 emoji is 8000 UTF-16 units but 4000 characters: it is let through.
-  assert.equal((await send([{ kind: "memory", content: "😀".repeat(4000), tags: [] }])).status, 200);
+  const emoji = await send([{ kind: "memory", content: "😀".repeat(4000), tags: [] }]);
+  assert.equal(emoji.status, 200);
+  assert.equal(emoji.body.data.counts.failed, 0, JSON.stringify(emoji.body.data.counts));
 });
