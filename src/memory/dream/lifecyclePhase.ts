@@ -144,6 +144,7 @@ export async function applyDreamV2(
       await createMemoryCandidate(env.DB, {
         namespace,
         type: existing.type,
+        allowWorldFact: isWorldKnowledge(existing),
         content: existing.content,
         factKey: null,
         confidence: 0.72,

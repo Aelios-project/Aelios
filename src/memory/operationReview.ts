@@ -8,7 +8,7 @@ import { classifyDreamOperation, CLEF_REVIEW_TIMEOUT_MS } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { DreamModelTimeoutError, withDreamModelDeadline } from "./dream/modelCall";
 import { parseOrigin } from "./provenance";
-import { isHandWrittenForTidying } from "./rewriteGuard";
+import { isHandWrittenForTidying, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { DreamSpeakers } from "./speakers";
 
 const ACTION_SOURCES = { add: "dream_add", update: "dream_update", archive: "dream_delete" };
@@ -74,8 +74,13 @@ export async function reviewDreamOperation(
 
   const target = action === "add" ? null : old;
   if (action !== "add" && (!target || !writable)) return hold("operation_target_unavailable");
-  // 世界知识只许自动归档、不许自动改写：和受保护目标一样按「目标不可用」处理。
-  if (action === "update" && target && isWorldKnowledge(target)) return hold("operation_target_unavailable");
+  // 世界知识只许自动归档、不许自动改写 (它的内容只由自己的通道更新)：判成改写就丢掉这条提议，不留待审、不再审。
+  if (action === "update" && target && isWorldKnowledge(target)) {
+    const result = await settlePendingCandidate(db, candidate, {
+      status: "discarded", note: `${judgePrefix}${REWRITE_BLOCK_REASONS.target_world_fact}，提议作废`
+    }).run();
+    return result.meta.changes ? "discarded" : "kept";
+  }
   if (action === "update" && target?.content.trim() === candidate.content.trim()) return hold("operation_uncertain");
   const source = ACTION_SOURCES[action];
   const write = candidateApprovalWrite(db, candidate, {
