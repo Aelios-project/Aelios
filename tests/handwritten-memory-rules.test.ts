@@ -511,6 +511,8 @@ test("reopened proposals take no slot in the nightly review, and undoing an expl
 
   // With room for one candidate, the reopened one is not taken: the other is judged, and nothing is counted as kept.
   candidate("fresh", "合成超市新开了面包区。");
+  // The judge takes the lowest confidence first: the reopened proposal would be first in line if it were fetched.
+  sqlite.prepare("UPDATE memory_candidates SET confidence = 0.9 WHERE id = 'fresh'").run();
   vectorHits = [];
   clefQueue.push({ grounded: 0.9, worth: 0.9 });
   const run = await runCandidateJudge(env, "default", { limit: 1 });
