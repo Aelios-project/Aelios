@@ -123,7 +123,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
       description:
         "Save something worth remembering the moment it comes up, so the person never has to repeat themselves. " +
         "Great for preferences, plans, people in their life, boundaries, habits, decisions, and corrections. " +
-        "Dated reflections and diary-style notes about your day go in journal; remember is for what should come back to mind every time. " +
+        "Dated reflections and diary-style notes about your day go in journal; remember is for what should come back to mind whenever it is relevant. " +
         "Write one clear, accurate, self-contained sentence in the user's own language (based only on what the user writes, not assistant replies; if mixed, use the language the user uses most) so it still makes sense months later. " +
         "If the result is needs_decision, inspect those memories before saving. Reuse an unchanged fact, pass replaces for an evidenced update, or save_new for an independent fact. " +
         "Write only the current state and its important qualifiers in a replacement (up to 200 characters). The previous version stays in history. " +
@@ -166,7 +166,7 @@ export function getTools(options: ToolListOptions): Array<Record<string, unknown
           fact_key: {
             type: "string",
             description:
-              "Optional stable key such as 'user:favorite_coffee'. An existing key presents a candidate for review."
+              "Optional stable key such as 'user:favorite_coffee'. An existing key presents a candidate for review; for type world_fact, writing the same key again refreshes that entry in place."
           },
           source_message_ids: { type: "array", items: { type: "string" }, description: "Optional retained message IDs supporting this memory." },
           authored_by: {
