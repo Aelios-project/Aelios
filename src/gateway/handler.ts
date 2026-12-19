@@ -271,13 +271,20 @@ export async function recordExchange(env: Env, exchange: GatewayExchange, filter
   return true;
 }
 
+// The local time Aelios Resident puts in front of her messages ("[12-19 周六 10:00] "). Its digits and weekday
+// would take lookup terms from what she said, so recall leaves it out; the stored message keeps it.
+const RESIDENT_STAMP = /^\[\d\d-\d\d 周[一二三四五六日] \d\d:\d\d\]\s*/;
+
 /** Identical automatic selection for a gateway, a hook, or a client that sends its own model request. */
 export function recallForHumanTurn(env: Env, ctx: ExecutionContext, identity: Identity, protocol: Protocol,
   body: Body, turn: Turn, options: RecallOptions) {
   const filterCode = identity.codingFilter !== false;
-  const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3)
-    .map(text => filterCode ? recallWords(text) : text).filter(Boolean);
-  return recallPatch(env, identity, filterCode ? recallWords(turn.text) : turn.text, ctx, prior, {
+  const words = (text: string) => {
+    const said = text.replace(RESIDENT_STAMP, "");
+    return filterCode ? recallWords(said) : said;
+  };
+  const prior = recentHumanTexts(body, protocol).slice(0, -1).slice(-3).map(words).filter(Boolean);
+  return recallPatch(env, identity, words(turn.text), ctx, prior, {
     ...options,
     excludeVisibleIn: inputItems(body, protocol).slice(0, -1).map(item => cleanMessageText(visibleText(item.content))).join("\n")
   });
