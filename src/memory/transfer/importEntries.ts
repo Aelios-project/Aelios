@@ -222,6 +222,7 @@ export async function importMemoryEntries(
       : Promise.resolve(new Set<string>())
   ]);
 
+  const writtenJournal = new Set<string>();
   const push = (item: EntryImportItem) => {
     counts[item.action] += 1;
     items.push(item);
@@ -250,8 +251,10 @@ export async function importMemoryEntries(
 
       if (entry.kind === "journal") {
         const entryDate = journalDate(entry);
-        const key = journalDedupKey(entryDate, entry.content);
-        if (exactJournal.has(key)) {
+        // 库里原有的按空白归一化比 (md 留不住行首行尾空白)；这次请求里刚写的只比原文，
+        // 同一天两条只差换行的手记 (诗行、清单) 是两条，不能互相挡掉。
+        const written = `${entryDate}\n${entry.content}`;
+        if (exactJournal.has(journalDedupKey(entryDate, entry.content)) || writtenJournal.has(written)) {
           push({ index, action: "duplicate" });
           continue;
         }
@@ -262,7 +265,7 @@ export async function importMemoryEntries(
           source: ENTRY_IMPORT_SOURCE,
           createdAt
         });
-        exactJournal.add(key);
+        writtenJournal.add(written);
         push({ index, action: "journal", memory_id: row.id });
         continue;
       }

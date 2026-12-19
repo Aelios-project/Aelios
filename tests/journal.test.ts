@@ -479,6 +479,15 @@ test("an older md that merged the blank lines, or lost the line indents, is stil
   assert.equal(rows().length, 2);
 });
 
+test("two entries of one day that differ only in line breaks both arrive when imported together", async () => {
+  const entries = ["床前明月光\n疑是地上霜", "床前明月光 疑是地上霜", "床前明月光\n疑是地上霜"].map((content) =>
+    ({ kind: "journal", content, date: "2025-12-01", tags: [] }));
+  const result = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "poem", mode: "direct", entries } });
+  assert.equal(result.body.data.counts.journal, 2);
+  assert.equal(result.body.data.counts.duplicate, 1);
+  assert.deepEqual(rows().map((r) => r.content).sort(), ["床前明月光\n疑是地上霜", "床前明月光 疑是地上霜"].sort());
+});
+
 test("journal import: dates that do not exist are skipped with a warning before importing; future dates are let through", async () => {
   const future = addDaysToDateLabel(today(), 30, "UTC");
   const jsonl = [
