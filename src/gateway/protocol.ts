@@ -169,8 +169,16 @@ export function applyThinkingPolicy(body: Body, identity: Identity, protocol: Pr
   return mode === "auto" ? { thinking, beta } : undefined;
 }
 // Fingerprints sort object keys without rewriting request payloads.
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (object(value)) return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
-  return JSON.stringify(value) ?? "null";
+// `memo` lets several fingerprints of one request share the text of the objects they have in common (the request
+// fingerprint contains every message the turn fingerprint covers). Only a caller that does not change the objects
+// between the calls may pass one; the output is the same string either way.
+export function canonical(value: unknown, memo?: WeakMap<object, string>): string {
+  if (!Array.isArray(value) && !object(value)) return JSON.stringify(value) ?? "null";
+  const known = memo?.get(value);
+  if (known !== undefined) return known;
+  const text = Array.isArray(value)
+    ? `[${value.map(item => canonical(item, memo)).join(",")}]`
+    : `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k], memo)}`).join(",")}}`;
+  memo?.set(value, text);
+  return text;
 }
