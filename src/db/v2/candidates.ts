@@ -192,6 +192,8 @@ export async function listMemoryCandidates(
     excludeSources?: readonly string[];
     onlySources?: readonly string[];
     dailyDecisionsBefore?: string;
+    /** 不取撤回过的候选 (decision_note 以 undo: 开头)：撤回放回待审的由人接手，自动审核不碰、也不占名额。 */
+    excludeUndone?: boolean;
   }
 ): Promise<MemoryCandidateRow[]> {
   const limit = Math.min(Math.max(Math.floor(input.limit), 1), 200);
@@ -203,7 +205,7 @@ export async function listMemoryCandidates(
     .prepare(
       `SELECT *
        FROM memory_candidates
-       WHERE namespace = ? AND status = ?${filter.sql}${dateFilter}
+       WHERE namespace = ? AND status = ?${filter.sql}${dateFilter}${input.excludeUndone ? " AND substr(COALESCE(decision_note, ''), 1, 6) <> 'undo: '" : ""}
        ORDER BY confidence ASC, created_at DESC
        LIMIT ?`
     )

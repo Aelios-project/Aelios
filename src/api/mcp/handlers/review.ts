@@ -133,7 +133,7 @@ export async function handleReviewTool(
         parseJsonArray(candidate.source_message_ids),
         "mcp_review",
         candidateApprovalWrite(env.DB, candidate, { source: candidate.source, note: decisionNote, target: kind === "delete" ? target : null }),
-        { mode: isClefReviewOn(env) ? "review" : "save_new" }
+        { approval: "explicit", mode: isClefReviewOn(env) ? "review" : "save_new" }
       );
       return textToolResult({ data: { id, status: "approved", memory_id: memoryId } });
     } catch (error) {

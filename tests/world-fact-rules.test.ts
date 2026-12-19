@@ -482,6 +482,7 @@ test("review-mode dedup never rewrites a hand-written memory or a world fact, ev
     ["source mcp", { source: "mcp" }],
     ["source manual", { source: "manual" }],
     ["source api", { source: "api" }],
+    ["source remember_now", { source: "remember_now" }],
     ["signed", { authored_by: "阿声" }],
     ["agent_explicit", { provenance: AGENT_EXPLICIT }],
     ["world fact", learned("cafe")]
@@ -493,8 +494,11 @@ test("review-mode dedup never rewrites a hand-written memory or a world fact, ev
     vectorHits = [{ id: target, score: 0.95, content: row("memories", target).content, type: shape.type ?? "fact" }];
     const world = shape.type === "world_fact";
     const result = await writeMemory(env, { namespace: "default", content: `合成咖啡店改成晚上十点关门（${label}）。`,
-      type: world ? "world_fact" : "fact", allowWorldFact: world, mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"] });
-    assert.equal(result.action, "created", label);
+      type: world ? "world_fact" : "fact", allowWorldFact: world, mode: "review", evidence, source: "judge", sourceMessageIds: ["m1"], dropIfHandWritten: true });
+    // Automatic review (dropIfHandWritten). A hand-written memory is neither rewritten nor shadowed by a second copy: the write reports it as covered and the
+    // caller drops the proposal. A world fact is not hand-written: it is still not rewritten, and the new text is kept.
+    assert.equal(result.action, world ? "created" : "covered_by_handwritten", label);
+    if (!world) assert.equal(result.id, target, label);
     assert.equal(JSON.stringify([row("memories", target), sqlite.prepare("SELECT * FROM memory_lifecycle WHERE memory_id = ?").get(target)]), before, label);
   }
   // Control: the same answer does rewrite an ordinary Dream memory, so the mock would have caught a rewrite.

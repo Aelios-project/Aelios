@@ -112,7 +112,8 @@ export const CANDIDATE_CARD = `<article class="panel cand">
                 <p x-show="candidate.source === 'dream_monthly_review'" class="cand-note" x-text="L('自动审核不处理月度整理提议，只能手动批准或丢弃。', 'Auto-review skips monthly review proposals; approve or discard them by hand.')"></p>
                 <p x-show="candidate.provenance && candidate.provenance.daily_decision" class="cand-note" x-text="dailyDecisionHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_unclassified' && !(candidate.provenance && candidate.provenance.daily_decision)" class="cand-note" x-text="operationReviewHint(candidate)"></p>
-                <p x-show="candidate.source === 'dream_delete'" class="cand-note">
+                <p x-show="reopenedFromHandWritten(candidate)" class="cand-note" x-text="L('已放回待审。此前因为已有一条手写记忆被自动作废，批不批由你定。', 'Back in review. Auto-review had dropped it because a hand-written memory already covers it; you decide.')"></p>
+                <p x-show="candidate.source === 'dream_delete' && !reopenedFromHandWritten(candidate)" class="cand-note">
                   <span x-text="L('原因：', 'Why: ') + (candidate.decision_note || L('整理时觉得不再成立', 'no longer seemed true'))"></span>
                   <span class="mono" x-text="candidate.target_memory_id ? ' · ' + candidate.target_memory_id : ''"></span>
                 </p>

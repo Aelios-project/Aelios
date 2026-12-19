@@ -129,7 +129,7 @@ test("an approved candidate carries its validity window onto the memory", async 
       namespace: EVAL_NAMESPACE, type: "fact", content: "你11月18日到12月5日在深圳出差。", factKey: "user:trip-sz",
       validFrom: "2026-11-18", validUntil: "2026-12-06"
     });
-    const id = await approveCandidate(w.env, EVAL_NAMESPACE, candidate, [], []);
+    const id = await approveCandidate(w.env, EVAL_NAMESPACE, candidate, [], [], "judge", undefined, { approval: "explicit" });
     assert.deepEqual(await lifecycle(w.env, id), { valid_as_of: "2026-11-18", valid_until: "2026-12-06" });
   } finally {
     w.close();

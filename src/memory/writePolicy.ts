@@ -8,7 +8,7 @@ import { reviewMemoryMatches } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { withDreamModelDeadline } from "./dream/modelCall";
 import { isWorldKnowledge, storedMemoryType } from "./canonicalTypes";
-import { isHandWrittenForTidying } from "./rewriteGuard";
+import { isHandWrittenMemory } from "./rewriteGuard";
 import { compareValidityTimes, normalizeValidityDate, sameValidityTime } from "./validity";
 import { searchVectorMemories } from "./vectorStore";
 
@@ -18,6 +18,9 @@ export const MEMORY_REWRITE_LIMIT = 200;
 
 export type MemoryWriteResult =
   | { action: "created" | "reused" | "replaced"; id: string; replaced: string | null }
+  // 自动审核 (review 模式且 dropIfHandWritten) 撞上一条手写记忆：Clef 判成同一件事或要改它。手写记忆不改、也不另存一份，
+  // 调用方把候选作废 (approveCandidate)；id 是那条手写记忆。
+  | { action: "covered_by_handwritten"; id: string; replaced: null }
   | { action: "needs_decision"; candidates: Array<{
       id: string; content: string; fact_key: string | null; score: number | null;
       valid_as_of: string | null; valid_until: string | null;
@@ -30,6 +33,11 @@ type WriteInput = NewMemoryVersion & {
   evidence?: MessageRecord[];
   approval?: CandidateApprovalWrite;
   deadlineAt?: number;
+  /**
+   * 只有自动审核 (approveCandidate 的 "automatic") 传 true：review 模式撞上手写记忆时返回 covered_by_handwritten，
+   * 由调用方作废候选。默认 false 就是改动前的行为 (另存一条并存)，手写记忆两种情况下都不会被改。
+   */
+  dropIfHandWritten?: boolean;
 };
 
 function isCurrent({ record }: MemoryWithLifecycle): boolean {
@@ -48,7 +56,7 @@ function sameState(input: NewMemoryVersion, row: MemoryWithLifecycle): boolean {
 // 世界知识不接受自动改写 (只由它自己的通道重新写入)；判重本来也不会把它提名给别类的写入 (findWriteMatches)。
 function canRewriteAutomatically(row: MemoryWithLifecycle): boolean {
   return !row.record.pinned && !isWorldKnowledge(row.record) &&
-    !isHandWrittenForTidying(row.record, { handSources: true }) && !isScopedDecisionRecord(row.record);
+    !isHandWrittenMemory(row.record) && !isScopedDecisionRecord(row.record);
 }
 
 /** 这次写入落库后是不是世界知识 (和 insertMemoryVersion 用同一个 storedMemoryType 判断)。 */
@@ -199,10 +207,20 @@ export async function writeMemory(env: Env, proposed: WriteInput): Promise<Memor
         content: row.record.content,
         valid_as_of: row.lifecycle?.valid_as_of,
         valid_until: row.lifecycle?.valid_until,
-        can_update: canRewriteAutomatically(row) && Boolean(input.evidence?.length)
+        can_update: canRewriteAutomatically(row) && Boolean(input.evidence?.length),
+        // 自动审核时手写记忆也问「是不是要改它」，只为认出这次提议会不会碰它；永远不会真的去改 (见下面 covered)。
+        // 只在要探问时才带这个键，其他条目发给 Clef 的内容和以前一样。
+        ...(input.dropIfHandWritten && isHandWrittenMemory(row.record) && input.evidence?.length ? { probe_update: true } : {})
       })), signal), timeout);
+      // 完全是同一件事 (含有效期) 照旧沿用那条，手写的也一样：不改它、也不多存一份。
       const duplicate = plausible.find(({ row }, index) => decisions[index] === "same" && sameWindow(input, row));
       if (duplicate) return reuse(env, input, duplicate.row);
+      // 撞上手写记忆 (同一件事但有效期不同，或要改它)：手写记忆优先，自动整理既不改它也不另存一份，提议作废。
+      // 判成无关 (含拿不准) 照常往下走；Clef 出错或超时在上面就抛出，候选留着下次再审。
+      // 显式批准 (人、助手明确点的) 不走这里，照旧另存一条。
+      const covered = input.dropIfHandWritten && plausible.find(({ row }, index) => isHandWrittenMemory(row.record) &&
+        (decisions[index] === "same" || decisions[index] === "update"));
+      if (covered) return { action: "covered_by_handwritten", id: covered.row.record.id, replaced: null };
       const updates = plausible.filter(({ row }, index) => decisions[index] === "update" &&
         canRewriteAutomatically(row) && Boolean(input.evidence?.length));
       if (updates.length === 1) return replaceById(env, { ...input, factKey: undefined }, updates[0].row.record.id, updates[0].row);

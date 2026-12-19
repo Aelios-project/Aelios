@@ -459,7 +459,7 @@ test("remember, candidate judge and the review endpoint reuse a fact across diff
 
   message("m1", "user", "我上班日的早饭会喝一杯不加糖的豆浆。周末早上我喝甜豆浆。");
   candidate("extracted", "小林上班日早餐喝不加糖的豆浆。", { source: "dream_extract", fact_key: "weekday-soy" });
-  clefAnswers.push(yes(), { same_0: 0.98 });
+  clefAnswers.push(yes(), { same_0: 0.98, update_0: 0.02 });
   assert.equal((await runCandidateJudge(env, "default")).approved, 1);
   assert.equal(row("memory_candidates", "extracted").target_memory_id, id);
 
@@ -475,7 +475,7 @@ test("remember, candidate judge and the review endpoint reuse a fact across diff
   assert.equal(row("memory_lifecycle", id, "memory_id").last_injected_at, null);
 
   candidate("weekend", "小林周末早上喝甜豆浆。", { source: "dream_extract", fact_key: "breakfast-drink" });
-  clefAnswers.push(yes(), { same_0: 0.02 });
+  clefAnswers.push(yes(), { same_0: 0.02, update_0: 0.02 });
   assert.equal((await runCandidateJudge(env, "default")).approved, 1);
   const other = row("memory_candidates", "weekend").target_memory_id;
   assert.notEqual(other, id);

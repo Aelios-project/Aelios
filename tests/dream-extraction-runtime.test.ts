@@ -84,7 +84,7 @@ test("deadline includes the HTTP response body, not just response headers", asyn
 
 test("explicit empty memories is valid; an absent or entirely unusable list is not; stray bad entries are dropped", async (t) => {
   const { env } = fixture(t, () => ({ response: '{"memories":[]}' }));
-  const input = { namespace: "default", messages: messages(1), speakers: null };
+  const input = { namespace: "default", messages: messages(1), speakers: null, handWrittenContext: false };
   assert.equal((await extractDreamMemoriesFromMessages(env, input)).reason, undefined);
   const tooLong = { content: "长".repeat(1001) };
   for (const payload of [{}, { memories: null }, { memories: [{ content: 123 }] }, { memories: [tooLong, { content: "" }] }]) {
@@ -101,7 +101,7 @@ test("explicit empty memories is valid; an absent or entirely unusable list is n
 test("the extraction call gets the same output budget as the digest, not a lower cap", async (t) => {
   const seen: unknown[] = [];
   const { env } = fixture(t, input => { seen.push(input.max_tokens); return { response: '{"memories":[]}' }; });
-  const input = { namespace: "default", messages: messages(1), speakers: null };
+  const input = { namespace: "default", messages: messages(1), speakers: null, handWrittenContext: false };
   env.DREAM_MAX_TOKENS = "12000";
   await extractDreamMemoriesFromMessages(env, input);
   delete env.DREAM_MAX_TOKENS;
@@ -326,7 +326,7 @@ test("background calls through AI Gateway send no temperature: newer Claude mode
   invalidateSettingsCache();
   const digest = await callDigestModel(env, "synthetic", { dateLabel: DATE, messageCount: 1, memoryCount: 0, hasMore: false });
   assert.equal(digest.digest?.title, DIGEST.title);
-  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: messages(1), speakers: null });
+  await extractDreamMemoriesFromMessages(env, { namespace: "default", messages: messages(1), speakers: null, handWrittenContext: false });
   await callModelWithRetry(env, { model: env.DREAM_MODEL, prompt: "give JSON", backoffMs: [] });
   await extractMemoriesFromMessages(env, messages(1));
   await draftTriggersForMemory(env, { content: "合成记忆。" });
@@ -375,7 +375,7 @@ test("Dream grounds speaker and modality in the supplied batch; tool arguments a
   };
   const { env } = fixture(t, () => ({ response: JSON.stringify(reply) }));
   const run = (batch: MessageRecord[]) =>
-    extractDreamMemoriesFromMessages(env, { namespace: "default", messages: batch, speakers: null });
+    extractDreamMemoriesFromMessages(env, { namespace: "default", messages: batch, speakers: null, handWrittenContext: false });
   const result = await run(rows);
   assert.deepEqual(
     result.memories.map((m) => [m.content, m.attributed_role, m.source_message_ids]),

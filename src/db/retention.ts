@@ -1,5 +1,6 @@
 import { WORLD_FACT_TYPE } from "../memory/canonicalTypes";
 import { deleteFtsRowsByIds } from "../memory/fts";
+import { handWrittenSql } from "../memory/rewriteGuard";
 import { nowIso } from "../utils/time";
 
 // ---------------------------------------------------------------------------
@@ -125,6 +126,9 @@ export async function archiveEndedMemories(db: D1Database, namespace: string, no
   return result.results ?? [];
 }
 
+// 手写记忆 (isHandWrittenMemory / handWrittenSql) 不按闲置过期：一个 AI 能留多少自己的过去可以慷慨一点，
+// 该管的是每轮送进上下文的量，不是存量。以前已经被标成 expired 的手写记忆也不再硬删 (见 listHardDeletableMemories)，
+// 留在原处等人决定要不要恢复。被新版本替换 (superseded) 和人手删除 (deleted) 的照旧 30 天后硬删。
 export async function expireOldMemories(
   db: D1Database,
   namespace: string,
@@ -144,6 +148,7 @@ export async function expireOldMemories(
          AND m.status = 'active'
          AND m.pinned = 0
          AND m.type NOT IN ('identity', 'persona')
+         AND NOT ${handWrittenSql("m")}
          AND lc.valid_until IS NULL
          AND MAX(
            m.updated_at,
@@ -200,6 +205,7 @@ export async function listHardDeletableMemories(
        FROM memories
        WHERE namespace = ?
          AND status IN ('deleted', 'superseded', 'expired')
+         AND NOT (status = 'expired' AND ${handWrittenSql()})
          AND updated_at < ?`
     )
     .bind(namespace, cutoff)
