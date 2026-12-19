@@ -1044,6 +1044,20 @@ async function automatic(query: string, extra: Record<string, unknown> = {}, key
   return await response.json() as { patch: string; recall_id: string; meta: { backend: string } };
 }
 
+async function ingest(extra: Record<string, unknown>, key = "owner-key") {
+  const response = await worker.fetch(new Request("https://aelios.test/v1/memory/ingest", {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify({ namespace: "partner-a", source: "aelios-resident",
+      messages: [{ role: "user", content: masterQuery }, { role: "assistant", content: "嗯。" }], ...extra })
+  }), env, ctx);
+  assert.equal(response.status, 200);
+  await Promise.all(pending);
+}
+
+const injected = () => sqlite.prepare("SELECT memory_id, turn_id FROM memory_injection_receipts ORDER BY memory_id").all()
+  .map(row => `${row.memory_id}@${row.turn_id}`);
+
 function autoReceipt(id: string) {
   const row = sqlite.prepare("SELECT payload_json FROM memory_events WHERE event_type='recall_explain' AND id=?")
     .get(id) as { payload_json: string };
@@ -1081,8 +1095,9 @@ test("box and gateway share the final selection and only the block lifetime chan
   assert.match(box.patch, /可供后续参考/);
   assert.equal(calls.length, 0);
   assert.equal(sqlite.prepare("SELECT * FROM messages").get(), undefined);
-  assert.deepEqual(sqlite.prepare("SELECT memory_id FROM memory_injection_receipts ORDER BY memory_id").all()
-    .map(row => row.memory_id), ["guitar", "master"]);
+  assert.deepEqual(injected(), []);
+  await ingest({ recall_id: box.recall_id });
+  assert.deepEqual(injected(), [`guitar@${box.recall_id}`, `master@${box.recall_id}`]);
   const gateway = await callGateway({ messages: [{ role: "user", content: query }] });
   assert.deepEqual(gateway.explain.items, receipt.items);
   assert.ok(gateway.prompt.includes(box.patch.replace("可供后续参考", "仅供本轮参考")));
@@ -1145,11 +1160,33 @@ test("automatic REST uses ordinary gateway lexical fallback on reranker failure"
   assert.deepEqual(gateway.explain.items, receipt.items);
 });
 
-test("automatic mode stays quiet with v2 off while explicit REST retains its legacy search", async () => {
+test("automatic mode falls back to the legacy search with v2 off", async () => {
   env.MEMORY_LIFECYCLE_ENABLED = "false";
   insertMemory("note", "记忆大师是她的朋友。");
-  assert.equal((await automatic(masterQuery)).patch, "");
-  assert.equal(sqlite.prepare("SELECT * FROM memory_injection_receipts").get(), undefined);
+  const auto = await automatic("记忆大师", { identity: "partner", history: [] }) as any;
+  assert.equal(auto.patch, undefined);
+  assert.deepEqual(auto.data.map((hit: any) => hit.id), ["note"]);
   const hits = await explicitRecall("rest", "记忆大师");
   assert.deepEqual(hits.map(hit => hit.id), ["note"]);
+});
+
+test("an automatic recall counts as injected only when its exchange is ingested", async () => {
+  insertMemory("note", "记忆大师是她的朋友。");
+  mockRerank(0.6);
+  const box = await automatic(masterQuery, { identity: "partner" });
+  assert.match(box.patch, /记忆大师/);
+  // The box may still fail: nothing counts yet, and an ingest without recall_id changes nothing.
+  assert.deepEqual(injected(), []);
+  await ingest({});
+  assert.deepEqual(injected(), []);
+  // Unknown ids and receipts outside the ingest's own space are ignored without failing it.
+  await ingest({ recall_id: "rcl_unknown" });
+  await ingest({ namespace: "private", recall_id: box.recall_id });
+  env.IM_API_KEY = "im-key";
+  await ingest({ recall_id: box.recall_id }, "im-key");
+  assert.deepEqual(injected(), []);
+  await ingest({ recall_id: box.recall_id });
+  await ingest({ recall_id: box.recall_id });
+  assert.deepEqual(injected(), [`note@${box.recall_id}`]);
+  assert.equal((sqlite.prepare("SELECT injection_count FROM memories WHERE id='note'").get() as any).injection_count, 1);
 });

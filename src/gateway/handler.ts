@@ -54,6 +54,16 @@ export async function recordMemoryInjection(env: Env, turnId: string, memories: 
   await Promise.all([...byNamespace].map(([namespace, ids]) => markMemoriesInjected(env.DB, { namespace, ids, turnId })));
 }
 
+/** Count a recall as injected once its reply is confirmed, from the receipt it wrote for that turn in this space. */
+export async function confirmRecallInjection(env: Env, namespace: string, recallId: string, turnId: string): Promise<void> {
+  const receipt = await env.DB.prepare(`SELECT payload_json FROM memory_events WHERE namespace=? AND id=?
+    AND event_type='recall_explain' AND json_extract(payload_json,'$.injection_turn')=?`)
+    .bind(namespace, recallId, turnId).first<{ payload_json: string }>();
+  if (!receipt) return;
+  const { memories } = JSON.parse(receipt.payload_json) as { memories: InjectedMemory[] };
+  await recordMemoryInjection(env, turnId, memories);
+}
+
 export async function recallPatch(
   env: Env,
   identity: Identity,

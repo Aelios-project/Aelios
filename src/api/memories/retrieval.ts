@@ -76,7 +76,8 @@ export async function handleRecallMemories(request: Request, env: Env, profile: 
 
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
-  if (body.mode === "auto") {
+  // Without v2 an automatic request gets the legacy search, which older clients already render.
+  if (body.mode === "auto" && isV2Enabled(env)) {
     if (!route) return openAiError("Automatic recall requires an authenticated route", 403);
     return automaticRecall(env, route.auth, route.ctx, body);
   }
