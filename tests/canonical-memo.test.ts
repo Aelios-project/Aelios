@@ -21,13 +21,21 @@ const values: unknown[] = [null, undefined, 0, -0, 1.5, "字\n\"q\"", true, [], 
   { "": "empty key", "é": 1, "1": "numeric key", toJSON: "plain field" }];
 
 test("canonical with a memo gives the previous text, also for shared, repeated and odd values", () => {
-  const memo = new WeakMap<object, string>();
+  const map = new WeakMap<object, string>();
   for (const value of values) {
     assert.equal(canonical(value), previous(value));
-    assert.equal(canonical(value, memo), previous(value));
-    assert.equal(canonical(value, memo), previous(value), "again, from the memo");
+    assert.equal(canonical(value, { map }), previous(value));
+    assert.equal(canonical(value, { map }), previous(value), "again, from the memo");
+    for (const depth of [0, 1, 2, 4]) {
+      assert.equal(canonical(value, { map, store: false, depth }), previous(value), `read-only, depth ${depth}`);
+      assert.equal(canonical(value, { map: new WeakMap(), depth }), previous(value), `fresh map, depth ${depth}`);
+    }
   }
-  assert.equal(canonical([shared, values], memo), previous([shared, values]));
+  assert.equal(canonical([shared, values], { map }), previous([shared, values]));
+  // A read-only pass adds nothing to the map.
+  const untouched = { a: [{ b: 1 }] };
+  canonical(untouched, { map, store: false });
+  assert.equal(map.has(untouched) || map.has(untouched.a), false);
 });
 
 test("prepareExchange ids are those of the previous separate fingerprints", async () => {
@@ -35,7 +43,11 @@ test("prepareExchange ids are those of the previous separate fingerprints", asyn
   const messages = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: i % 3 ? `第${i}句` : [{ type: "text", text: `第${i}句` }] }));
   for (const [protocol, body] of [
     ["chat", { model: "partner", stream: true, messages, tools: [{ type: "function", function: { name: "f", parameters: { type: "object" } } }] }],
-    ["messages", { model: "partner", system: "系统", messages: messages.slice(1), max_tokens: 10 }]
+    ["messages", { model: "partner", system: "系统", messages: messages.slice(1), max_tokens: 10 }],
+    ["responses", { model: "partner", instructions: "系统", input: "只有一句字符串输入" }],
+    ["responses", { model: "partner", input: messages.map((m) => ({ type: "message", role: m.role, content: typeof m.content === "string"
+      ? [{ type: m.role === "user" ? "input_text" : "output_text", text: m.content }] : m.content })),
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }] }]
   ] as const) {
     for (const requestId of ["", "req-1"]) {
       const request = new Request("https://x/v1/chat/completions", { method: "POST", headers: requestId ? { "x-aelios-request-id": requestId } : {} });

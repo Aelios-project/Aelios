@@ -47,11 +47,14 @@ export async function prepareExchange(request: Request, body: Body, identity: Id
   const scope = canonical([namespace, identity.slug, source, scopeSession]);
   const conversationId = `gw_${await sha256Hex(scope)}`;
   const prefix = inputItems(body, protocol).slice(0, turn.index + 1);
-  // Both fingerprints are built before any await, with a shared memo: the messages of `prefix` are the same objects
-  // inside `body`, so their text is made once. Same strings as two separate canonical() calls.
-  const memo = new WeakMap<object, string>();
-  const turnFingerprint = canonical([scope, protocol, prefix], memo);
-  const requestFingerprint = canonical([scope, protocol, turn.kind, body, request.headers.get("x-aelios-request-id") || ""], memo);
+  // Both fingerprints are built before any await, sharing the text of the messages: those of `prefix` are the same
+  // objects inside `body` (at the 4th level of the request fingerprint: outer array, body, message list, message),
+  // so their text is made once. The body pass only reads the map, and only down to that level. Same strings as two
+  // separate canonical() calls.
+  const map = new WeakMap<object, string>();
+  const turnFingerprint = canonical([scope, protocol, prefix], { map });
+  const requestFingerprint = canonical([scope, protocol, turn.kind, body, request.headers.get("x-aelios-request-id") || ""],
+    { map, store: false, depth: 4 });
   const userId = `gw_user_${await sha256Hex(turnFingerprint)}`;
   const id = `gw_req_${await sha256Hex(requestFingerprint)}`;
   const turnHint = request.headers.get("x-aelios-request-id")?.trim();
