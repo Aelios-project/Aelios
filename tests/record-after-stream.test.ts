@@ -283,6 +283,17 @@ test("a skipped event with the model only nested does not hide the top-level mod
   assert.deepEqual(skipped, parsed);
 });
 
+test("a malformed skipped event that only looks like it names a model falls back to the one before, as parsing each did", () => {
+  const chunk = (o: object) => sse({ object: "chat.completion.chunk", ...o });
+  const { parsed, skipped } = parsedAndSkipped("chat", [
+    chunk({ model: "real/model", choices: [{ index: 0, delta: { content: "你好" }, finish_reason: null }] }),
+    chunk({ model: "valid/skipped", choices: [{ index: 0, delta: { content: null, reasoning: "想" }, finish_reason: null }] }),
+    'data: {"model":"broken/model","choices":[{"index":0,"delta":{"content":null,"reasoning":"想"}}]\n\n',
+    "data: [DONE]\n\n"]);
+  assert.equal(parsed.model, "valid/skipped");
+  assert.deepEqual(skipped, parsed);
+});
+
 test("a model set by a parsed event (message_start, a JSON body) replaces an earlier skipped one", () => {
   const { parsed, skipped } = parsedAndSkipped("messages", [
     sse({ type: "ping", model: "old-model" }, "ping"),
@@ -373,46 +384,84 @@ test("a client that reads to the end after a fast upstream has ended is recorded
   assert.equal(record.complete, true);
 });
 
+test("past 256000 characters of a JSON body the recording branch stops, and upstream follows the client's pace again", async () => {
+  const piece = `"${"y".repeat(9998)}",`;
+  const pieces = ['{"model":"m","parts":[', ...Array.from({ length: 100 }, () => piece), '""]}'];
+  let pulled = 0;
+  const upstream = new ReadableStream<Uint8Array>({ pull(c) { if (pulled < pieces.length) c.enqueue(enc.encode(pieces[pulled++])); else c.close(); } });
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } } as unknown as ExecutionContext;
+  let record: Record | undefined;
+  const response = observeResponse(new Response(upstream, { headers: { "content-type": "application/json" } }), "chat", ctx,
+    async (out, interrupted) => { record = snapshot(out, interrupted); });
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const dec = new TextDecoder();
+  let body = "";
+  for (let k = 0; k < 5; k++) body += dec.decode((await reader.read()).value, { stream: true });
+  await new Promise((r) => setTimeout(r, 50));
+  // The recording branch read ahead to the overflow (~26 pieces), then let go; the tee no longer reads ahead for it.
+  assert.ok(pulled < 40, `upstream read ${pulled} of ${pieces.length} pieces while the client had 5`);
+  for (;;) { const { done, value } = await reader.read(); if (done) break; body += dec.decode(value, { stream: true }); }
+  while (pending.length) await Promise.all(pending.splice(0));
+  assert.equal(body, pieces.join(""), "the client got every byte");
+  assert.ok(record);
+  assert.deepEqual({ truncated: record.truncated, overflow: record.overflow, interrupted: record.interrupted, text: record.text },
+    { truncated: true, overflow: true, interrupted: false, text: "" });
+});
+
 /**
  * The record of `all` as the old collector made it when fed `network`-byte chunks: its chunk() checked only the
- * unfinished event left over after each chunk against 128000 characters. Rebuilt here from splitSseEvents so the
- * reference does not use the per-event limit the collector now has; complete events are handed over one at a time.
+ * unfinished event left over after each chunk against 128000 characters, and parsed every complete event whatever its
+ * length. Rebuilt here from splitSseEvents, handing complete events straight to the collector's per-event reading
+ * (private, reached past the type), so the per-event limit chunk() now has plays no part in the reference.
  */
 function oldChunkReading(all: Uint8Array, network: number): Record {
   const out = new OutputCollector("messages", false, true);
+  const parseEvent = (event: string) => (out as unknown as { event(event: string): void }).event(event);
   const dec = new TextDecoder();
   let rest = "";
   for (let i = 0; i < all.length; i += network) {
     const parsed = splitSseEvents(rest + dec.decode(all.slice(i, i + network), { stream: true }));
     rest = parsed.rest;
-    for (const event of parsed.events) out.chunk(enc.encode(`${event}\n\n`));
+    for (const event of parsed.events) parseEvent(event);
     if (rest.length > 128000) { rest = ""; out.truncated = true; out.overflow = true; }
   }
-  out.chunk(enc.encode(rest));
+  rest += dec.decode();
+  if (rest.trim()) parseEvent(rest);
   out.finish();
   return snapshot(out, false);
 }
 
-test("an event over 128000 characters overflows in 64 KiB blocks just as in network-sized chunks, whatever its size and alignment", () => {
+test("an event over 128000 characters always overflows in 64 KiB blocks; the old network-chunk reading did too, except within one chunk of the limit", (t) => {
   // Fed chunks of `network` bytes, the old reading overflowed once the unfinished event passed 128000 characters at a
-  // chunk boundary, so an event up to one chunk longer than that could end first and escape; past that band the
-  // outcome did not depend on the chunking. Sizes below cover the band 64 KiB blocks alone would have let through.
-  for (const size of [100000, 127000, 146000, 150000, 160000, 170000, 180000, 193000, 200000, 260000]) {
+  // chunk boundary. An event longer than 128000 + one chunk always crossed such a boundary unfinished, so outside that
+  // band both readings agree; inside it (128000 < length <= 128000 + one chunk) the old outcome depended on where the
+  // chunks fell, and the new reading overflows every time. Sizes are of the long text; its event is ~100 longer.
+  let bandCases = 0, bandEscapes = 0;
+  for (const size of [100000, 127000, 128200, 129000, 130000, 135000, 146000, 150000, 160000, 180000, 193000, 200000, 260000]) {
     for (const pad of [0, 1, 4097, 30000, 65535]) {
       for (const char of ["x", "字"]) {
         for (const lineEnd of ["\n", "\r\n"]) {
           const stream = messagesStream({ thinking: 3, text: ["前".repeat(pad % 9000), char.repeat(size), "后"] });
           const all = enc.encode(`: ${"p".repeat(pad)}\n\n${stream.join("")}`.replace(/\n/g, lineEnd));
+          const longest = Math.max(...splitSseEvents(new TextDecoder().decode(all)).events.map((e) => e.length));
           const blocks = new OutputCollector("messages");
           for (let i = 0; i < all.length; i += 65536) blocks.chunk(all.slice(i, i + 65536));
           blocks.finish();
           const got = snapshot(blocks, false);
+          assert.equal(got.overflow, longest > 128000, `${size} characters (event ${longest}) overflow`);
           for (const network of [1400, 16384]) {
-            assert.deepEqual(got, oldChunkReading(all, network), `${size} × ${char}, pad ${pad}, ${JSON.stringify(lineEnd)}, ${network}-byte chunks`);
+            const old = oldChunkReading(all, network);
+            const where = `${size} × ${char}, pad ${pad}, ${JSON.stringify(lineEnd)}, ${network}-byte chunks`;
+            if (longest <= 128000 - 4 || longest > 128000 + network) assert.deepEqual(got, old, where);
+            else { bandCases++; if (!old.overflow) bandEscapes++; }
           }
-          assert.equal(got.overflow, size > 128000, `${size} characters overflow`);
         }
       }
     }
   }
+  // The band is really exercised, and the old reading really let some events in it through.
+  t.diagnostic(`${bandEscapes} of ${bandCases} cases in the band escaped overflow in the old reading`);
+  assert.ok(bandCases > 0 && bandEscapes > 0, `${bandEscapes} of ${bandCases} band cases escaped overflow in the old reading`);
 });

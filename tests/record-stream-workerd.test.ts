@@ -44,6 +44,9 @@ function messagesEvents(thinking: number, text: number): string[] {
   return out;
 }
 
+const jsonReply = (bytes: number) =>
+  JSON.stringify({ model: "claude-opus-4-5", content: [{ type: "text", text: "y".repeat(bytes) }], stop_reason: "end_turn" });
+
 const WORKER = `
 import { observeResponse, OutputCollector } from ${JSON.stringify(join(ROOT, "src/gateway/record.ts"))};
 let chunks = 0;
@@ -86,6 +89,14 @@ before(async () => {
   }
   const upstream = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
+    const jsonBytes = Number(u.searchParams.get("json") ?? 0);
+    if (jsonBytes) { // one JSON reply of about that many bytes, written at once
+      res.writeHead(200, { "content-type": "application/json" });
+      upstreamLog = { written: 0, total: 1, closedEarly: false };
+      res.on("close", () => { if (!res.writableFinished) upstreamLog.closedEarly = true; });
+      res.end(jsonReply(jsonBytes), () => { upstreamLog.written = 1; });
+      return;
+    }
     const events = messagesEvents(Number(u.searchParams.get("thinking")), Number(u.searchParams.get("text")));
     const breakAt = Number(u.searchParams.get("breakAt") ?? -1);
     res.writeHead(200, { "content-type": "text/event-stream", "x-upstream": "kept" });
@@ -205,27 +216,29 @@ test("workerd: an upstream that breaks mid-stream errors the client's stream and
     const got = await record();
     assert.equal(got.interrupted, true);
     assert.equal(got.complete, false);
-    // Exactly what upstream wrote before it broke (it writes one event per tick, so all of them had arrived).
+    // A part of what upstream wrote before it broke: how much of it reached the recording branch before the error
+    // is a matter of timing, so only that it is a non-empty start of the text sent.
     const reference = new OutputCollector("messages", true, true);
     reference.chunk(enc.encode(messagesEvents(0, 200).slice(0, 80).join("")));
     reference.finish();
-    assert.equal(got.text, reference.text);
+    assert.ok(String(got.text).length > 0 && reference.text.startsWith(String(got.text)), `recorded ${JSON.stringify(got.text).slice(0, 60)}`);
   });
 
 test("workerd: a client that stops after a fast upstream has ended is recorded as interrupted, not complete",
   { skip }, async (t) => {
-    // Upstream writes 9 MB at once; the recording branch reads all of it while the client has read a little and
-    // paused (node:http, so the pause reaches the socket; fetch would buffer the body), more than the sockets in
-    // between hold, so the client's branch is still handing over. The record must wait for the client.
-    const events = messagesEvents(80000, 50);
+    // Upstream writes ~38 MB at once; the recording branch reads all of it while the client has read a little and
+    // paused (node:http, so the pause reaches the socket; fetch would buffer the body). That is many times what the
+    // sockets in between hold (a few MB even with autotuning), so the client's branch is still handing over. The
+    // record must wait for the client.
+    const events = messagesEvents(350000, 50);
     const bytes = enc.encode(events.join("")).length;
-    const request = http.get(`${base}/?thinking=80000&text=50&burst=1`);
+    const request = http.get(`${base}/?thinking=350000&text=50&burst=1`);
     t.after(() => request.destroy()); // also when an assertion fails, so the paused socket does not hold the run open
     const response = await new Promise<http.IncomingMessage>((r) => request.on("response", r));
     let received = 0;
     await new Promise<void>((r) => response.on("data", (piece: Buffer) => { received += piece.length; if (received > 100_000) { response.pause(); r(); } }));
     let progress = { chunks: 0, recorded: false };
-    for (let k = 0; k < 50 && progress.chunks < Math.floor(bytes / 65536); k++) {
+    for (let k = 0; k < 150 && progress.chunks < Math.floor(bytes / 65536); k++) {
       await new Promise((r) => setTimeout(r, 100));
       progress = await (await fetch(`${base}/progress`)).json() as typeof progress;
     }
@@ -237,7 +250,7 @@ test("workerd: a client that stops after a fast upstream has ended is recorded a
     assert.equal(got.complete, true, "the collector saw the whole reply; only the client stopped");
   });
 
-test("workerd: a slow client gets all of a reply over 1 MB that upstream sent at once, and it is recorded",
+test("workerd: a slow client gets all of a 5 MB reply that upstream sent at once, and it is recorded",
   { skip }, async (t) => {
     // node:http with a pause after every piece, so the slowness reaches workerd through the socket (fetch would
     // buffer the body as fast as it comes) and the tee has to hold what the client has not taken yet.
@@ -259,7 +272,7 @@ test("workerd: a slow client gets all of a reply over 1 MB that upstream sent at
       response.on("error", reject);
     });
     const bytes = Buffer.concat(parts);
-    assert.ok(bytes.length > 4_000_000);
+    assert.ok(bytes.length > 5_000_000, `${bytes.length} bytes`);
     assert.equal(bytes.toString(), expected, "byte for byte what upstream sent");
     assert.ok(upstreamDoneAt > 0 && upstreamDoneAt < parts.length / 2,
       `upstream had sent everything after ${upstreamDoneAt} of ${parts.length} client pieces: the rest waited in the tee`);
@@ -272,3 +285,39 @@ test("workerd: a slow client gets all of a reply over 1 MB that upstream sent at
       { text: reference.text, model: reference.model, complete: reference.complete, failed: reference.failed, truncated: reference.truncated, overflow: reference.overflow });
     t.diagnostic(`${bytes.length} bytes in ${parts.length} paused client pieces; upstream finished after piece ${upstreamDoneAt}`);
   });
+
+test("workerd: past 256000 characters of a JSON reply the recording branch lets go, so a slow client sets upstream's pace again",
+  { skip }, async (t) => {
+    // 40 MB of JSON, more than the record keeps (it is recorded as truncated / overflow) and far more than the sockets
+    // hold. With the recording branch still reading, the tee would take all of it from upstream at once and hold it
+    // for the paused client; with it cancelled, upstream can only write as fast as the client reads.
+    const size = 40_000_000;
+    const expected = jsonReply(size);
+    const request = http.get(`${base}/?json=${size}`);
+    t.after(() => request.destroy());
+    const response = await new Promise<http.IncomingMessage>((r) => request.on("response", r));
+    const parts: Buffer[] = [];
+    let received = 0;
+    await new Promise<void>((r) => {
+      const first = (piece: Buffer) => {
+        parts.push(piece); received += piece.length;
+        if (received > 1_000_000) { response.pause(); response.off("data", first); r(); }
+      };
+      response.on("data", first);
+    });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(upstreamLog.written, 0, "upstream has not been able to hand over the whole reply while the client is paused");
+    await new Promise<void>((resolve, reject) => {
+      response.on("data", (piece: Buffer) => parts.push(piece));
+      response.on("end", resolve);
+      response.on("error", reject);
+      response.resume();
+    });
+    const bytes = Buffer.concat(parts);
+    assert.equal(bytes.length, Buffer.byteLength(expected));
+    assert.ok(bytes.toString() === expected, "byte for byte what upstream sent");
+    const got = await record();
+    assert.deepEqual({ truncated: got.truncated, overflow: got.overflow, interrupted: got.interrupted, text: got.text },
+      { truncated: true, overflow: true, interrupted: false, text: "" });
+  });
+
