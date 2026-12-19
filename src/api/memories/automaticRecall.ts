@@ -1,13 +1,14 @@
 import { allowedIdentities, identityNamespace, loadConfig, type Identity } from "../../gateway/config";
-import { recallForHumanTurn, recordMemoryInjection } from "../../gateway/handler";
+import { recallForHumanTurn } from "../../gateway/handler";
 import { classifyTurn } from "../../gateway/protocol";
-import { isV2Enabled } from "../../memory/v2/recall";
 import type { AuthResult, Env } from "../../types";
 import { newId } from "../../utils/ids";
 import { json, openAiError } from "../../utils/json";
 import { isRecord, readString, resolveNamespace } from "../../utils/request";
 
-/** A box sends its own chat and records it separately. This endpoint only builds the gateway's recall block. */
+/** A box sends its own chat and records it separately. This endpoint only builds the gateway's recall block.
+ * Nothing counts as injected here, as the box may still fail: the ingest of the finished exchange confirms it
+ * with recall_id (ingest.ts), as /v1/hook/record does. */
 export async function automaticRecall(env: Env, auth: AuthResult, ctx: ExecutionContext, body: Record<string, unknown>) {
   const query = readString(body.query);
   if (!query) return openAiError("query is required", 400);
@@ -25,7 +26,6 @@ export async function automaticRecall(env: Env, auth: AuthResult, ctx: Execution
   }
   const reply = (patch: string, recallId: string | null = null) =>
     json({ patch, recall_id: recallId, meta: { namespace, backend: "auto-recall" } }, { headers: { "cache-control": "no-store" } });
-  if (!isV2Enabled(env)) return reply("");
 
   let identities: Identity[];
   try {
@@ -49,8 +49,6 @@ export async function automaticRecall(env: Env, auth: AuthResult, ctx: Execution
     const result = await recallForHumanTurn(env, ctx, identity, "messages", chat, turn, {
       recallId, turnId: recallId, awaitReceipt: true, keepInContext: true
     });
-    await recordMemoryInjection(env, recallId, result.memories)
-      .catch(() => console.error("automatic recall accounting failed"));
     return reply(result.text, recallId);
   } catch {
     return openAiError("Automatic recall unavailable", 503);
