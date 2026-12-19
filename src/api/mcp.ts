@@ -3,6 +3,7 @@ import type { Env, KeyProfile } from "../types";
 import { json } from "../utils/json";
 import { isRecord } from "../utils/request";
 import { handleCoreTool } from "./mcp/handlers/core";
+import { handleJournalTool } from "./mcp/handlers/journal";
 import { handleMemoryTool } from "./mcp/handlers/memories";
 import { handleReviewTool } from "./mcp/handlers/review";
 import {
@@ -30,6 +31,9 @@ async function callTool(
 
   const coreResult = await handleCoreTool(name, requested, args, env, ctx, profile);
   if (coreResult) return coreResult;
+
+  const journalResult = await handleJournalTool(name, args, env, profile);
+  if (journalResult) return journalResult;
 
   const memoryResult = await handleMemoryTool(name, requested, args, env, ctx, profile, (nextParams) => callTool(env, ctx, profile, nextParams));
   if (memoryResult) return memoryResult;

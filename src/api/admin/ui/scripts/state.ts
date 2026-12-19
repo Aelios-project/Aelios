@@ -10,6 +10,7 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
       { id: 'precious', label: '珍贵', labelEn: 'Keepsakes' },
       { id: 'glossary', label: '黑话', labelEn: 'Our words' },
       { id: 'notebook', label: '小本本', labelEn: 'Notebook' },
+      { id: 'journal', label: '手记', labelEn: 'Assistant journal' },
       { id: 'handoff', label: '交接信', labelEn: 'Handoff' },
       { id: 'world', label: '世界知识', labelEn: 'World facts' }
     ],
@@ -94,6 +95,16 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
     notebookPages: [],
     notebookDraft: null,
     notebookLoaded: false,
+    // 手记：按日期倒序一页页翻，能搜、能按日期区间筛、能删单条。
+    journalItems: [],
+    journalLoaded: false,
+    journalQuery: '',
+    journalFrom: '',
+    journalTo: '',
+    journalNextOffset: null,
+    // 上一次成功列出时用的搜索词和日期：「加载更多」接着它翻，不拿输入框里还没提交的条件接旧的 offset。
+    journalApplied: { q: '', from: '', to: '' },
+    journalLoading: false,
 
     diaryDailies: [],
     diaryJobs: [],

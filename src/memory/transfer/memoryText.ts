@@ -1,3 +1,4 @@
+import { isJournalDate, JOURNAL_CONTENT_MAX } from "../../db/v2/journal";
 import { CANONICAL_MEMORY_TYPES, type CanonicalMemoryType } from "../canonicalTypes";
 
 // 记忆的文字格式：导出成人能看、能直接改的 md (和字段齐全的 jsonl)，以及把这两种、
@@ -6,17 +7,18 @@ import { CANONICAL_MEMORY_TYPES, type CanonicalMemoryType } from "../canonicalTy
 // md 一行一条：
 //   - 2026-09-21 咲咲答题要先给答案，再讲选项。 #学习 #答题 `preference:answer-style`
 // 开头是日期 (可省)，接着可以有 [类型]，然后正文；末尾 # 开头的是标签，反引号里的是 fact_key。
-// 二级标题决定类型 (「## 偏好 preference」下面的都是偏好)；「## 珍贵」下面的是珍贵原文。
+// 二级标题决定类型 (「## 偏好 preference」下面的都是偏好)；「## 珍贵」下面的是珍贵原文，「## 手记」下面的是手记
+// (开头的日期是这条记的是哪天)。
 // 正文换行时续行缩进两格。正文里本来就有的 # 和反引号写成 \# 和 \`，免得被当成标签和 key。
 
-export type TransferKind = "memory" | "precious";
+export type TransferKind = "memory" | "precious" | "journal";
 
 export interface ImportEntry {
   kind: TransferKind;
   content: string;
   /** 8 个固定类型之一；没写就是 null，导入时按 fact 处理。 */
   type: CanonicalMemoryType | null;
-  /** YYYY-MM-DD */
+  /** YYYY-MM-DD。手记是它的 entry_date (记的是哪天)。 */
   date: string | null;
   /** jsonl 里带的完整时间 */
   createdAt: string | null;
@@ -63,6 +65,14 @@ export interface ExportPreciousRow {
   created_at: string;
 }
 
+export interface ExportJournalRow {
+  id: string;
+  content: string;
+  entry_date: string;
+  source: string;
+  created_at: string;
+}
+
 export const MEMORY_TYPE_LABELS: Record<CanonicalMemoryType, string> = {
   fact: "事实",
   event: "事件",
@@ -77,6 +87,11 @@ export const MEMORY_TYPE_LABELS: Record<CanonicalMemoryType, string> = {
 export const MAX_IMPORT_ENTRIES = 5000;
 export const MAX_ENTRY_CHARS = 4000;
 
+/** 一条最多多少字：手记跟着手记表的上限，其余是 MAX_ENTRY_CHARS。 */
+export function maxEntryChars(kind: TransferKind): number {
+  return kind === "journal" ? JOURNAL_CONTENT_MAX : MAX_ENTRY_CHARS;
+}
+
 // 标题、[类型] 里出现这些词就归到对应类型。先查珍贵，再查英文名，最后中文词。
 const TYPE_WORDS: Array<[CanonicalMemoryType, string[]]> = [
   ["relationship", ["关系", "感情", "恋爱", "人际", "我们俩", "我们"]],
@@ -89,6 +104,7 @@ const TYPE_WORDS: Array<[CanonicalMemoryType, string[]]> = [
   ["note", ["笔记", "备注", "其他", "其它", "杂项", "补充"]]
 ];
 const PRECIOUS_WORDS = ["珍贵", "珍藏", "precious"];
+const JOURNAL_WORDS = ["手记", "journal"];
 
 export function mapTypeName(name: string | null | undefined): CanonicalMemoryType | null {
   const text = (name ?? "").trim().toLowerCase();
@@ -107,6 +123,11 @@ function isPreciousName(name: string): boolean {
   return PRECIOUS_WORDS.some((word) => text.includes(word));
 }
 
+function isJournalName(name: string): boolean {
+  const text = name.trim().toLowerCase();
+  return JOURNAL_WORDS.some((word) => text.includes(word));
+}
+
 // ---------------------------------------------------------------------------
 // 导出
 // ---------------------------------------------------------------------------
@@ -121,6 +142,38 @@ function escapeContent(content: string): string {
     .replace(/\n/g, "\n  ");
   // 正文开头像日期、像 [类型]、或是破折号冒号这些分隔符，导回去会被当成条目头吃掉：前面垫一个 \。
   return /^[[【\\|｜:：,，、—–-]/.test(escaped) || DATE_HEAD_RE.test(escaped) ? `\\${escaped}` : escaped;
+}
+
+// 手记多半是几段话，段落间的空行要能往返：md 里条目内不能有空行 (会把条目断开)，所以手记一节里
+// 空行写成只有一个 \ 的续行，本来就只有反斜杠的一行再多垫一个 \。第一行不动 (它前面有日期，另有垫 \ 的规矩)。
+// 只用于「## 手记」这一节；普通记忆和珍贵的写法不变。
+const BACKSLASH_LINE = /^\\+$/;
+// ~~~ 开头的续行会被当成代码围栏，把条目断开、围栏里的字丢掉：前面垫一个 \ (已经垫过的再垫一个)，读回来去掉一个。
+// ``` 不用管：反引号本来就写成 \`。
+const TILDE_FENCE_LINE = /^\\*~~~/;
+const ESCAPED_TILDE_FENCE_LINE = /^\\+~~~/;
+
+function escapeJournalContent(content: string): string {
+  const escaped = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(/`/g, "\\`")
+    .replace(/(^|\s)#/g, "$1\\#")
+    .split("\n")
+    .map((line, index) => {
+      if (index === 0) return line;
+      if (!line.trim()) return "\\";
+      if (BACKSLASH_LINE.test(line.trim())) return `\\${line.trim()}`;
+      return TILDE_FENCE_LINE.test(line.trim()) ? `\\${line.trim()}` : line;
+    })
+    .join("\n  ");
+  return /^[[【\\|｜:：,，、—–-]/.test(escaped) || DATE_HEAD_RE.test(escaped) ? `\\${escaped}` : escaped;
+}
+
+/** 手记一节里读回来的续行：只有反斜杠的一行去掉一个 \ (只剩一个的就是空行)，垫过 \ 的 ~~~ 行也去掉一个。 */
+function unescapeJournalLines(lines: string[]): string[] {
+  return lines.map((line, index) =>
+    index > 0 && (BACKSLASH_LINE.test(line) || ESCAPED_TILDE_FENCE_LINE.test(line)) ? line.slice(1) : line);
 }
 
 function formatTag(tag: string): string | null {
@@ -171,12 +224,14 @@ export function formatMemoriesMarkdown(input: {
   timeZone: string;
   memories: ExportMemoryRow[];
   precious: ExportPreciousRow[];
+  journal?: ExportJournalRow[];
 }): string {
+  const journal = input.journal ?? [];
   const heading = input.title ? `${input.title}（${input.namespace}）` : input.namespace;
   const lines = [
     `# Aelios 记忆：${heading}`,
     "",
-    `> 导出于 ${timeLabelIn(input.exportedAt, input.timeZone)}（${input.timeZone}），记忆 ${input.memories.length} 条，珍贵 ${input.precious.length} 条。`,
+    `> 导出于 ${timeLabelIn(input.exportedAt, input.timeZone)}（${input.timeZone}），记忆 ${input.memories.length} 条，珍贵 ${input.precious.length} 条${journal.length > 0 ? `，手记 ${journal.length} 条` : ""}。`,
     ">",
     "> 这份文件可以直接改，改完在 Aelios 后台「更多 → 导入导出」导回去。",
     "> 一行一条：开头是日期，接着是正文；# 开头的是标签，最后反引号里是这条记忆的 key。",
@@ -216,6 +271,14 @@ export function formatMemoriesMarkdown(input: {
     }
   }
 
+  // 手记：开头的日期是 entry_date；段落间的空行写成只有 \ 的续行 (escapeJournalContent)。
+  if (journal.length > 0) {
+    lines.push("", "## 手记 journal", "", "> 手记里段落之间的空行写成只有一个 \\ 的一行，导回去会还原成空行。", "");
+    const rows = [...journal].sort((a, b) =>
+      a.entry_date.localeCompare(b.entry_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    for (const item of rows) lines.push(`- ${item.entry_date} ${escapeJournalContent(item.content)}`);
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -224,7 +287,9 @@ export function formatMemoriesJsonl(input: {
   exportedAt: string;
   memories: ExportMemoryRow[];
   precious: ExportPreciousRow[];
+  journal?: ExportJournalRow[];
 }): string {
+  const journal = input.journal ?? [];
   const lines = [
     JSON.stringify({
       kind: "aelios_export",
@@ -232,10 +297,12 @@ export function formatMemoriesJsonl(input: {
       namespace: input.namespace,
       exported_at: input.exportedAt,
       memories: input.memories.length,
-      precious: input.precious.length
+      precious: input.precious.length,
+      ...(journal.length > 0 ? { journal: journal.length } : {})
     }),
     ...input.memories.map((memory) => JSON.stringify({ kind: "memory", ...memory })),
-    ...input.precious.map((item) => JSON.stringify({ kind: "precious", ...item }))
+    ...input.precious.map((item) => JSON.stringify({ kind: "precious", ...item })),
+    ...journal.map((item) => JSON.stringify({ kind: "journal", ...item }))
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -354,24 +421,31 @@ function parseMarkdown(text: string): ParsedImport {
 
   const flush = () => {
     if (!current) return;
-    const parsed = parseEntryText(current.join("\n"));
+    const parsed = parseEntryText((sectionKind === "journal" ? unescapeJournalLines(current) : current).join("\n"));
     current = null;
     if (!parsed.content) {
       skipped += 1;
       return;
     }
-    if (Array.from(parsed.content).length > MAX_ENTRY_CHARS) {
+    const dateWarning = sectionKind === "journal" ? journalDateWarning(parsed.date, parsed.content) : null;
+    if (dateWarning) {
       skipped += 1;
-      warnings.push(`有一条超过 ${MAX_ENTRY_CHARS} 字，跳过了：「${Array.from(parsed.content).slice(0, 30).join("")}…」`);
+      warnings.push(dateWarning);
+      return;
+    }
+    const limit = maxEntryChars(sectionKind);
+    if (Array.from(parsed.content).length > limit) {
+      skipped += 1;
+      warnings.push(`有一条超过 ${limit} 字，跳过了：「${Array.from(parsed.content).slice(0, 30).join("")}…」`);
       return;
     }
     entries.push({
       kind: sectionKind,
       content: parsed.content,
-      type: parsed.type ?? sectionType,
+      type: sectionKind === "journal" ? null : parsed.type ?? sectionType,
       date: parsed.date,
       createdAt: null,
-      tags: parsed.tags,
+      tags: sectionKind === "journal" ? [] : parsed.tags,
       factKey: sectionKind === "memory" ? parsed.factKey : null,
       importance: null,
       confidence: null,
@@ -382,6 +456,11 @@ function parseMarkdown(text: string): ParsedImport {
   const setSection = (title: string) => {
     if (isPreciousName(title)) {
       sectionKind = "precious";
+      sectionType = null;
+      return;
+    }
+    if (isJournalName(title)) {
+      sectionKind = "journal";
       sectionType = null;
       return;
     }
@@ -484,7 +563,14 @@ function entryFromObject(value: unknown): ImportEntry | "header" | null {
       createdAt = new Date(createdRaw).toISOString();
     }
   }
-  const kind: TransferKind = object.kind === "precious" ? "precious" : "memory";
+  const kind: TransferKind = object.kind === "precious" ? "precious" : object.kind === "journal" ? "journal" : "memory";
+  // 手记的日期是 entry_date (记的是哪天，可以早于写下的时间)。
+  if (kind === "journal") {
+    const entryDate = readObjectString(object, ["entry_date"]);
+    const head = entryDate?.match(DATE_HEAD_RE);
+    const day = head ? normalizeDate(head[1], head[2], head[3]) : null;
+    if (day) date = day;
+  }
   const typeName = readObjectString(object, ["type", "category"]) ?? readObjectString(metadata, ["type", "category"]);
   return {
     kind,
@@ -492,7 +578,7 @@ function entryFromObject(value: unknown): ImportEntry | "header" | null {
     type: kind === "memory" ? mapTypeName(typeName) : null,
     date,
     createdAt,
-    tags: cleanTags(object.tags ?? metadata.tags),
+    tags: kind === "journal" ? [] : cleanTags(object.tags ?? metadata.tags),
     factKey: kind === "memory" ? cleanFactKey(object.fact_key ?? object.key ?? metadata.fact_key) : null,
     importance: clampUnit(object.importance ?? metadata.importance),
     confidence: clampUnit(object.confidence ?? metadata.confidence),
@@ -512,6 +598,15 @@ function collectJsonItems(value: unknown): unknown[] {
   return [];
 }
 
+/**
+ * 手记的日期要是日历上真有的一天 (2026-02-31 这种在预览时就跳过并说明，不等写入时失败)。
+ * 晚于今天的日期是放行的：恢复备份、跨时区都会遇到，这是有意的 (只有 journal 工具和 REST 写入才卡「最晚明天」)。
+ */
+function journalDateWarning(date: string | null, content: string): string | null {
+  if (date === null || isJournalDate(date)) return null;
+  return `有一条手记的日期 ${date} 不存在，跳过了：「${Array.from(content).slice(0, 30).join("")}…」`;
+}
+
 function parseJsonItems(items: unknown[], format: ImportTextFormat): ParsedImport {
   const entries: ImportEntry[] = [];
   const warnings: string[] = [];
@@ -527,9 +622,16 @@ function parseJsonItems(items: unknown[], format: ImportTextFormat): ParsedImpor
       skipped += 1;
       continue;
     }
-    if (Array.from(entry.content).length > MAX_ENTRY_CHARS) {
+    const limit = maxEntryChars(entry.kind);
+    if (Array.from(entry.content).length > limit) {
       skipped += 1;
-      warnings.push(`有一条超过 ${MAX_ENTRY_CHARS} 字，跳过了：「${Array.from(entry.content).slice(0, 30).join("")}…」`);
+      warnings.push(`有一条超过 ${limit} 字，跳过了：「${Array.from(entry.content).slice(0, 30).join("")}…」`);
+      continue;
+    }
+    const dateWarning = entry.kind === "journal" ? journalDateWarning(entry.date, entry.content) : null;
+    if (dateWarning) {
+      skipped += 1;
+      warnings.push(dateWarning);
       continue;
     }
     entries.push(entry);

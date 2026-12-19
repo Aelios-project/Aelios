@@ -34,6 +34,7 @@ import {
 } from "./api/memories";
 import { handleMcp } from "./api/mcp";
 import { handleNotebookApi } from "./api/notebook";
+import { handleJournalApi } from "./api/journal";
 import { handleHandoffApi } from "./api/handoff";
 import { handleRawMessage } from "./api/raw";
 import { handleImportApi } from "./api/transfer";
@@ -176,6 +177,10 @@ export default {
 
     if (url.pathname === "/v1/notebook" || url.pathname.startsWith("/v1/notebook/")) {
       return handleNotebookApi(request, env);
+    }
+
+    if (url.pathname === "/v1/journal" || url.pathname.startsWith("/v1/journal/")) {
+      return handleJournalApi(request, env);
     }
 
     if (url.pathname.startsWith("/v1/longtail/")) {

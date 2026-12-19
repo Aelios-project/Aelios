@@ -219,7 +219,7 @@ test("export to md and jsonl, then import the file back unchanged", async () => 
 
   // Importing the export back changes nothing.
   const result = await call("/v1/import/entries?namespace=default", { body: { fingerprint: "md-back", mode: "direct", entries: parsed.entries } });
-  assert.deepEqual(result.body.data.counts, { created: 0, updated: 0, unchanged: 2, duplicate: 1, queued: 0, precious: 0, failed: 0 });
+  assert.deepEqual(result.body.data.counts, { created: 0, updated: 0, unchanged: 2, duplicate: 1, queued: 0, precious: 0, journal: 0, failed: 0 });
 
   // jsonl keeps every field and reads back the same way.
   const jsonl = await call("/v1/memories/export?format=jsonl&namespace=wangshu");
@@ -292,7 +292,7 @@ test("importing tidied entries: dated, deduplicated, precious, and similar ones 
     fingerprint: "entries-1", mode: "direct", name: "旧 AI 清单", start_index: 0, total: entries.length, entries
   } });
   assert.equal(result.status, 200);
-  assert.deepEqual(result.body.data.counts, { created: 2, updated: 0, unchanged: 0, duplicate: 1, queued: 1, precious: 1, failed: 0 });
+  assert.deepEqual(result.body.data.counts, { created: 2, updated: 0, unchanged: 0, duplicate: 1, queued: 1, precious: 1, journal: 0, failed: 0 });
 
   const created = all("SELECT m.*, lc.fact_key AS lc_key FROM memories m JOIN memory_lifecycle lc ON lc.memory_id = m.id WHERE m.source = 'import' ORDER BY m.created_at");
   assert.equal(created.length, 2);
@@ -317,7 +317,7 @@ test("importing tidied entries: dated, deduplicated, precious, and similar ones 
   // Importing the same list again adds nothing new.
   env.VECTORIZE.query = async () => ({ matches: [] });
   const again = await call("/v1/import/entries?namespace=default", { body: { fingerprint: "entries-1", mode: "direct", entries } });
-  assert.deepEqual(again.body.data.counts, { created: 0, updated: 0, unchanged: 0, duplicate: 4, queued: 1, precious: 0, failed: 0 });
+  assert.deepEqual(again.body.data.counts, { created: 0, updated: 0, unchanged: 0, duplicate: 4, queued: 1, precious: 0, journal: 0, failed: 0 });
   assert.equal((await call("/v1/import/candidates?namespace=default")).body.counts.pending, 1); // still waiting, not written
   assert.equal(all("SELECT * FROM memories WHERE source = 'import'").length, 2);
 

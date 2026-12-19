@@ -130,7 +130,7 @@ export const ADMIN_TAB_TRANSFER = `      <!-- ===== 导入导出 ===== -->
               <div class="max-h-72 overflow-auto rounded-[12px] p-3" style="background: var(--soft)">
                 <template x-for="(entry, index) in transfer.preview.entries.slice(0, 50)" :key="index">
                   <div class="flex items-start gap-2 py-1 text-[13px] leading-6">
-                    <span class="chip" :class="entry.kind === 'precious' ? 'chip-coral' : typeChipClass(entry.type || 'fact')" x-text="entry.kind === 'precious' ? L('珍贵', 'Keepsake') : typeLabel(entry.type || 'fact')"></span>
+                    <span class="chip" :class="entry.kind === 'precious' ? 'chip-coral' : entry.kind === 'journal' ? 'chip-violet' : typeChipClass(entry.type || 'fact')" x-text="entry.kind === 'precious' ? L('珍贵', 'Keepsake') : entry.kind === 'journal' ? L('手记', 'Assistant journal') : typeLabel(entry.type || 'fact')"></span>
                     <span class="min-w-0 flex-1"><span class="muted" x-text="entry.date ? entry.date + ' ' : ''"></span><span x-text="entry.content"></span> <span class="muted" x-text="(entry.tags || []).map(function(tag) { return '#' + tag; }).join(' ')"></span></span>
                   </div>
                 </template>

@@ -8,6 +8,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       if (this.page === 'diary') tasks.push(this.loadDiary());
       if (this.page === 'memory' && this.moreView === 'world') tasks.push(this.loadWorldFacts());
       if (this.page === 'memory' && this.moreView === 'notebook') tasks.push(this.loadNotebook());
+      if (this.page === 'memory' && this.moreView === 'journal') tasks.push(this.loadJournal());
       if (this.page === 'memory' && this.moreView === 'handoff') tasks.push(this.loadHandoff());
       if (this.page === 'transfer') tasks.push(this.loadTransferInfo(), this.loadImportBatches());
       if (this.page === 'review' && this.reviewTab === 'import') tasks.push(this.loadImportBatches(), this.loadImportCandidates(true));
@@ -399,6 +400,8 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         this.loadHandoff();
       } else if (this.moreView === 'notebook') {
         this.loadNotebook();
+      } else if (this.moreView === 'journal') {
+        this.loadJournal();
       } else if (this.moreView === 'important') {
         this.loadMemories();
       } else {
@@ -859,6 +862,59 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         this.notebookDraft = null;
         await this.loadNotebook();
         this.notify(this.L('这一页已删除', 'Page deleted'));
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+    journalPath(offset, filter) {
+      const params = ['limit=50', 'offset=' + offset];
+      if (filter.q) params.push('q=' + encodeURIComponent(filter.q));
+      if (filter.from) params.push('from=' + encodeURIComponent(filter.from));
+      if (filter.to) params.push('to=' + encodeURIComponent(filter.to));
+      return this.withNamespace('/v1/journal?' + params.join('&'));
+    },
+    // more 为 true 时用上一次成功列出的条件接着往下翻；否则按输入框里现在的搜索词和日期从头列。
+    async loadJournal(more) {
+      const revision = this.spaceRevision;
+      const filter = more ? this.journalApplied : { q: this.journalQuery.trim(), from: this.journalFrom, to: this.journalTo };
+      const offset = more ? this.journalNextOffset || 0 : 0;
+      this.journalLoading = true;
+      try {
+        const data = await this.request(this.journalPath(offset, filter));
+        if (revision !== this.spaceRevision) return;
+        const rows = data.data || [];
+        if (more) {
+          // 翻页期间别处新写了一条，下一页会重出上一页最后一条：按 id 去掉已有的。
+          const seen = {};
+          this.journalItems.forEach(function(entry) { seen[entry.id] = true; });
+          this.journalItems = this.journalItems.concat(rows.filter(function(entry) { return !seen[entry.id]; }));
+        } else {
+          this.journalItems = rows;
+          this.journalApplied = filter;
+        }
+        this.journalNextOffset = data.paging && data.paging.has_more ? data.paging.next_offset : null;
+        this.journalLoaded = true;
+      } catch (error) {
+        if (revision !== this.spaceRevision) return;
+        this.notify(error.message);
+      } finally {
+        if (revision === this.spaceRevision) this.journalLoading = false;
+      }
+      this.icons();
+    },
+    clearJournalFilter() {
+      this.journalQuery = ''; this.journalFrom = ''; this.journalTo = '';
+      this.loadJournal();
+    },
+    async removeJournalEntry(item) {
+      const preview = String(item.content || '').slice(0, 30);
+      if (!window.confirm(this.L('确认删除 ' + item.entry_date + ' 的这条手记？「' + preview + '…」删了找不回来。', 'Delete this journal entry from ' + item.entry_date + '? “' + preview + '…” cannot be restored.'))) return;
+      try {
+        await this.request(this.withNamespace('/v1/journal/' + encodeURIComponent(item.id)), { method: 'DELETE' });
+        this.journalItems = this.journalItems.filter(function(entry) { return entry.id !== item.id; });
+        // 删掉的那条原本占着一个位置，下一页要往前挪一位，不然会漏掉一条。
+        if (this.journalNextOffset !== null) this.journalNextOffset = Math.max(0, this.journalNextOffset - 1);
+        this.notify(this.L('这条手记已删除', 'Journal entry deleted'));
       } catch (error) {
         this.notify(error.message);
       }

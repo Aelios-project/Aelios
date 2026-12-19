@@ -168,7 +168,7 @@ Open `/admin` to inspect and manage every memory space. The sidebar switches bet
 | **Home** | Today's conversations and the latest Daytime Dream result. Last night’s card shows chat processing, candidate review, and journal writing for the same dialogue date |
 | **Review** | Pending memory candidates. Clef classifies unfamiliar Daytime Dream operations during its nightly evidence review. Proposals it cannot resolve stay visible with a reason. Memory changes appear under **Auto-handled this week** with one-click undo. When Clef is off, candidates wait for manual or MCP review; an unclassified proposal can be kept as a new memory or discarded. Imported candidates always wait under **Imported** |
 | **Journal** | Daily, weekly, and monthly entries (weeks older than ~5 weeks fold into the monthly entry), with **Rewrite from the originals** for days still within transcript retention |
-| **Memories** | Browse, search, edit, merge, and inspect version history across **Core**, **Keepsakes**, **Our words**, **Notebook**, **Handoff**, and **World facts** |
+| **Memories** | Browse, search, edit, merge, and inspect version history across **Core**, **Keepsakes**, **Our words**, **Notebook**, **Assistant journal**, **Handoff**, and **World facts** (Assistant journal browses, searches and deletes the entries your assistant wrote with the `journal` tool; it is separate from the nightly diary) |
 | **Star map** | Interactive 3D memory graph opened in its own page (`/admin/starmap`) |
 | **Dream activity** | Daytime retries, nightly batch history, and actual memory changes by date. Open technical details for model names and run IDs. Continue a date from its saved progress |
 | **Import & export** | Backup export (`md` or `jsonl`), structured entry import, chat log extraction, and zero-LLM chat archiving |
@@ -235,7 +235,7 @@ You have access to my Aelios memory connector for long-term memory. Call wake_up
 ```
 
 - **Direct-chat clients** Chats in the official Claude app skip the gateway, so `log_conversation` hands the transcript to Aelios for daytime/nightly Dream and journals. Gateway clients record automatically and skip `log_conversation`.
-- **Tool sets** Twelve everyday tools are listed by default. Append `&tools=all` to include maintenance tools (`memory_get` and `memory_export`).
+- **Tool sets** Thirteen everyday tools are listed by default. Append `&tools=all` to include maintenance tools (`memory_get` and `memory_export`).
 
 ### Magpie gateway plugin
 
@@ -309,6 +309,7 @@ All endpoints other than `/health` and `/admin` require `Authorization: Bearer <
 | `GET` | `/v1/memory_boot` | Cold-start pack (omits current handoff) |
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | Current handoff letter with `expected_revision` optimistic lock |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`, `/v1/notebook/:id` | Named working-note pages (`DELETE ?confirm=all` clears the space) |
+| `GET` / `POST` / `DELETE` | `/v1/journal`, `/v1/journal/:id` | The assistant's own append-only journal: list by date (`date`, `from`, `to`), keyword search (`q`), read, write (`content`, optional `date` and `client_key`) and delete one entry. Never recalled automatically, never expires, never touched by Dream |
 | `GET` / `POST` / `DELETE` | `/v1/precious`, `/v1/glossary` | Keepsake originals (a `client_key` on `POST /v1/precious` writes one once; the same key again returns it, and one with the same content written without a key takes the key) and shared glossary |
 | `GET` / `POST` | `/v1/diary`, `/v1/diary/recent`, `/admin/diary-rewrite` | Journal reads and rewriting a retained day from raw chat |
 | `GET` / `POST` | `/v1/dream/status`, `/run`, `/resolve`, `/admin/dream/harvest` | Dream status, sync or queued manual runs, stale-run resolution, and per-night harvest |
@@ -317,7 +318,7 @@ All endpoints other than `/health` and `/admin` require `Authorization: Bearer <
 
 ## MCP tools
 
-- **Default 12 tools** `wake_up`, `recall`, `remember`, `keep_moment`, `forget`, `learn_word`, `read_diary`, `search_chat`, `log_conversation`, `list_memories`, `handoff`, `notebook`
+- **Default 13 tools** `wake_up`, `recall`, `remember`, `keep_moment`, `forget`, `learn_word`, `read_diary`, `search_chat`, `log_conversation`, `list_memories`, `handoff`, `notebook`, `journal`
 - **When `CLEF_AUTO_REVIEW` is off** Also lists `memory_candidates` and `memory_review`
 - **With `&tools=all`** Also lists `memory_get` and `memory_export`
 - **Legacy aliases** `memory_boot`, `memory_recall`, `memory_search`, `memory_upsert`, `memory_supersede`, `memory_archive`, `memory_delete`, `memory_ingest`, `memory_pin`, `glossary_set`, `diary_get`, and `memory_list` stay callable for older scripts while remaining hidden from `tools/list`

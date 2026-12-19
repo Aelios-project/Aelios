@@ -264,6 +264,36 @@ export const ADMIN_TAB_MEMORIES = `      <!-- ===== 记忆库：重要 + 珍贵 
           </div>
         </div>
 
+        <div x-show="moreView === 'journal'" class="flex flex-col gap-3">
+          <p class="text-[13px] muted">${t("助手自己写的手记：带日期的感想、今天过得怎么样。不会被自动想起，只有助手自己翻或搜才看到；不过期，夜里也不整理、不改写。", "Your assistant's own journal: dated reflections and how a day went. Never recalled on its own; only seen when your assistant browses or searches it. Never expires and is never tidied or rewritten at night.")}</p>
+          <div class="panel panel-pad grid gap-3">
+            <div class="flex flex-wrap gap-2">
+              <label class="search min-w-0 flex-1">${I.search}<input x-model="journalQuery" @keydown.enter.prevent="loadJournal()" type="search" :placeholder="L('搜手记，几个词用空格隔开', 'Search the journal; separate words with spaces')" :aria-label="L('搜手记', 'Search the journal')"></label>
+              <button type="button" @click="loadJournal()" :disabled="journalLoading" class="btn btn-primary" x-text="L('搜索', 'Search')"></button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-[13px] muted">
+              <label class="flex items-center gap-2"><span>${t("从", "From")}</span><input type="date" x-model="journalFrom" @change="loadJournal()" class="field field-sm"></label>
+              <label class="flex items-center gap-2"><span>${t("到", "To")}</span><input type="date" x-model="journalTo" @change="loadJournal()" class="field field-sm"></label>
+              <button type="button" x-show="journalQuery || journalFrom || journalTo" @click="clearJournalFilter()" class="btn btn-sm" x-text="L('清除筛选', 'Clear filters')"></button>
+            </div>
+          </div>
+          <template x-if="journalLoaded && journalItems.length === 0"><div class="panel empty" x-text="journalQuery || journalFrom || journalTo ? L('没有找到。', 'Nothing found.') : L('手记还是空的。', 'The journal is empty.')"></div></template>
+          <div x-show="journalItems.length" class="panel divide">
+            <template x-for="item in journalItems" :key="item.id">
+              <div class="flex items-start gap-3 px-[18px] py-3.5">
+                <div class="min-w-0 flex-1">
+                  <div class="mb-1 text-xs muted" x-text="item.entry_date + ' · ' + L('写于 ', 'written ') + fmt(item.created_at)"></div>
+                  <p class="whitespace-pre-wrap wrap-anywhere text-sm leading-7" x-text="item.content"></p>
+                </div>
+                <button type="button" @click="removeJournalEntry(item)" class="icon-btn" :aria-label="L('删除', 'Delete')" :title="L('删除', 'Delete')">${I.trash}</button>
+              </div>
+            </template>
+            <div x-show="journalNextOffset !== null" class="flex justify-end px-[18px] py-3" style="border-top: 1px solid var(--div)">
+              <button type="button" @click="loadJournal(true)" :disabled="journalLoading" class="btn btn-sm" x-text="journalLoading ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')"></button>
+            </div>
+          </div>
+        </div>
+
         <div x-show="moreView === 'world'" class="flex flex-col gap-3">
           <p class="text-[13px] muted">${t("和你本人无关的常识、资料，平时不进对话，问到时才查。", "General knowledge and reference material, not about you. Only looked up when asked.")}</p>
           <div class="panel panel-pad grid gap-3">

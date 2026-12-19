@@ -189,7 +189,8 @@ export async function handleExportMemories(request: Request, env: Env, profile: 
         "content-disposition": `attachment; filename="${document.filename}"`,
         "cache-control": "no-store",
         "x-aelios-memories": String(document.memories),
-        "x-aelios-precious": String(document.precious)
+        "x-aelios-precious": String(document.precious),
+        "x-aelios-journal": String(document.journal)
       }
     });
   }
