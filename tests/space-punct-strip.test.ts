@@ -15,11 +15,17 @@ test("every BMP code unit alone, and next to letters, is kept or dropped as the 
   }
 });
 
-test("every astral code point is kept or dropped as the regex does", () => {
-  for (let cp = 0x10000; cp <= 0x10ffff; cp++) {
-    const c = String.fromCodePoint(cp);
-    if (withoutSpaceOrPunctuation(c) !== reference(c)) assert.fail(`U+${cp.toString(16)}`);
+test("every astral code point is kept or dropped as the regex does, first seen and from the cache", () => {
+  for (const round of [0, 1]) {
+    for (let cp = 0x10000; cp <= 0x10ffff; cp++) {
+      const c = String.fromCodePoint(cp);
+      if (withoutSpaceOrPunctuation(c) !== reference(c)) assert.fail(`U+${cp.toString(16)}, round ${round}`);
+    }
   }
+  // Punctuation and non-punctuation astral code points repeated (cache hits), with the cache refilled in between.
+  const astral = "\u{10100}\u{1F600}\u{12470}\u{20000}\u{1D49C}\u{16E97}\u{1F44D}";
+  const text = `${astral}字，${astral}`.repeat(500);
+  assert.equal(withoutSpaceOrPunctuation(text), reference(text));
 });
 
 test("mixed text, lone and reversed surrogates, runs and edges match the regex", () => {

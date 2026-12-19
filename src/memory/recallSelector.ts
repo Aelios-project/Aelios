@@ -54,11 +54,13 @@ const canonical = (s: string) => withoutSpaceOrPunctuation(s.toLowerCase());
 // history with it on every recall (about 5 ms for a 100-message, 100000-character conversation in Node). Here each
 // UTF-16 unit outside surrogate pairs is looked up in a table filled on first sight by testing that one character
 // with the same regex, so the decision per character is the regex's own. A surrogate pair is tested as its one
-// code point (not cached); a lone surrogate is a code point of its own under the u flag, matched by neither \s nor
+// code point, cached in a bounded map (emoji-heavy text repeats a few of them); a lone surrogate is a code point of its own under the u flag, matched by neither \s nor
 // \p{P}, and the same single-character test keeps it.
 const SPACE_OR_PUNCTUATION = /[\s\p{P}]/u;
 /** Per BMP code unit: 0 not looked up yet, 1 kept, 2 dropped. */
 const DROPPED = new Uint8Array(0x10000);
+/** Per astral code point seen: dropped or not. Cleared when full; only a bound on memory. */
+const ASTRAL_DROPPED = new Map<number, boolean>();
 export function withoutSpaceOrPunctuation(s: string): string {
   let out = "";
   let from = 0;
@@ -69,7 +71,14 @@ export function withoutSpaceOrPunctuation(s: string): string {
     const next = code >= 0xd800 && code <= 0xdbff && i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
     if (next >= 0xdc00 && next <= 0xdfff) {
       width = 2;
-      drop = SPACE_OR_PUNCTUATION.test(s.slice(i, i + 2));
+      const point = (code - 0xd800) * 0x400 + (next - 0xdc00) + 0x10000;
+      let known = ASTRAL_DROPPED.get(point);
+      if (known === undefined) {
+        known = SPACE_OR_PUNCTUATION.test(s.slice(i, i + 2));
+        if (ASTRAL_DROPPED.size >= 4096) ASTRAL_DROPPED.clear();
+        ASTRAL_DROPPED.set(point, known);
+      }
+      drop = known;
     } else {
       let seen = DROPPED[code];
       if (seen === 0) DROPPED[code] = seen = SPACE_OR_PUNCTUATION.test(s[i]) ? 2 : 1;
