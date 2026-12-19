@@ -273,6 +273,7 @@ export async function recordExchange(env: Env, exchange: GatewayExchange, filter
 
 // The local time Aelios Resident puts in front of her messages ("[12-19 周六 10:00] "). Its digits and weekday
 // would take lookup terms from what she said, so recall leaves it out; the stored message keeps it.
+// The shape is the one stamp() writes in Aelios Resident's src/prompts.ts; if that changes, change this too.
 const RESIDENT_STAMP = /^\[\d\d-\d\d 周[一二三四五六日] \d\d:\d\d\]\s*/;
 
 /** Identical automatic selection for a gateway, a hook, or a client that sends its own model request. */
