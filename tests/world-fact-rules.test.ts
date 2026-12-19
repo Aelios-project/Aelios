@@ -17,6 +17,7 @@ import { selectDreamMemoryContext } from "../src/memory/dream/helpers";
 import { importMemoryEntries } from "../src/memory/transfer/importEntries";
 import { writeMemory } from "../src/memory/writePolicy";
 import { findSimilarActiveMemory } from "../src/memory/dedupGate";
+import { listStaleWorldFacts } from "../src/db/retention";
 import { sqliteFixture } from "./support/sqlite";
 
 // World knowledge (type world_fact) mostly arrives through MCP remember: the Resident's web-search learning writes
@@ -350,18 +351,81 @@ test("admin page: 全部 and the memory-library capacity do not count world know
   assert.match(paths.at(-1) ?? "", /type=fact/);
 });
 
-test("remember with type=world_fact and an existing key answers needs_decision and writes nothing (current behaviour)", async () => {
-  const first = await mcp("remember", { content: "（2026-08-01 搜网）合成灯塔高 30 米。", fact_key: "world:lighthouse",
-    type: "world_fact", tags: ["搜网"], importance: 0.4 });
-  assert.equal(first.data.action, "created");
+// The Resident's web-search learning writes the same world: key again when it learns about the same thing.
+const learn = (content: string, key = "world:lighthouse", extra: Record<string, unknown> = {}) =>
+  mcp("remember", { content, fact_key: key, type: "world_fact", tags: ["搜网"], importance: 0.4, ...extra });
+const activeWithKey = (key: string) => sqlite.prepare(`SELECT m.id FROM memories m LEFT JOIN memory_lifecycle lc ON lc.memory_id = m.id
+  WHERE m.status = 'active' AND COALESCE(m.fact_key, lc.fact_key) = ?`).all(key).map((r: any) => r.id);
+
+test("learning the same world: key again replaces the world fact with the new wording", async () => {
+  const first = await learn("（2026-08-01 搜网）合成灯塔高 30 米。");
+  assert.deepEqual(first.data, { id: first.data.id, created: true, replaced: null, action: "created" });
   assert.equal(row("memories", first.data.id).type, "world_fact");
-  const second = await mcp("remember", { content: "（2026-08-02 搜网）合成灯塔高 32 米。", fact_key: "world:lighthouse",
-    type: "world_fact", tags: ["搜网"], importance: 0.4 });
-  assert.equal(second.data.action, "needs_decision");
-  assert.equal(second.data.created, false);
-  assert.equal(second.data.id, null);
-  assert.deepEqual(second.data.candidates.map((c: any) => c.id), [first.data.id]);
+  const second = await learn("（2026-08-02 搜网）合成灯塔高 32 米。（synthetic.example）", "world:lighthouse", { tags: ["搜网", "灯塔"], importance: 0.5 });
+  // The existing "replaced" shape, not needs_decision.
+  assert.deepEqual(Object.keys(second.data).sort(), ["action", "created", "id", "replaced"]);
+  assert.equal(second.data.action, "replaced");
+  assert.equal(second.data.created, true);
+  assert.equal(second.data.replaced, first.data.id);
+  const fresh = row("memories", second.data.id);
+  assert.equal(fresh.type, "world_fact");
+  assert.equal(fresh.content, "（2026-08-02 搜网）合成灯塔高 32 米。（synthetic.example）");
+  assert.deepEqual(JSON.parse(fresh.tags), ["搜网", "灯塔"]);
+  assert.equal(fresh.importance, 0.5);
+  assert.equal(row("memories", first.data.id).status, "superseded");
+  assert.deepEqual(activeWithKey("world:lighthouse"), [second.data.id]);
+  // A long new wording is a fresh write, not held to the rewrite limit.
+  const long = await learn(`（2026-08-03 搜网）${"合成灯塔的说明。".repeat(30)}（synthetic.example）`);
+  assert.equal(long.data.action, "replaced");
+  assert.deepEqual(activeWithKey("world:lighthouse"), [long.data.id]);
+});
+
+test("learning the same world fact word for word reuses it and restarts its 60-day idle clock", async () => {
+  const OLD = "2026-01-01T00:00:00.000Z";
+  memory(id(1), "（2026-08-01 搜网）合成灯塔高 30 米。", { ...learned("lighthouse"), importance: 0.4 });
+  sqlite.prepare("UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?").run(OLD, OLD, id(1));
+  const cutoff = "2026-03-01T00:00:00.000Z";
+  assert.deepEqual((await listStaleWorldFacts(env.DB, "default", cutoff)).map(r => r.id), [id(1)]);
+  const again = await learn("（2026-08-01 搜网）合成灯塔高 30 米。");
+  assert.deepEqual(again.data, { id: id(1), created: false, replaced: null, action: "reused" });
+  // The idle clock runs from last_seen_at; updated_at (when the content last changed) is left alone.
+  assert.equal(row("memories", id(1)).updated_at, OLD);
+  const lc = sqlite.prepare("SELECT last_seen_at, seen_count FROM memory_lifecycle WHERE memory_id = ?").get(id(1)) as any;
+  assert.ok(lc.last_seen_at > cutoff);
+  assert.equal(lc.seen_count, 1);
+  assert.deepEqual(await listStaleWorldFacts(env.DB, "default", cutoff), []);
   assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM memories").get() as any).n, 1);
+});
+
+test("a pinned world fact, a similar world fact under another key, and private memories still answer needs_decision", async () => {
+  memory(id(1), "（2026-08-01 搜网）合成灯塔高 30 米。", { ...learned("lighthouse"), pinned: 1 });
+  const pinned = await learn("（2026-08-02 搜网）合成灯塔高 32 米。");
+  assert.equal(pinned.data.action, "needs_decision");
+  assert.deepEqual(pinned.data.candidates.map((c: any) => c.id), [id(1)]);
+  assert.equal(row("memories", id(1)).status, "active");
+
+  memory(id(2), "（2026-08-01 搜网）合成钟楼高 40 米。", learned("clocktower"));
+  vectorHits = [{ id: id(2), score: 0.95, content: row("memories", id(2)).content, type: "world_fact" }];
+  const similar = await learn("（2026-08-02 搜网）合成钟楼高 41 米。", "world:clock-tower");
+  assert.equal(similar.data.action, "needs_decision");
+  assert.deepEqual(similar.data.candidates.map((c: any) => c.id), [id(2)]);
+  assert.equal(row("memories", id(2)).status, "active");
+  vectorHits = [];
+
+  // Not world knowledge: the same key still asks first, as before.
+  memory(id(3), "小雨的合成灯塔照片在相册里。", { type: "fact", source: "mcp", fact_key: "photo:lighthouse" });
+  const own = await mcp("remember", { content: "小雨的合成灯塔照片在云盘里。", fact_key: "photo:lighthouse" });
+  assert.equal(own.data.action, "needs_decision");
+  assert.equal(row("memories", id(3)).status, "active");
+  // A world fact written under a key held by a private memory does not touch it (no cross-category refresh).
+  memory(id(4), "小雨记下的合成港口笔记。", { type: "fact", source: "mcp", fact_key: "world:harbor" });
+  const crossed = await learn("（2026-08-02 搜网）合成港口水深 12 米。", "world:harbor");
+  assert.equal(crossed.data.action, "created");
+  assert.equal(row("memories", id(4)).status, "active");
+  // replaces and save_new keep their meaning.
+  const separate = await learn("（2026-08-03 搜网）合成灯塔高 33 米。", "world:lighthouse", { save_new: true });
+  assert.equal(separate.data.action, "created");
+  assert.equal(row("memories", id(1)).status, "active");
 });
 
 const ask = (content: string, extra: Record<string, unknown> = {}) => mcp("remember", { content, ...extra });

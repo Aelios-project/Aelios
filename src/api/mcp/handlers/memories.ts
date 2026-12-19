@@ -70,6 +70,8 @@ export async function handleMemoryTool(
       const result = await writeMemory(env, {
         namespace,
         factKey: field(readString(args.fact_key)) ?? (replaces ? undefined : `remember:${newId("k").slice(2)}`),
+        // 世界知识按明写的 key 重新写入时自动刷新 (住户搜网学习：fact_key=world:…)；随机生成的 key 不算。
+        refreshWorldFactByKey: Boolean(field(readString(args.fact_key))),
         content,
         mode: saveNew ? "save_new" : "confirm",
         replaces,
