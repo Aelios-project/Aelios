@@ -109,6 +109,7 @@ export const CANDIDATE_CARD = `<article class="panel cand">
                     <p class="cand-text" x-text="candidate.content"></p>
                   </div>
                 </template>
+                <p x-show="candidate.source === 'dream_monthly_review'" class="cand-note" x-text="L('自动审核不处理月度整理提议，只能手动批准或丢弃。', 'Auto-review skips monthly review proposals; approve or discard them by hand.')"></p>
                 <p x-show="candidate.provenance && candidate.provenance.daily_decision" class="cand-note" x-text="dailyDecisionHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_unclassified' && !(candidate.provenance && candidate.provenance.daily_decision)" class="cand-note" x-text="operationReviewHint(candidate)"></p>
                 <p x-show="candidate.source === 'dream_delete'" class="cand-note">

@@ -17,11 +17,11 @@ import {
   updateMemoryCandidateStatus,
   type MemoryCandidateRow
 } from "../db/v2";
-import { DREAM_MONTHLY_REVIEW_SOURCE, isExplicitMemory, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
+import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
+import { autoRewriteBlock, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
 import { approveCandidate, loadCandidateTarget } from "./candidateApproval";
-import { isScopedDecisionRecord } from "./currentState/store";
 import { reviewDreamOperation } from "./operationReview";
 import { isDecisionDayComplete, reviewDailyDecision } from "./dream/dailyDecisionReview";
 import { withDreamModelDeadline } from "./dream/modelCall";
@@ -179,9 +179,16 @@ export async function runCandidateJudge(
       }
       const needsTarget = judgeKindFor(candidate.source) !== "add";
       const target = needsTarget ? await loadCandidateTarget(env, candidate) : null;
-      if (needsTarget && (!target || target.status !== "active" || target.pinned ||
-        isExplicitMemory(target) || isScopedDecisionRecord(target))) {
-        kept++;
+      const blocked = needsTarget ? autoRewriteBlock(target) : null;
+      if (blocked) {
+        // 目标受保护或已不在：这条提议注定批不了，留着只会永远挂在审核页。只丢提议，目标记忆不碰。
+        const settled = await settlePendingCandidate(env.DB, candidate, {
+          status: "discarded", note: `${judgeNotePrefix(judgedBy)}${REWRITE_BLOCK_REASONS[blocked]}，提议作废`
+        }).run();
+        if (settled.meta.changes) {
+          judged += 1;
+          discarded += 1;
+        } else kept += 1;
         continue;
       }
       const sourceMessageIds = parseJsonArray(candidate.source_message_ids);
@@ -303,6 +310,14 @@ export async function undoJudgeDecision(
         .first<{ status: string }>();
       if (target?.status !== "active") {
         return { ok: false, httpStatus: 409, error: "要归档的那条记忆已经不在了，撤回不了" };
+      }
+    }
+    // 撤回一条放下的更新 / 归档提议等于替它执行；目标受保护 (置顶、手写、决定记录) 或已不在时
+    // 自动决定不能代人改它，要改请到记忆页手动改。
+    if (judgeKindFor(candidate.source) !== "add") {
+      const blocked = autoRewriteBlock(await loadCandidateTarget(env, { ...candidate, namespace }));
+      if (blocked) {
+        return { ok: false, httpStatus: 409, error: `${REWRITE_BLOCK_REASONS[blocked]}，撤回不了，请到记忆页手动改` };
       }
     }
     const memoryId = await approveCandidate(

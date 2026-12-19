@@ -2,8 +2,8 @@ import { getMemoryById } from "../../db/memories";
 import { approvedCandidateMemory, type MemoryCandidateRow } from "../../db/v2/candidates";
 import { readStringArray } from "../../utils/parse";
 import { nowIso } from "../../utils/time";
-import { isScopedDecisionRecord } from "../currentState/store";
-import { isExplicitMemory, parseOrigin, type MemoryProvenance } from "../provenance";
+import { parseOrigin, type MemoryProvenance } from "../provenance";
+import { autoRewriteBlock } from "../rewriteGuard";
 
 export async function findEpisodeCandidate(db: D1Database, namespace: string, key: string, date: string): Promise<MemoryCandidateRow | null> {
   return db.prepare(`SELECT * FROM memory_candidates WHERE namespace=? AND status IN ('pending','approved')
@@ -49,6 +49,5 @@ export async function episodeMemory(db: D1Database, namespace: string, candidate
 
 export async function writableTarget(db: D1Database, namespace: string, id: string) {
   const memory = await getMemoryById(db, { namespace, id });
-  if (memory?.status !== "active" || memory.pinned || isExplicitMemory(memory) || isScopedDecisionRecord(memory)) return null;
-  return memory;
+  return memory && !autoRewriteBlock(memory) ? memory : null;
 }

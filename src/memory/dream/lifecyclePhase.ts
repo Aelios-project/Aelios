@@ -5,6 +5,7 @@ import {
 } from "../../db/v2";
 import { getMemoryById } from "../../db/memories";
 import { dreamOrigin } from "../provenance";
+import { autoRewriteBlock } from "../rewriteGuard";
 import { WORLD_FACT_TYPE } from "../canonicalTypes";
 import type { Env, MessageRecord } from "../../types";
 import { readString } from "../../utils/parse";
@@ -100,12 +101,14 @@ export async function applyDreamV2(
     try {
       if (!item.content) continue;
       const target = await getMemoryById(env.DB, { namespace, id: item.target_id });
-      if (!target || target.status !== "active") {
+      const blocked = autoRewriteBlock(target);
+      if (blocked === "target_missing" || blocked === "target_inactive") {
         console.warn("dream: update target missing", { namespace, target_id: item.target_id });
         errors.push({ target_id: item.target_id, reason: "target_not_found" });
         continue;
       }
-      if (target.source === "scoped_decision") continue;
+      // 置顶、手写、决定记录不许自动改写：提了也批不了，不进审核队列。
+      if (!target || blocked) continue;
       const inheritedFactKey = await resolveMemoryFactKey(env, item.target_id, namespace);
       await createMemoryCandidate(env.DB, {
         namespace,
@@ -134,7 +137,9 @@ export async function applyDreamV2(
   for (const item of memoriesToDelete) {
     try {
       const existing = await getVectorMemory(env, item.target_id, { requireD1Backing: true });
-      if (!existing || existing.namespace !== namespace || existing.status !== "active" || existing.pinned || existing.source === "scoped_decision") continue;
+      if (!existing || existing.namespace !== namespace) continue;
+      // 向量侧的记录不带 fact_key，认不出决定记录；按 D1 整行判断能不能自动归档。
+      if (autoRewriteBlock(await getMemoryById(env.DB, { namespace, id: existing.id }))) continue;
 
       await createMemoryCandidate(env.DB, {
         namespace,
