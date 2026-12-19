@@ -155,7 +155,7 @@ export function dreamWindowExtractor(
         messages: [
           { role: "system", content: "You are a strict JSON generator. Output valid JSON only." },
           { role: "user", content: [
-            "Propose the minimum set of genuinely new events from the window transcript, written strictly in the user's own language (determined only from the user's messages, ignoring assistant replies; if the user mixes languages, use the language the user uses most). Prioritize factual accuracy and specificity: ground every memory strictly in the transcript without adding unstated emotions, details, or interpretations. Emit no_op for anything already covered by explicit_writes.",
+            "Propose the minimum set of genuinely new events from the window transcript, written strictly in the user's own language (determined only from the user's messages, ignoring assistant replies; if the user mixes languages, use the language the user uses most). Prioritize factual accuracy and specificity: ground every memory strictly in the transcript without adding unstated emotions, details, or interpretations. Emit no_op for anything already covered by explicit_writes. Entries there marked type world_fact are general knowledge looked up on the web: they only cover that same piece of knowledge, never the user's own events.",
             ...(speakerRule ? [speakerRule] : []),
             "Reuse episode_key for the same ongoing episode; sustained affectionate tone does not count as multiple relationship milestones.",
             "Keep a newly confirmed decision even when the user switches back to an earlier choice.",

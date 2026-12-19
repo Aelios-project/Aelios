@@ -109,6 +109,8 @@ async function findByFactKeys(
       else if (!found.has(row.fact_key)) found.set(row.fact_key, { id: row.id, content: row.content });
     }
   }
+  // 同一个 key 既有普通记忆又有世界知识 (旧数据里 lifecycle 上的 key 可能重)：普通记忆优先持有，照常按 key 更新。
+  for (const key of found.keys()) worldKeys.delete(key);
   return { byKey: found, worldKeys };
 }
 
