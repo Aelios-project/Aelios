@@ -148,6 +148,10 @@ function escapeContent(content: string): string {
 // 空行写成只有一个 \ 的续行，本来就只有反斜杠的一行再多垫一个 \。第一行不动 (它前面有日期，另有垫 \ 的规矩)。
 // 只用于「## 手记」这一节；普通记忆和珍贵的写法不变。
 const BACKSLASH_LINE = /^\\+$/;
+// ~~~ 开头的续行会被当成代码围栏，把条目断开、围栏里的字丢掉：前面垫一个 \ (已经垫过的再垫一个)，读回来去掉一个。
+// ``` 不用管：反引号本来就写成 \`。
+const TILDE_FENCE_LINE = /^\\*~~~/;
+const ESCAPED_TILDE_FENCE_LINE = /^\\+~~~/;
 
 function escapeJournalContent(content: string): string {
   const escaped = content
@@ -159,15 +163,17 @@ function escapeJournalContent(content: string): string {
     .map((line, index) => {
       if (index === 0) return line;
       if (!line.trim()) return "\\";
-      return BACKSLASH_LINE.test(line.trim()) ? `\\${line.trim()}` : line;
+      if (BACKSLASH_LINE.test(line.trim())) return `\\${line.trim()}`;
+      return TILDE_FENCE_LINE.test(line.trim()) ? `\\${line.trim()}` : line;
     })
     .join("\n  ");
   return /^[[【\\|｜:：,，、—–-]/.test(escaped) || DATE_HEAD_RE.test(escaped) ? `\\${escaped}` : escaped;
 }
 
-/** 手记一节里读回来的续行：只有反斜杠的一行去掉一个 \ (只剩一个的就是空行)。 */
+/** 手记一节里读回来的续行：只有反斜杠的一行去掉一个 \ (只剩一个的就是空行)，垫过 \ 的 ~~~ 行也去掉一个。 */
 function unescapeJournalLines(lines: string[]): string[] {
-  return lines.map((line, index) => (index > 0 && BACKSLASH_LINE.test(line) ? line.slice(1) : line));
+  return lines.map((line, index) =>
+    index > 0 && (BACKSLASH_LINE.test(line) || ESCAPED_TILDE_FENCE_LINE.test(line)) ? line.slice(1) : line);
 }
 
 function formatTag(tag: string): string | null {

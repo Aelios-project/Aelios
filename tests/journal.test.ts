@@ -448,7 +448,9 @@ test("REST with a key bound to one space stays in it; a malformed id is a 400, n
 });
 
 test("md keeps the blank lines between paragraphs; importing it back adds nothing, and into an empty space it is word for word", async () => {
-  const contents = ["第一段。\n\n第二段 #不是标签。\n\n\n第三段，前面两行空行。", "只有一段。", "反斜杠单独一行：\n\\\n\n\\\\\n结尾"];
+  const contents = ["第一段。\n\n第二段 #不是标签。\n\n\n第三段，前面两行空行。", "只有一段。", "反斜杠单独一行：\n\\\n\n\\\\\n结尾",
+    // A ~~~ line would otherwise open a code fence, cut the entry in two and drop what is inside.
+    "波浪线围栏：\n~~~\nlet a = 1\n~~~\n\\~~~ 本来就垫过的\n完"];
   for (const [i, content] of contents.entries()) {
     await writeJournalEntry(env.DB, { namespace: "default", content, entryDate: `2025-12-0${i + 1}`, source: "mcp",
       createdAt: `2025-12-0${i + 1}T09:30:00.000Z` });
@@ -459,11 +461,11 @@ test("md keeps the blank lines between paragraphs; importing it back adds nothin
   assert.deepEqual(entries.map((e) => e.content), contents);
 
   const back = await rest("/v1/import/entries?namespace=default", { method: "POST", body: { fingerprint: "md-back", mode: "direct", entries } });
-  assert.equal(back.body.data.counts.duplicate, 3);
-  assert.equal(rows().length, 3);
+  assert.equal(back.body.data.counts.duplicate, 4);
+  assert.equal(rows().length, 4);
 
   const fresh = await rest("/v1/import/entries?namespace=fresh", { method: "POST", body: { fingerprint: "md-fresh", mode: "direct", entries } });
-  assert.equal(fresh.body.data.counts.journal, 3);
+  assert.equal(fresh.body.data.counts.journal, 4);
   assert.deepEqual(rows("fresh").map((r) => [r.entry_date, r.content]), contents.map((c, i) => [`2025-12-0${i + 1}`, c]));
 });
 
