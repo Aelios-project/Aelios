@@ -7,6 +7,7 @@ import { readNumber } from "../utils/request";
 import { reviewMemoryMatches } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { withDreamModelDeadline } from "./dream/modelCall";
+import { isWorldKnowledge, storedMemoryType } from "./canonicalTypes";
 import { isHandWrittenForTidying } from "./rewriteGuard";
 import { compareValidityTimes, normalizeValidityDate, sameValidityTime } from "./validity";
 import { searchVectorMemories } from "./vectorStore";
@@ -44,9 +45,15 @@ function sameState(input: NewMemoryVersion, row: MemoryWithLifecycle): boolean {
   return row.record.content.trim() === input.content && sameWindow(input, row);
 }
 
+// 世界知识不接受自动改写 (只由它自己的通道重新写入)；判重本来也不会把它提名给别类的写入 (findWriteMatches)。
 function canRewriteAutomatically(row: MemoryWithLifecycle): boolean {
-  return !row.record.pinned && !isHandWrittenForTidying(row.record, { handSources: true }) &&
-    !isScopedDecisionRecord(row.record);
+  return !row.record.pinned && !isWorldKnowledge(row.record) &&
+    !isHandWrittenForTidying(row.record, { handSources: true }) && !isScopedDecisionRecord(row.record);
+}
+
+/** 这次写入落库后是不是世界知识 (和 insertMemoryVersion 用同一个 storedMemoryType 判断)。 */
+function writesWorldKnowledge(input: NewMemoryVersion): boolean {
+  return isWorldKnowledge({ type: storedMemoryType(input.type, "fact", input.allowWorldFact) });
 }
 
 function isLive(row: MemoryWithLifecycle, now: string): boolean {
@@ -85,7 +92,9 @@ async function findWriteMatches(env: Env, input: WriteInput, afterRowId: number 
     ...(concurrent?.results.map(row => row.id) ?? [])
   ])];
   const rows = await fetchMemoriesWithLifecycleByIds(env.DB, { namespace, ids });
-  const byId = new Map(rows.filter(row => isCurrent(row) || (
+  // 判重不跨类别：世界知识只和世界知识比，其他记忆不拿世界知识当候选 (同 key、同正文、向量相似、并发写入四路都一样)。
+  const world = writesWorldKnowledge(input);
+  const byId = new Map(rows.filter(row => isWorldKnowledge(row.record) === world).filter(row => isCurrent(row) || (
     row.record.status === "archived" && row.lifecycle?.review_reason === "valid_until_elapsed" &&
     Boolean(input.validUntil) && sameState(input, row)
   )).map(row => [row.record.id, row]));

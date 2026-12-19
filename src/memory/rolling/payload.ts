@@ -2,6 +2,7 @@ import type { Env, MemoryApiRecord } from "../../types";
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
 import { readStringArray } from "../../utils/parse";
 import { isScopedDecisionRecord } from "../currentState/store";
+import { isWorldKnowledge, WORLD_FACT_TYPE } from "../canonicalTypes";
 import { isHandWrittenForTidying } from "../rewriteGuard";
 import { toMemoryApiRecord } from "../search";
 import type { RollingState } from "./state";
@@ -87,7 +88,8 @@ export async function rollingRecallHits(
       status: memory.status,
       version_status: memory.version_status ?? "current",
       relation: "seen_only",
-      protected: isHandWrittenForTidying(record) || isScopedDecisionRecord(record),
+      // 世界知识不能当白天整理的改写目标 (批准后类型会变成普通类型)；陌生操作仍带着它交给 Clef，只许归档。
+      protected: isHandWrittenForTidying(record) || isScopedDecisionRecord(record) || isWorldKnowledge(record),
     }];
   }).slice(0, 8);
 }
@@ -104,8 +106,9 @@ export async function rollingExplicitWrites(
     WHERE namespace=? AND created_at>=? AND created_at<=?
       AND status='active' AND json_valid(provenance)
       AND json_extract(provenance,'$.creation_mode') IN ('agent_explicit','user_explicit')
+      AND type <> ?
     ORDER BY created_at DESC LIMIT 5`)
-    .bind(namespace, range.start, end)
+    .bind(namespace, range.start, end, WORLD_FACT_TYPE)
     .all<{ id: string; content: string; provenance: string | null; source_message_ids: string | null }>();
   return rows.results.map((row) => {
     let origin: { claimed_author?: unknown } | null = null;

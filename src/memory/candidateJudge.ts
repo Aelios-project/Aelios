@@ -18,8 +18,7 @@ import {
   type MemoryCandidateRow
 } from "../db/v2";
 import { DREAM_MONTHLY_REVIEW_SOURCE, parseOrigin, UNCLASSIFIED_DREAM_SOURCE } from "./provenance";
-import { autoRewriteBlock, REWRITE_BLOCK_REASONS, WORLD_FACT_UPDATE_HELD } from "./rewriteGuard";
-import { isWorldKnowledge } from "./canonicalTypes";
+import { autoRewriteBlock, REWRITE_BLOCK_REASONS } from "./rewriteGuard";
 import type { Env, MemoryRecord, MessageRecord } from "../types";
 import { askClef, buildClefInput, CLEF_JUDGE_NAME, CLEF_MODEL, CLEF_REVIEW_TIMEOUT_MS, isClefReviewOn } from "./clefJudge";
 import { approveCandidate, loadCandidateTarget } from "./candidateApproval";
@@ -138,8 +137,7 @@ export async function runCandidateJudge(
     status: "pending",
     limit,
     dailyDecisionsBefore: today,
-    excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE],
-    excludeDecisionNote: WORLD_FACT_UPDATE_HELD
+    excludeSources: [...IMPORT_CANDIDATE_SOURCES, DREAM_MONTHLY_REVIEW_SOURCE]
   });
   if (candidates.length === 0) {
     return { ran: true, judged: 0, approved: 0, discarded: 0, kept: 0, failed: 0, model, judgedBy, reason: "no_candidates" };
@@ -179,9 +177,10 @@ export async function runCandidateJudge(
           continue;
         }
       }
-      const needsTarget = judgeKindFor(candidate.source) !== "add";
+      const kind = judgeKindFor(candidate.source);
+      const needsTarget = kind !== "add";
       const target = needsTarget ? await loadCandidateTarget(env, candidate) : null;
-      const blocked = needsTarget ? autoRewriteBlock(target) : null;
+      const blocked = needsTarget ? autoRewriteBlock(target, kind === "delete" ? "archive" : "update") : null;
       if (blocked) {
         // 目标受保护或已不在：这条提议注定批不了，留着只会永远挂在审核页。只丢提议，目标记忆不碰。
         const settled = await settlePendingCandidate(env.DB, candidate, {
@@ -191,12 +190,6 @@ export async function runCandidateJudge(
           judged += 1;
           discarded += 1;
         } else kept += 1;
-        continue;
-      }
-      // 改写一条世界知识：提议可以有，但不替人批 (见 WORLD_FACT_UPDATE_HELD)。留在审核页，以后的夜审不再看它。
-      if (judgeKindFor(candidate.source) === "update" && target && isWorldKnowledge(target)) {
-        await settlePendingCandidate(env.DB, candidate, { status: "pending", note: WORLD_FACT_UPDATE_HELD }).run();
-        kept += 1;
         continue;
       }
       const sourceMessageIds = parseJsonArray(candidate.source_message_ids);
@@ -320,10 +313,11 @@ export async function undoJudgeDecision(
         return { ok: false, httpStatus: 409, error: "要归档的那条记忆已经不在了，撤回不了" };
       }
     }
-    // 撤回一条放下的更新 / 归档提议等于替它执行；目标受保护 (置顶、手写、决定记录) 或已不在时
+    // 撤回一条放下的更新 / 归档提议等于替它执行；目标受保护 (置顶、手写、决定记录；改写时还有世界知识) 或已不在时
     // 自动决定不能代人改它，要改请到记忆页手动改。
-    if (judgeKindFor(candidate.source) !== "add") {
-      const blocked = autoRewriteBlock(await loadCandidateTarget(env, { ...candidate, namespace }));
+    const kind = judgeKindFor(candidate.source);
+    if (kind !== "add") {
+      const blocked = autoRewriteBlock(await loadCandidateTarget(env, { ...candidate, namespace }), kind === "delete" ? "archive" : "update");
       if (blocked) {
         return { ok: false, httpStatus: 409, error: `${REWRITE_BLOCK_REASONS[blocked]}，撤回不了，请到记忆页手动改` };
       }

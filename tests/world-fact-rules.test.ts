@@ -6,12 +6,14 @@ import worker from "../src/index";
 import { ADMIN_APP_SCRIPT } from "../src/api/admin/ui";
 import { runInNewContext } from "node:vm";
 import { invalidateSettingsCache } from "../src/gateway/config";
-import { runCandidateJudge } from "../src/memory/candidateJudge";
+import { parseJudgeNote, runCandidateJudge } from "../src/memory/candidateJudge";
 import { CLEF_MODEL } from "../src/memory/clefJudge";
 import { applyDreamV2 } from "../src/memory/dream/lifecyclePhase";
 import { UNCLASSIFIED_DREAM_SOURCE } from "../src/memory/provenance";
 import { autoRewriteBlock } from "../src/memory/rewriteGuard";
 import { writableTarget } from "../src/memory/rolling/episodes";
+import { rollingExplicitWrites } from "../src/memory/rolling/payload";
+import { findSimilarActiveMemory } from "../src/memory/dedupGate";
 import { sqliteFixture } from "./support/sqlite";
 
 // World knowledge (type world_fact) mostly arrives through MCP remember: the Resident's web-search learning writes
@@ -23,6 +25,8 @@ let sqlite: DatabaseSync;
 let env: any;
 let clefCalls: number;
 let clefAnswers: () => Record<string, unknown>;
+// What the vector index returns for any query (Vectorize is not run in tests).
+let vectorHits: Array<{ id: string; score: number; content: string; type: string }>;
 
 const noul = (score: number) => ({ type: "noul", noul: score });
 const OPERATIONS = ["add", "update", "archive", "no_op", "uncertain"];
@@ -37,6 +41,7 @@ beforeEach(t => {
   sqlite = fixture.sqlite;
   invalidateSettingsCache();
   clefCalls = 0;
+  vectorHits = [];
   clefAnswers = () => Object.fromEntries(["grounded", "worth", "archive"].map(key => [key, noul(0.9)]));
   env = { DB: fixture.db, CHATBOX_API_KEY: "owner-key",
     DREAM_MODEL: "workers-ai/@cf/openai/gpt-oss-120b",
@@ -48,7 +53,9 @@ beforeEach(t => {
       }
       throw new Error(`no other model should be asked: ${model}`);
     } },
-    VECTORIZE: { async upsert() { return {}; }, async deleteByIds() { return {}; }, async query() { return { matches: [] }; } } };
+    VECTORIZE: { async upsert() { return {}; }, async deleteByIds() { return {}; },
+      async query() { return { matches: vectorHits.map(hit => ({ id: hit.id, score: hit.score,
+        metadata: { namespace: "default", ref_id: hit.id, content: hit.content, type: hit.type, status: "active" } })) }; } } };
   globalThis.fetch = async (url: any) => { throw new Error(`unexpected upstream call: ${url}`); };
 });
 
@@ -96,53 +103,58 @@ async function dream(digest: { memories_to_update?: any[]; memories_to_delete?: 
   });
 }
 
-test("autoRewriteBlock: a hand-written memory of any other type is still blocked, a world fact written by remember is not", () => {
+test("autoRewriteBlock: hand-written memories of other types stay blocked; a world fact may be archived but not rewritten", () => {
   const base = { status: "active", pinned: 0, authored_by: null };
-  // Locked: everything that counted as hand-written before still does for every non-world_fact type.
-  assert.equal(autoRewriteBlock({ ...base, type: "fact", source: "mcp" }), "target_explicit");
-  assert.equal(autoRewriteBlock({ ...base, type: "note", source: "remember_now" }), "target_explicit");
-  assert.equal(autoRewriteBlock({ ...base, type: "preference", source: "dream", provenance: AGENT_EXPLICIT }), "target_explicit");
-  assert.equal(autoRewriteBlock({ ...base, type: "event", source: "dream", authored_by: "阿声" }), "target_explicit");
-  assert.equal(autoRewriteBlock({ ...base, type: "decision", source: "mcp", fact_key: "decision:synthetic" }), "target_explicit");
-  assert.equal(autoRewriteBlock({ ...base, type: "fact", source: "dream" }), null);
-  // World knowledge follows its own rules, whichever channel wrote it.
-  assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "mcp", provenance: AGENT_EXPLICIT, fact_key: "world:x" }), null);
-  assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "remember_now" }), null);
-  // Pinning is still the person's say-so; inactive targets are still out of reach.
-  assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "mcp", pinned: 1 }), "target_pinned");
-  assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "mcp", status: "archived" }), "target_inactive");
+  // Locked: everything that counted as hand-written before still does for every non-world_fact type, for both operations.
+  for (const op of ["update", "archive"] as const) {
+    assert.equal(autoRewriteBlock({ ...base, type: "fact", source: "mcp" }, op), "target_explicit");
+    assert.equal(autoRewriteBlock({ ...base, type: "note", source: "remember_now" }, op), "target_explicit");
+    assert.equal(autoRewriteBlock({ ...base, type: "preference", source: "dream", provenance: AGENT_EXPLICIT }, op), "target_explicit");
+    assert.equal(autoRewriteBlock({ ...base, type: "event", source: "dream", authored_by: "阿声" }, op), "target_explicit");
+    assert.equal(autoRewriteBlock({ ...base, type: "decision", source: "mcp", fact_key: "decision:synthetic" }, op), "target_explicit");
+    assert.equal(autoRewriteBlock({ ...base, type: "fact", source: "dream" }, op), null);
+    // Pinning still protects a world fact; inactive targets are still out of reach.
+    assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "mcp", pinned: 1 }, op), "target_pinned");
+    assert.equal(autoRewriteBlock({ ...base, type: "world_fact", source: "mcp", status: "archived" }, op), "target_inactive");
+  }
+  // A world fact written by remember is not hand-written: it may be archived, never rewritten automatically.
+  const learnedRow = { ...base, type: "world_fact", source: "mcp", provenance: AGENT_EXPLICIT, fact_key: "world:x" };
+  assert.equal(autoRewriteBlock(learnedRow, "archive"), null);
+  assert.equal(autoRewriteBlock(learnedRow, "update"), "target_world_fact");
+  assert.equal(autoRewriteBlock({ ...learnedRow, source: "dream", provenance: null }, "update"), "target_world_fact");
 });
 
-test("Dream may propose changes to a learned world fact but still none to a hand-written or pinned memory", async () => {
+test("Dream proposes removals of learned world facts but no rewrites, and still nothing for hand-written or pinned memories", async () => {
   message("m1", "小雨说合成天文台搬到了新址。");
   memory(id(1), "（2026-08-01 搜网）合成天文台位于旧址。", learned("observatory"));
   memory(id(2), "（2026-08-01 搜网）合成博物馆周一闭馆。", learned("museum"));
   memory(id(3), "小雨喜欢合成天文台。", handWritten);
   memory(id(4), "小雨收藏的合成星图。", handWritten);
   memory(id(5), "（2026-08-01 搜网）合成彗星的周期。", { ...learned("comet"), pinned: 1 });
+  memory(id(6), "（2026-08-01 搜网）合成彗星的亮度。", learned("comet-brightness"));
 
   await dream({
     memories_to_update: [id(1), id(3), id(5)].map(target_id =>
       ({ target_id, content: "合成天文台搬到了新址。", source_message_ids: ["m1"] })),
-    memories_to_delete: [id(2), id(4)].map(target_id => ({ target_id, source_message_ids: ["m1"], reason: "合成：过时" }))
+    memories_to_delete: [id(2), id(4), id(5)].map(target_id => ({ target_id, source_message_ids: ["m1"], reason: "合成：过时" }))
   });
 
-  assert.deepEqual(pendingFor(id(1)), ["dream_update"]);
+  assert.deepEqual(pendingFor(id(1)), []);
   assert.deepEqual(pendingFor(id(2)), ["dream_delete"]);
   assert.deepEqual(pendingFor(id(3)), []);
   assert.deepEqual(pendingFor(id(4)), []);
   assert.deepEqual(pendingFor(id(5)), []);
-  // An update of world knowledge stays world knowledge.
-  const update = sqlite.prepare("SELECT type FROM memory_candidates WHERE target_memory_id = ?").get(id(1)) as any;
-  assert.equal(update.type, "world_fact");
+  const pending = sqlite.prepare("SELECT source, target_memory_id FROM memory_candidates WHERE status = 'pending'").all() as any[];
+  assert.deepEqual(pending.map(r => `${r.source}:${r.target_memory_id}`), [`dream_delete:${id(2)}`]);
 
-  // The daytime rolling pass picks its update targets by the same rule.
-  assert.equal((await writableTarget(env.DB, "default", id(1)))?.id, id(1));
+  // The daytime rolling pass only takes rewrite targets, so a world fact is never one.
+  assert.equal(await writableTarget(env.DB, "default", id(1)), null);
   assert.equal(await writableTarget(env.DB, "default", id(3)), null);
-  assert.equal(await writableTarget(env.DB, "default", id(5)), null);
+  memory(id(7), "小雨以前常去合成天文台。");
+  assert.equal((await writableTarget(env.DB, "default", id(7)))?.id, id(7));
 });
 
-test("the night review may archive a learned world fact, holds a rewrite of one for a person, and still drops hand-written targets", async () => {
+test("the night review drops old rewrites of world facts without asking Clef, still auto-archives them, and leaves nothing pending", async () => {
   message("m1", "小雨说合成博物馆已经改成每天开放。");
   memory(id(1), "（2026-08-01 搜网）合成博物馆周一闭馆。", learned("museum"));
   memory(id(2), "（2026-08-01 搜网）合成天文台位于旧址。", learned("observatory"));
@@ -151,32 +163,42 @@ test("the night review may archive a learned world fact, holds a rewrite of one 
   candidate("up-world", "dream_update", id(2), "world_fact");
   candidate("del-hand", "dream_delete", id(3));
   candidate("up-hand", "dream_update", id(3));
+  const worldBefore = JSON.stringify([row("memories", id(2)),
+    sqlite.prepare("SELECT * FROM memory_lifecycle WHERE memory_id = ?").get(id(2))]);
 
   const result = await runCandidateJudge(env, "default");
-  assert.deepEqual([result.approved, result.discarded, result.kept, result.failed], [1, 2, 1, 0]);
-  // Clef is asked only about the removal; the rewrite of world knowledge waits without a model call.
-  assert.equal(clefCalls, 1);
+  assert.deepEqual([result.approved, result.discarded, result.kept, result.failed], [1, 3, 0, 0]);
+  assert.equal(clefCalls, 1); // only the removal
   assert.equal(row("memories", id(1)).status, "archived");
   assert.equal(row("memory_candidates", "del-world").status, "approved");
 
-  assert.equal(row("memories", id(2)).status, "active");
-  assert.equal(row("memories", id(2)).content, "（2026-08-01 搜网）合成天文台位于旧址。");
-  assert.equal(row("memory_candidates", "up-world").status, "pending");
-  assert.equal(row("memory_candidates", "up-world").decision_note, "world_fact_update_held");
+  // The rewrite proposal is discarded with its reason; the world fact is byte-for-byte unchanged.
+  assert.equal(row("memory_candidates", "up-world").status, "discarded");
+  assert.equal(parseJudgeNote(row("memory_candidates", "up-world").decision_note)?.judgedBy, "clef");
+  assert.match(parseJudgeNote(row("memory_candidates", "up-world").decision_note)?.reason ?? "", /世界知识/);
+  assert.equal(JSON.stringify([row("memories", id(2)),
+    sqlite.prepare("SELECT * FROM memory_lifecycle WHERE memory_id = ?").get(id(2))]), worldBefore);
 
   // Hand-written memories: nothing changed from before.
   assert.equal(row("memories", id(3)).status, "active");
   assert.equal(row("memory_candidates", "del-hand").status, "discarded");
   assert.equal(row("memory_candidates", "up-hand").status, "discarded");
 
-  // Later nights skip the held rewrite instead of letting it take a slot every night; it waits on the review page.
-  const again = await runCandidateJudge(env, "default");
-  assert.equal(again.reason, "no_candidates");
-  assert.equal(clefCalls, 1);
-  assert.equal(row("memory_candidates", "up-world").status, "pending");
+  // Nothing is left on the review page.
+  assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM memory_candidates WHERE status = 'pending'").get() as any).n, 0);
+
+  // Undoing the dropped rewrite would make the automatic pass rewrite the world fact after all: refused.
+  const undo = await worker.fetch(new Request("https://aelios.test/v1/candidates/up-world/undo?namespace=default", {
+    method: "POST", headers: { authorization: "Bearer owner-key", "content-type": "application/json" }, body: "{}" }),
+  env, { waitUntil() {} } as any);
+  assert.equal(undo.status, 409);
+  assert.match((await undo.json() as any).error.message, /世界知识/);
+  assert.equal(row("memory_candidates", "up-world").status, "discarded");
+  assert.equal(JSON.stringify([row("memories", id(2)),
+    sqlite.prepare("SELECT * FROM memory_lifecycle WHERE memory_id = ?").get(id(2))]), worldBefore);
 });
 
-test("an unfamiliar Dream operation may archive a learned world fact, but not a memory from a hand source", async () => {
+test("an unfamiliar Dream operation may archive a learned world fact, not rewrite it, and still not touch a hand source", async () => {
   message("m1", "小雨说合成博物馆已经改成每天开放。");
   memory(id(1), "（2026-08-01 搜网）合成博物馆周一闭馆。", learned("museum"));
   memory(id(2), "小雨在后台手动记下的合成门票号。", { type: "fact", source: "manual" });
@@ -192,16 +214,28 @@ test("an unfamiliar Dream operation may archive a learned world fact, but not a 
   await runCandidateJudge(env, "default", { limit: 2 });
   assert.equal(row("memories", id(1)).status, "archived");
   assert.equal(row("memory_candidates", "op-world").status, "approved");
-  // manual is a hand source: that path kept protecting it and still does.
+  // manual is a hand source: that path kept protecting it and still does, same as before.
   assert.equal(row("memories", id(2)).status, "active");
-  assert.equal(row("memory_candidates", "op-manual").status, "pending");
   assert.equal(row("memory_candidates", "op-manual").decision_note, "operation_target_unavailable");
 
+  // Classified as a rewrite of a world fact: treated like any target that cannot be rewritten.
+  const before = JSON.stringify(row("memories", id(3)));
   clefAnswers = () => operationAnswer("update");
   await runCandidateJudge(env, "default");
-  assert.equal(row("memories", id(3)).status, "active");
-  assert.equal(row("memory_candidates", "op-world-update").status, "pending");
-  assert.equal(row("memory_candidates", "op-world-update").decision_note, "world_fact_update_held");
+  assert.equal(JSON.stringify(row("memories", id(3))), before);
+  assert.equal(row("memory_candidates", "op-world-update").decision_note, "operation_target_unavailable");
+});
+
+test("daytime rolling: explicit writes in the window leave out world facts", async () => {
+  const at = "2026-09-02T10:00:00.000Z";
+  for (const [memoryId, type] of [[id(1), "fact"], [id(2), "world_fact"]]) {
+    sqlite.prepare(`INSERT INTO memories (id, namespace, type, content, importance, confidence, status, pinned, tags, source,
+      source_message_ids, vector_id, created_at, updated_at, version_status, provenance)
+      VALUES (?, 'default', ?, ?, 0.6, 0.8, 'active', 0, '[]', 'mcp', '[]', ?, ?, ?, 'current', ?)`)
+      .run(memoryId, type, `合成内容 ${type}`, memoryId, at, at, AGENT_EXPLICIT);
+  }
+  const writes = await rollingExplicitWrites(env, "default", [{ created_at: at } as any]);
+  assert.deepEqual(writes.map(w => w.id), [id(1)]);
 });
 
 async function mcp(name: string, args: Record<string, unknown> = {}) {
@@ -276,4 +310,77 @@ test("remember with type=world_fact and an existing key answers needs_decision a
   assert.equal(second.data.id, null);
   assert.deepEqual(second.data.candidates.map((c: any) => c.id), [first.data.id]);
   assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM memories").get() as any).n, 1);
+});
+
+const ask = (content: string, extra: Record<string, unknown> = {}) => mcp("remember", { content, ...extra });
+const count = () => (sqlite.prepare("SELECT COUNT(*) AS n FROM memories WHERE status = 'active'").get() as any).n;
+
+test("dedup does not cross categories: a similar world fact does not hold back a private memory, nor the other way round", async () => {
+  memory(id(1), "（2026-08-01 搜网）合成乌龙茶产自合成山，春茶最香。", learned("tea"));
+  memory(id(2), "小雨最喜欢合成山的春茶。");
+
+  // A private memory that only resembles a world fact is written (on the previous code: needs_decision).
+  vectorHits = [{ id: id(1), score: 0.93, content: row("memories", id(1)).content, type: "world_fact" }];
+  const privateWrite = await ask("小雨说合成山春茶是她的最爱。", { type: "preference" });
+  assert.equal(privateWrite.data.action, "created");
+
+  // A world fact that only resembles a private memory is written too.
+  vectorHits = [{ id: id(2), score: 0.93, content: row("memories", id(2)).content, type: "fact" }];
+  const worldWrite = await ask("（2026-08-02 搜网）合成山春茶四月采摘。", { type: "world_fact", fact_key: "world:tea-harvest", importance: 0.4 });
+  assert.equal(worldWrite.data.action, "created");
+  assert.equal(row("memories", worldWrite.data.id).type, "world_fact");
+
+  // The same exact text in the other category is not a duplicate either.
+  vectorHits = [];
+  const sameText = await ask(row("memories", id(1)).content, { type: "fact" });
+  assert.equal(sameText.data.action, "created");
+  assert.notEqual(sameText.data.id, id(1));
+  assert.equal(row("memories", sameText.data.id).type, "fact");
+
+  // Within one category dedup works as before.
+  vectorHits = [{ id: id(2), score: 0.93, content: row("memories", id(2)).content, type: "fact" }];
+  assert.equal((await ask("小雨很爱合成山的春茶。", { type: "fact" })).data.action, "needs_decision");
+  vectorHits = [{ id: id(1), score: 0.93, content: row("memories", id(1)).content, type: "world_fact" }];
+  const worldDup = await ask("（2026-08-03 搜网）合成乌龙茶产自合成山。", { type: "world_fact", fact_key: "world:tea-origin" });
+  assert.equal(worldDup.data.action, "needs_decision");
+  assert.deepEqual(worldDup.data.candidates.map((c: any) => c.id), [id(1)]);
+  assert.equal(count(), 5);
+});
+
+test("a fact_key shared across categories does not make one hold back the other", async () => {
+  memory(id(1), "（2026-08-01 搜网）合成灯塔高 30 米。", learned("lighthouse"));
+  const write = await ask("小雨想去合成灯塔看日落。", { type: "fact", fact_key: "world:lighthouse" });
+  assert.equal(write.data.action, "created");
+  assert.equal(row("memories", id(1)).status, "active");
+  // The key stays with the memory that had it; the new one is stored without it (fact_key is unique among active rows).
+  assert.equal(row("memories", write.data.id).fact_key, null);
+});
+
+test("import dedup gate compares within one category", async () => {
+  memory(id(1), "（2026-08-01 搜网）合成乌龙茶产自合成山。", learned("tea"));
+  memory(id(2), "小雨最喜欢合成山的春茶。");
+  vectorHits = [
+    { id: id(1), score: 0.95, content: row("memories", id(1)).content, type: "world_fact" },
+    { id: id(2), score: 0.9, content: row("memories", id(2)).content, type: "fact" }
+  ];
+  assert.equal((await findSimilarActiveMemory(env, { namespace: "default", content: "小雨爱喝合成山春茶。" }))?.memory.id, id(2));
+  assert.equal((await findSimilarActiveMemory(env, { namespace: "default", content: "合成山产茶。", worldKnowledge: true }))?.memory.id, id(1));
+});
+
+test("remember with replaces across categories: the new version takes the type it was written with", async () => {
+  memory(id(1), "（2026-08-01 搜网）合成灯塔高 30 米。", learned("lighthouse"));
+  memory(id(2), "小雨想去合成灯塔。");
+  memory(id(3), "（2026-08-01 搜网）合成灯塔建于 1900 年。", learned("lighthouse-year"));
+
+  const toPrivate = await ask("小雨上周登上了合成灯塔。", { type: "event", replaces: id(1) });
+  assert.equal(toPrivate.data.action, "replaced");
+  assert.equal(row("memories", toPrivate.data.id).type, "event");
+  assert.equal(row("memories", id(1)).status, "superseded");
+
+  const toWorld = await ask("（2026-08-02 搜网）合成灯塔开放登顶。", { type: "world_fact", replaces: id(2) });
+  assert.equal(row("memories", toWorld.data.id).type, "world_fact");
+
+  // Without a type the replaced memory's type is kept, as the tool documents.
+  const inherited = await ask("（2026-08-02 搜网）合成灯塔建于 1901 年。", { replaces: id(3) });
+  assert.equal(row("memories", inherited.data.id).type, "world_fact");
 });

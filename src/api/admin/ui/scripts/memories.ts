@@ -164,7 +164,6 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
         operation_clef_timeout: ['Clef 评审超时，候选仍在等待。', 'Clef review timed out. The proposal is still pending.'],
         operation_evidence_missing: ['原话已不完整，等待处理。', 'Some or all cited messages are missing.'],
         operation_target_unavailable: ['要变更的记忆不存在、已变化或受保护。', 'The target memory is missing, changed, or protected.'],
-        world_fact_update_held: ['要改写的是一条世界知识，自动审核不替你批改写。', 'This would rewrite a world fact; auto-review leaves rewrites of world facts to you.'],
         operation_write_failed: ['评审后写入失败，候选仍在等待。', 'The write after review failed. The proposal is still pending.']
       };
       const note = notes[candidate.decision_note] || (this.autoReview

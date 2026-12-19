@@ -47,7 +47,8 @@ export async function episodeMemory(db: D1Database, namespace: string, candidate
   return id ? writableTarget(db, namespace, id) : null;
 }
 
+// 白天整理只拿它挑「改写」目标 (update、已批 episode 的续写)，所以按 update 判断。
 export async function writableTarget(db: D1Database, namespace: string, id: string) {
   const memory = await getMemoryById(db, { namespace, id });
-  return memory && !autoRewriteBlock(memory) ? memory : null;
+  return memory && !autoRewriteBlock(memory, "update") ? memory : null;
 }

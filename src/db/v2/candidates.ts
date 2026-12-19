@@ -192,8 +192,6 @@ export async function listMemoryCandidates(
     excludeSources?: readonly string[];
     onlySources?: readonly string[];
     dailyDecisionsBefore?: string;
-    /** 跳过带这条 decision_note 的 (夜审留给人的那些，免得每晚占着名额)。 */
-    excludeDecisionNote?: string;
   }
 ): Promise<MemoryCandidateRow[]> {
   const limit = Math.min(Math.max(Math.floor(input.limit), 1), 200);
@@ -201,17 +199,15 @@ export async function listMemoryCandidates(
   const filter = sourceFilterSql(input);
   const dateFilter = input.dailyDecisionsBefore ? ` AND (type <> 'decision' OR COALESCE(json_extract(
     CASE WHEN json_valid(provenance) THEN provenance END,'$.daily_decision.date'), '') < ?)` : "";
-  const noteFilter = input.excludeDecisionNote ? " AND COALESCE(decision_note, '') <> ?" : "";
   const result = await db
     .prepare(
       `SELECT *
        FROM memory_candidates
-       WHERE namespace = ? AND status = ?${filter.sql}${dateFilter}${noteFilter}
+       WHERE namespace = ? AND status = ?${filter.sql}${dateFilter}
        ORDER BY confidence ASC, created_at DESC
        LIMIT ?`
     )
-    .bind(input.namespace, status, ...filter.binds, ...(input.dailyDecisionsBefore ? [input.dailyDecisionsBefore] : []),
-      ...(input.excludeDecisionNote ? [input.excludeDecisionNote] : []), limit)
+    .bind(input.namespace, status, ...filter.binds, ...(input.dailyDecisionsBefore ? [input.dailyDecisionsBefore] : []), limit)
     .all<MemoryCandidateRow>();
   return result.results ?? [];
 }

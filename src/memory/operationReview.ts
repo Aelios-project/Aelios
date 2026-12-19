@@ -8,7 +8,7 @@ import { classifyDreamOperation, CLEF_REVIEW_TIMEOUT_MS } from "./clefJudge";
 import { isScopedDecisionRecord } from "./currentState/store";
 import { DreamModelTimeoutError, withDreamModelDeadline } from "./dream/modelCall";
 import { parseOrigin } from "./provenance";
-import { isHandWrittenForTidying, WORLD_FACT_UPDATE_HELD } from "./rewriteGuard";
+import { isHandWrittenForTidying } from "./rewriteGuard";
 import type { DreamSpeakers } from "./speakers";
 
 const ACTION_SOURCES = { add: "dream_add", update: "dream_update", archive: "dream_delete" };
@@ -74,7 +74,8 @@ export async function reviewDreamOperation(
 
   const target = action === "add" ? null : old;
   if (action !== "add" && (!target || !writable)) return hold("operation_target_unavailable");
-  if (action === "update" && target && isWorldKnowledge(target)) return hold(WORLD_FACT_UPDATE_HELD);
+  // 世界知识只许自动归档、不许自动改写：和受保护目标一样按「目标不可用」处理。
+  if (action === "update" && target && isWorldKnowledge(target)) return hold("operation_target_unavailable");
   if (action === "update" && target?.content.trim() === candidate.content.trim()) return hold("operation_uncertain");
   const source = ACTION_SOURCES[action];
   const write = candidateApprovalWrite(db, candidate, {
