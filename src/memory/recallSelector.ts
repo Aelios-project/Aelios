@@ -4,7 +4,7 @@ import { readRecallIntent } from "./recallIntent";
 import { cleanMessageText } from "../utils/sanitize";
 import { evidenceWindows, formatExactExcerpt } from "./dankeRecall";
 import { isEvidenceQuery, lexicalOverlapScore, shapeRecallQuery } from "./queryShape";
-import { cardAnchor, compareAnchors, matchAnchorTerm } from "./lexicalAnchor";
+import { cardAnchor, compareAnchors, matchAnchorTerm, readLexicalAnchorMinScore } from "./lexicalAnchor";
 import { IMPRESSION_DISCLAIMER } from "./impression";
 import type { SurfaceEntry } from "./surface";
 
@@ -209,7 +209,8 @@ function pickEntries(
   ranked: RankedSpan[],
   input: SelectorInput,
   { purpose, exactOnly }: Selection,
-  threshold: number | null
+  threshold: number | null,
+  anchorFloor = 0
 ): { entries: SurfaceEntry[]; decisions: RecallDecision[] } {
   const entries: SurfaceEntry[] = [];
   const decisions: RecallDecision[] = [];
@@ -253,7 +254,8 @@ function pickEntries(
     const r = extra(candidate) ? extras[nextExtra++] : candidate;
     const keys = recordKeys(r);
     const blocked = blockReason(r);
-    const mayAdd = Boolean(r.anchorTerm && !hasAnchor && entries.length < input.maxItems &&
+    const mayAdd = Boolean(r.anchorTerm && !hasAnchor && entries.length < input.maxItems
+      && (threshold === null || r.score >= anchorFloor) &&
       (entries.length < baseLimit || purpose === "association"));
     const reason = (blocked === "below_rerank_threshold" && mayAdd ? null : blocked)
       ?? (keys.factKey && facts.has(keys.factKey) ? "duplicate_fact"
@@ -324,7 +326,7 @@ async function rerankedSelection(env: Env, input: SelectorInput, candidates: Sel
       const best = pool.reduce((a, b) => scores[b] > scores[a] ? b : a);
       return { ...spans[best], score: scores[best], ...(c.anchorTerm && matching.length ? { anchorTerm: c.anchorTerm } : {}) };
     }).sort((a, b) => b.score - a.score);
-    const picked = pickEntries(ranked, input, selection, threshold);
+    const picked = pickEntries(ranked, input, selection, threshold, readLexicalAnchorMinScore(env));
     return { model, threshold, status: "reranked", entries: picked.entries, decisions: picked.decisions,
       elapsedMs: Date.now() - start };
   } catch (error) {

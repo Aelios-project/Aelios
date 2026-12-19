@@ -133,6 +133,7 @@ export interface Env {
   MEMORY_FILTER_MIN_SCORE?: string;
   MEMORY_FILTER_FAIL_OPEN?: string;
   RECALL_LEXICAL_ANCHORS?: string;
+  RECALL_LEXICAL_ANCHOR_MIN_SCORE?: string;
   RECALL_RERANK_MIN_SCORE?: string;
   RECALL_RERANK_TIMEOUT_MS?: string;
   EMBEDDING_MODEL?: string;

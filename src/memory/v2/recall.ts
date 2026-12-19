@@ -25,7 +25,7 @@ import {
 } from "../../db/v2";
 import { getIsoWeekLabelForDateLabel } from "../weeklyRollup";
 import { fetchMemoriesWithLifecycleByIds } from "../../db/memories";
-import { anchorText, cardAnchor, compareAnchors, findLexicalAnchors, glossaryTrigger, MAX_ANCHOR_PROBES } from "../lexicalAnchor";
+import { anchorText, cardAnchor, compareAnchors, findLexicalAnchors, glossaryTrigger, MAX_ANCHOR_PROBES, readLexicalAnchorMinScore } from "../lexicalAnchor";
 import { hasElapsedValidity, isRecallableMemory, toMemoryApiRecord, searchMemoriesWithProvenance } from "../search";
 import type { MemoryApiRecordWithProvenance } from "../search";
 import { filterAndCompressMemories } from "../filter";
@@ -448,11 +448,11 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   });
   const enabled = /^(true|1|on|yes)$/i.test(env.RECALL_LEXICAL_ANCHORS?.trim() ?? "");
   const currentText = enabled ? anchorText(query) : "";
-  const contextText = enabled && baseQuery.thin ? anchorText(glossaryQuery) : currentText;
   const glossaryTerms: string[] = [];
+  // The boundary check decides only the low-score backup. A row that
+  // matchGlossary already returned stays in the ordinary hits either way.
   const glossaryHits = glossaryRows.flatMap(r => {
     const trigger = enabled ? glossaryTrigger(currentText, r) : undefined;
-    if (enabled && !trigger && !(baseQuery.thin && glossaryTrigger(contextText, r))) return [];
     if (trigger) glossaryTerms.push(trigger);
     // Only the gateway needs the trigger on a definition. Short forms
     // stay in ordinary recall without a low-score exemption.
@@ -733,7 +733,9 @@ export async function runRecall(env: Env, input: RecallInput): Promise<RecallRes
   // judge the card. Explicit recall fills only a genuinely unused slot.
   const nomination = input.grounded === false;
   if (anchors?.terms.length && (nomination || (input.min_score === undefined && rankedHits.length < k))) {
+    const anchorFloor = readLexicalAnchorMinScore(env);
     const choices = beforeFloor.flatMap(hit => hit.anchor_term
+      && (hit.raw_score ?? hit.score) >= anchorFloor
       ? [{ hit, term: hit.anchor_term, score: hit.raw_score ?? hit.score, id: hit.id }] : []);
     const best = choices.sort((a, b) => compareAnchors(query, a, b))[0]?.hit;
     if (best && !rankedHits.includes(best)) {
