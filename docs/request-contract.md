@@ -19,6 +19,7 @@
 - 未知内容块返回带路径的 400，避免静默删除一段历史。thinking/redacted/compaction 等 opaque 历史出现未知字段也拒绝，不改写签名内容。
 - 版本化服务端工具定义及其内部 payload 保留原结构，本地不重建全部 beta 或各 Provider 专属 schema。
 - Chat Completions 与 Responses 仅净化顶层 envelope，其原生工具、消息和 reasoning 内部结构原样透传。
+- 缓存时长的 `prompt_cache_options` 在两种接口上都原样透传。Kimi K3 起在 Chat Completions 上用它选择 `5m` 或 `1h`；它的 Messages 接口只认顶层 `cache_control`，写在消息里的标记会被忽略。
 
 契约校验涵盖必填字段与类型、消息角色与内容、普通工具调用与结果配对顺序、重复调用 ID、JSON Schema 基本形状、缓存数量与 TTL、thinking budget 与 tool choice、beta binding 及常见输出设置。校验不覆盖完整 JSON Schema 语义、模型 token 上限与签名验证。顶层白名单遵循 Anthropic 官方协议，官方合法但特定上游未实现的字段仍可能由上游返回错误，对 `custom-*` 线路同样保留客户端传入的 effort 与输出格式。
 
