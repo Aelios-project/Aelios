@@ -12,7 +12,7 @@ your client  →  Aelios (identify, recall, record)  →  upstream model
 
 ## Easiest: one-click install on the web
 
-Open **<https://install.dan9.si>** on a phone or computer and follow its two steps: get a key from Cloudflare, paste it back. It installs Aelios together with its home, [Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident), into your own Cloudflare account, starts you on a free Workers AI model, and hands you the addresses and keys. No GitHub, no terminal. The page is in Chinese.
+Open **<https://install.dan9.si>** on a phone or computer and follow its two steps: get a key from Cloudflare, paste it back. It installs Aelios together with its home, [Apt 127](https://git.dan9.si/Aelios-project/Apt-127) (formerly Aelios-resident), into your own Cloudflare account, starts you on a free Workers AI model, and hands you the addresses and keys. No GitHub, no terminal. The page is in Chinese.
 
 If you already have them, running it again upgrades in place; memories, chats and keys stay. The key you paste is used once and deleted afterwards. The page's code is public at [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer).
 
@@ -249,9 +249,9 @@ If you use Claude Code with a subscription and cannot route through API mode, in
 
 Add the `GUIDE_DOG_API_KEY` Worker Secret and point image-description requests to `https://<your-worker-url>/v1/guide-dog/chat/completions` (or base URL `https://<your-worker-url>/v1/guide-dog` with model `companion`). This route describes images and writes no memory.
 
-### Companion Worker (`Aelios-resident`)
+### Companion Worker (Apt 127)
 
-[Aelios-resident](https://github.com/Aelios-project/Aelios-resident) is a separate Durable Object companion running on Cloudflare Workers Free with Telegram and web chat unified into one thread. Point its settings page at your Aelios URL, API key, and assistant slug to give it shared long-term memory, handoff letters, web search, and scheduled check-ins.
+[Apt 127](https://git.dan9.si/Aelios-project/Apt-127), formerly Aelios-resident, is a separate Durable Object companion running on Cloudflare Workers Free with Telegram and web chat unified into one thread. Point its settings page at your Aelios URL, API key, and assistant slug to give it shared long-term memory, handoff letters, web search, and scheduled check-ins.
 
 ## Common pitfalls and Workers Free notes
 
