@@ -35,6 +35,10 @@ test("protocol envelopes stay separate, Responses reasoning and tool payloads st
   const chat = normalizeRequest({ ...base(), display: true, output_config: {}, reasoning_effort: "high", response_format: { type: "json_object" } }, "chat");
   assert.equal(chat.body.output_config, undefined);
   assert.equal(chat.body.reasoning_effort, "high");
+  // How long the upstream keeps its prompt cache: Kimi and GPT-5.6 and later take it on Chat Completions.
+  const cache = { mode: "implicit", ttl: "1h" };
+  const cached = normalizeRequest({ ...base(), prompt_cache_options: cache }, "chat");
+  assert.deepEqual([cached.body.prompt_cache_options, cached.removed], [cache, []]);
   const input = [{ type: "reasoning", encrypted_content: "opaque", summary: [] }, { type: "function_call_output", call_id: "t", output: "raw" }];
   const response = normalizeRequest({ model: "gpt-test", input, max_tokens: 200, max_output_tokens: 200, display: true, reasoning: { effort: "high" } }, "responses");
   assert.equal(response.body.max_tokens, undefined);

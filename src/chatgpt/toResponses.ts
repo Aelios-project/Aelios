@@ -29,7 +29,7 @@ export const UNSUPPORTED_TOOLS = new Set([
 const CHAT_DROPPED = [
   "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "seed", "presence_penalty", "frequency_penalty",
   "logit_bias", "logprobs", "top_logprobs", "user", "metadata", "service_tier", "modalities", "audio", "prediction",
-  "safety_identifier", "prompt_cache_retention", "web_search_options", "functions", "function_call"
+  "safety_identifier", "prompt_cache_options", "prompt_cache_retention", "web_search_options", "functions", "function_call"
 ];
 /** The unsupported-capability retry may drop anything but these. */
 export const REQUIRED_FIELDS = new Set(["model", "input", "stream", "store"]);
