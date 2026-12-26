@@ -164,7 +164,7 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 
 ## 交接信、小本本、手记与聊天档案
 
-- **交接信（Handoff）** 每个记忆空间保存一份当前交接信（上限 20,000 字符），接口为 `GET / PUT / DELETE /v1/handoff` 与 MCP `handoff` 工具，读写采用乐观锁 `expected_revision`（版本过期返回 `409`）。仅在显式调用 MCP `wake_up` 时返回，常规网关请求与 REST `/v1/memory_boot` 均不自动注入，也不参与 Dream 抽取。Aelios-resident 投递交接信时携带稳定投递 ID 与原始生成时间，避免重试或旧信覆盖新版本或人工修改。
+- **交接信（Handoff）** 每个记忆空间保存一份当前交接信（上限 20,000 字符），接口为 `GET / PUT / DELETE /v1/handoff` 与 MCP `handoff` 工具，读写采用乐观锁 `expected_revision`（版本过期返回 `409`）。仅在显式调用 MCP `wake_up` 时返回，常规网关请求与 REST `/v1/memory_boot` 均不自动注入，也不参与 Dream 抽取。127号公寓投递交接信时携带稳定投递 ID 与原始生成时间，避免重试或旧信覆盖新版本或人工修改。
 - **小本本（Notebook）** 通过 `/v1/notebook` 或 MCP `notebook` 按名称读写的工作笔记页，永不自动召回、不参与 Dream、不过期，适合持续任务记录。
 - **手记（Journal）** 见下一节。
 - **聊天档案（Chat Archive）** 独立于短期聊天原文表，用于原文全文搜索。既可在 `/admin` 导入页选择「仅归档原文」零模型调用入库，也可在「设置 → 数据留存」开启 `CHAT_ARCHIVE_ENABLED`（默认关）自动归档新聊天。MCP `search_chat` 支持 2 至 120 字符的字面关键词或短语检索，将命中的消息 ID 传入同一工具的 `around` 参数即可查看同会话上下文。档案按 `CHAT_ARCHIVE_RETENTION_DAYS` 清理，留空或 `0` 表示长期保留。
