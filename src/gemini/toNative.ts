@@ -115,16 +115,26 @@ export function buildGeminiThinkingConfig(model: string, value: unknown): Gemini
   return undefined;
 }
 
-function imageData(value: unknown): GeminiInlineData | undefined {
+/** A picture, video or recording carried in the message itself (a data URL). */
+function mediaData(value: unknown): GeminiInlineData | undefined {
   const url = typeof value === "string" ? value : nonempty(asObject(value)?.url);
   if (!url) return undefined;
-  const match = /^data:(image\/[\w.+-]+);base64,([\s\S]+)$/i.exec(url);
+  const match = /^data:((?:image|video|audio)\/[\w.+-]+);base64,([\s\S]+)$/i.exec(url);
   if (!match) return undefined;
   const data = match[2].replace(/\s/g, "");
   return data ? { mimeType: match[1], data } : undefined;
 }
 
-function contentParts(content: unknown, allowImages = false): GeminiPart[] {
+/** An `input_audio` part: base64 and the name of its format (wav, mp3 and the like). */
+function audioData(value: unknown): GeminiInlineData | undefined {
+  const audio = asObject(value);
+  const data = nonempty(audio?.data)?.replace(/\s/g, "");
+  const format = nonempty(audio?.format)?.toLowerCase();
+  if (!data || !format || !/^[a-z0-9.+-]+$/.test(format)) return undefined;
+  return { mimeType: `audio/${format === "mp3" ? "mpeg" : format}`, data };
+}
+
+function contentParts(content: unknown, allowMedia = false): GeminiPart[] {
   if (typeof content === "string") return content.length ? [{ text: content }] : [];
   if (!Array.isArray(content)) return [];
   const parts: GeminiPart[] = [];
@@ -133,8 +143,10 @@ function contentParts(content: unknown, allowImages = false): GeminiPart[] {
     if (!part) continue;
     if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string" && part.text.length) {
       parts.push({ text: part.text });
-    } else if (allowImages && (part.type === "image_url" || part.type === "input_image")) {
-      const data = imageData(part.image_url);
+    } else if (allowMedia) {
+      const data = part.type === "input_audio" ? audioData(part.input_audio)
+        : part.type === "image_url" || part.type === "input_image" ? mediaData(part.image_url)
+        : part.type === "video_url" ? mediaData(part.video_url) : undefined;
       if (data) parts.push({ inlineData: data });
     }
   }
