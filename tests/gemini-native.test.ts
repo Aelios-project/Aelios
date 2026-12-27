@@ -8,7 +8,7 @@ import { invalidateSettingsCache } from "../src/gateway/config";
 import { persistExchange, type GatewayExchange } from "../src/gateway/record";
 import { validateSettings } from "../src/gateway/settings";
 import { forgetRestRefusals } from "../src/gateway/upstream";
-import { buildGeminiThinkingConfig, sanitizeGeminiSchema } from "../src/gemini/toNative";
+import { buildGeminiThinkingConfig, sanitizeGeminiSchema, toGeminiNativeRequest } from "../src/gemini/toNative";
 import { mapGeminiUsage } from "../src/gemini/fromNative";
 import { escapeJsonNonAscii } from "../src/gemini/upstream";
 import { lexicalOverlapScore, shapeRecallQuery } from "../src/memory/queryShape";
@@ -491,4 +491,26 @@ test("a refused native Gemini call is logged with Google's code and status, and 
   assert.deepEqual(lines, [{ provider: "google-ai-studio", model: GEMINI_MODEL, stage: "response", status: 400, code: "400",
     type: "FAILED_PRECONDITION", message_hint: "region", message_chars: 47, aig_log_id: "log_g" }]);
   assert.ok(!JSON.stringify(lines).includes(GOOGLE_KEY) && !JSON.stringify(lines).includes(CLIENT_KEY));
+});
+
+test("a recording and a video in a user message reach Gemini, whichever way a chat client writes them", () => {
+  const { contents } = toGeminiNativeRequest({
+    model: "google-ai-studio/gemini-4-hydrogen",
+    messages: [{ role: "user", content: [
+      { type: "text", text: "听听" },
+      { type: "input_audio", input_audio: { data: "YWJj", format: "wav" } },
+      { type: "input_audio", input_audio: { data: "YWJj", format: "mp3" } },
+      { type: "image_url", image_url: { url: "data:video/mp4;base64,YWJj" } },
+      { type: "video_url", video_url: { url: "data:video/webm;base64,YWJj" } },
+      { type: "input_audio", input_audio: { format: "wav" } },
+      { type: "video_url", video_url: { url: "https://example.com/a.mp4" } }
+    ] }]
+  }, { nativeModel: "gemini-4-hydrogen", safetyMode: "unset" });
+  assert.deepEqual(contents.at(-1)?.parts, [
+    { text: "听听" },
+    { inlineData: { mimeType: "audio/wav", data: "YWJj" } },
+    { inlineData: { mimeType: "audio/mpeg", data: "YWJj" } },
+    { inlineData: { mimeType: "video/mp4", data: "YWJj" } },
+    { inlineData: { mimeType: "video/webm", data: "YWJj" } }
+  ]);
 });
