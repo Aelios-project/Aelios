@@ -35,6 +35,8 @@ export const I = {
   chat: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
   list: svg('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
   file: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
+  stamp: svg('<rect x="3.2" y="3.2" width="17.6" height="17.6" stroke-dasharray="1.7 2.25"/><rect x="7.5" y="7.5" width="9" height="9" rx="1"/>'),
+  flip: svg('<path d="M3 12a9 5 0 0 1 15-3.6L21 11"/><path d="M21 5v6h-6"/><path d="M21 13a9 5 0 0 1-15 3.6"/>'),
   play: svg('<path d="m6 4 14 8-14 8z"/>', 16),
   pause: svg('<path d="M7 4h3v16H7zM14 4h3v16h-3z"/>', 16),
   trash: svg('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>', 16),

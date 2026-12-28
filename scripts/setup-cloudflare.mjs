@@ -259,6 +259,45 @@ function ensureVectorize() {
   }
 }
 
+// 收藏的文件放在 R2，绑定名 COLLECTION。可有可无：账号没开通 R2 就跳过，别的功能照常，也不让部署失败。
+const collectionBinding = "COLLECTION";
+const collectionBucket = process.env.CMP_COLLECTION_BUCKET?.trim() || "aelios-collection";
+
+/** 正在跑的那一版绑的桶。wrangler 以文件为准，不写进去的话，在控制台里绑的会随这次部署被拿掉。 */
+function liveCollectionBucket() {
+  const worker = readFileSync(wranglerTomlPath, "utf8").match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+  const read = (args) => {
+    const result = run(args, { capture: true, allowFailure: true });
+    if (result.status !== 0) return null;
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      return null;
+    }
+  };
+  const version = read(["deployments", "status", "--json", "--name", worker])?.versions?.[0]?.version_id;
+  const bindings = version ? read(["versions", "view", version, "--json", "--name", worker])?.resources?.bindings : null;
+  return Array.isArray(bindings)
+    ? bindings.find((item) => item?.type === "r2_bucket" && item.name === collectionBinding)?.bucket_name ?? ""
+    : "";
+}
+
+function ensureCollection() {
+  let bucket = process.env.CMP_COLLECTION_BUCKET?.trim() || liveCollectionBucket();
+  if (!bucket) {
+    const ready = run(["r2", "bucket", "info", collectionBucket, "--json"], { capture: true, allowFailure: true }).status === 0 ||
+      run(["r2", "bucket", "create", collectionBucket], { capture: true, allowFailure: true }).status === 0;
+    if (!ready) {
+      console.log("\nCollection storage is off: R2 is not enabled on this account, or this token cannot use it. Everything else works.");
+      return;
+    }
+    bucket = collectionBucket;
+  }
+  const toml = removeTomlArrayBlocks(readFileSync(wranglerTomlPath, "utf8"), "r2_buckets").trimEnd();
+  writeFileSync(wranglerTomlPath, `${toml}\n\n[[r2_buckets]]\nbinding = "${collectionBinding}"\nbucket_name = "${bucket}"\n`);
+  console.log(`\nCollection storage ready: ${collectionBinding} -> ${bucket}`);
+}
+
 function ensureQueue() {
   console.log(`\nEnsuring Queue: ${queueName}`);
   run(["queues", "create", queueName], { allowFailure: true });
@@ -402,6 +441,7 @@ ensureAccountIdVar();
 ensureD1();
 ensurePlacement();
 ensureVectorize();
+ensureCollection();
 ensureQueue();
 
 console.log("\nCloudflare resources are ready.");

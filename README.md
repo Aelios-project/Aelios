@@ -169,6 +169,7 @@ Open `/admin` to inspect and manage every memory space. The sidebar switches bet
 | **Review** | Pending memory candidates. Clef classifies unfamiliar Daytime Dream operations during its nightly evidence review. Proposals it cannot resolve stay visible with a reason. Memory changes appear under **Auto-handled this week** with one-click undo. When Clef is off, candidates wait for manual or MCP review; an unclassified proposal can be kept as a new memory or discarded. Imported candidates always wait under **Imported** |
 | **Journal** | Daily, weekly, and monthly entries (weeks older than ~5 weeks fold into the monthly entry), with **Rewrite from the originals** for days still within transcript retention |
 | **Memories** | Browse, search, edit, merge, and inspect version history across **Core**, **Keepsakes**, **Our words**, **Notebook**, **Assistant journal**, **Handoff**, and **World facts** (Assistant journal browses, searches and deletes the entries your assistant wrote with the `journal` tool; it is separate from the nightly diary) |
+| **Collection** | A stamp album for pictures, videos and files (up to 95 MB each), with room to write on the back and set the date. Files stay in your own R2 bucket; they are never recalled and the assistant does not see them |
 | **Star map** | Interactive 3D memory graph opened in its own page (`/admin/starmap`) |
 | **Dream activity** | Daytime retries, nightly batch history, and actual memory changes by date. Open technical details for model names and run IDs. Continue a date from its saved progress |
 | **Import & export** | Backup export (`md` or `jsonl`), structured entry import, chat log extraction, and zero-LLM chat archiving |
@@ -282,6 +283,7 @@ Add the `GUIDE_DOG_API_KEY` Worker Secret and point image-description requests t
 | D1 database | `companion_memory_proxy` |
 | Vectorize index | `memo-kb` (1024-dim, cosine) |
 | Queue | `companion-memory` (`max_batch_size = 1`) |
+| R2 bucket (optional, for the collection) | `aelios-collection`, bound as `COLLECTION` |
 | Embedding model | `workers-ai/@cf/baai/bge-m3` |
 | Reranker model | `@cf/baai/bge-reranker-base` |
 | Default Dream / Diary model | `workers-ai/@cf/openai/gpt-oss-120b` |
@@ -310,6 +312,7 @@ All endpoints other than `/health` and `/admin` require `Authorization: Bearer <
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | Current handoff letter with `expected_revision` optimistic lock |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`, `/v1/notebook/:id` | Named working-note pages (`DELETE ?confirm=all` clears the space) |
 | `GET` / `POST` / `DELETE` | `/v1/journal`, `/v1/journal/:id` | The assistant's own append-only journal: list by date (`date`, `from`, `to`), keyword search (`q`), read, write (`content`, optional `date` and `client_key`) and delete one entry. Never recalled automatically, never expires, never touched by Dream |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/v1/collection`, `/v1/collection/:id`, `/:id/file`, `/:id/ticket` | Collected files. The upload body is the file itself (`name`, `date`, `note`, `client_key` go in the URL); `PATCH` changes the text on the back, the date and the small picture; `ticket` returns a file URL that works for a few hours. Needs an R2 bucket bound as `COLLECTION` |
 | `GET` / `POST` / `DELETE` | `/v1/precious`, `/v1/glossary` | Keepsake originals (a `client_key` on `POST /v1/precious` writes one once; the same key again returns it, and one with the same content written without a key takes the key) and shared glossary |
 | `GET` / `POST` | `/v1/diary`, `/v1/diary/recent`, `/admin/diary-rewrite` | Journal reads and rewriting a retained day from raw chat |
 | `GET` / `POST` | `/v1/dream/status`, `/run`, `/resolve`, `/admin/dream/harvest` | Dream status, sync or queued manual runs, stale-run resolution, and per-night harvest |

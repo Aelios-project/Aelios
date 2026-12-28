@@ -1,3 +1,4 @@
+import { COLLECTION_CSS } from "./collectionStyles";
 import { BRAND_LOGO_DARK_DATA_URI, BRAND_LOGO_LIGHT_DATA_URI } from "./components/brandLogo";
 
 export const ADMIN_CUSTOM_CSS = `
@@ -348,6 +349,7 @@ export const ADMIN_CUSTOM_CSS = `
   .mode-card .ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--vbg); color: var(--vt); }
   pre.out { margin: 0; max-height: 420px; overflow: auto; padding: 14px 16px; border-radius: 10px; background: var(--soft); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 
+${COLLECTION_CSS}
   /* 星空只是氛围：减少动态时全部静止 */
   @media (prefers-reduced-motion: reduce) {
     .sky *, .breathe { animation: none !important; }

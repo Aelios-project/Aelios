@@ -13,6 +13,7 @@ export * from "./v2/precious";
 export * from "./v2/glossary";
 export * from "./v2/notebook";
 export * from "./v2/journal";
+export * from "./v2/collection";
 export * from "./v2/longtail";
 export * from "./v2/candidates";
 export * from "./v2/memories";

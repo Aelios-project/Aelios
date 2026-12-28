@@ -26,6 +26,7 @@ const INTERNAL: Record<string, string> = {
   AI: 'Workers AI binding',
   MEMORY_QUEUE: 'queue binding',
   VECTORIZE: 'Vectorize binding',
+  COLLECTION: 'R2 binding, optional (the collection page says when it is missing)',
   GATEWAY_CONFIG: '内部 JSON blob（/admin 的配置本体），不是开关',
   AI_GATEWAY_BASE_URL: '/admin 的上游地址优先，这个只是 Worker var 兜底',
   CLOUDFLARE_ACCOUNT_ID: '同上：上游地址里的账户 ID 优先',

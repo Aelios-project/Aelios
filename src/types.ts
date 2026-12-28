@@ -5,6 +5,8 @@ export interface Env {
   AI?: Ai;
   MEMORY_QUEUE?: Queue<QueueMessage>;
   VECTORIZE?: Vectorize | VectorizeIndex;
+  /** R2 bucket for the collection (收藏). Optional: without it nothing can be collected, and all else works. */
+  COLLECTION?: R2Bucket;
   VECTORIZE_INDEX_NAME?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_API_TOKEN?: string;
