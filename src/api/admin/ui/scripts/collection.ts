@@ -16,10 +16,28 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
         book.next = data.paging && data.paging.has_more ? data.paging.next_offset : null;
         book.storage = data.storage;
         book.loaded = true;
+        this.fillThumbs(rows);
       } catch (error) {
         if (revision === this.spaceRevision) this.notify(error.message);
       } finally {
         if (revision === this.spaceRevision) book.loading = false;
+      }
+    },
+    // 别的程序放进来的图没有小图 (服务器上画不了)：在这里一张张补上，存回去，下次就有了。
+    async fillThumbs(rows) {
+      const revision = this.spaceRevision;
+      const space = this.withNamespace('');
+      for (const row of rows.filter(function(item) { return !item.thumb && /^image\//.test(item.type) && SHOWN_INLINE.test(item.type); }).slice(0, 12)) {
+        if (this.stampPlain[row.id]) continue;
+        try {
+          const response = await fetch(this.base() + '/v1/collection/' + row.id + '/file' + space, { headers: { Authorization: 'Bearer ' + this.apiKey } });
+          const small = response.ok ? await this.stampThumb(new Blob([await response.blob()], { type: row.type })) : null;
+          if (!small) { this.stampPlain[row.id] = true; continue; }
+          await this.request('/v1/collection/' + row.id + space, { method: 'PATCH', body: JSON.stringify(small) });
+          if (revision !== this.spaceRevision) return;
+          const item = this.collection.items.find(function(one) { return one.id === row.id; });
+          if (item) Object.assign(item, small);
+        } catch (error) { return; }
       }
     },
     collectionYears() {
@@ -225,7 +243,12 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
     },
     async writeStamp() {
       const view = this.stampView;
-      if (!this.stampWritten()) { if (view) delete this.stampDrafts[view.id]; return; }
+      if (!this.stampWritten()) {
+        // 改回了原样：上次没存成的不要了。跟页面上一样的那份可能还在存，留着，存成了自己会删。
+        const draft = view && this.stampDrafts[view.id];
+        if (draft && (draft.note !== view.note || draft.date !== view.date)) delete this.stampDrafts[view.id];
+        return;
+      }
       const item = this.stampItem();
       const before = { note: item.note, item_date: item.item_date };
       const order = this.collection.items;
@@ -235,10 +258,11 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       if (view.date) item.item_date = view.date;
       if (item.item_date !== before.item_date) place();
       const drafts = this.stampDrafts;
-      drafts[item.id] = { note: view.note, date: view.date };
+      const draft = drafts[item.id] = { note: view.note, date: view.date };
       try {
         await this.request(this.withNamespace('/v1/collection/' + item.id), { method: 'PATCH', body: JSON.stringify({ note: item.note, date: item.item_date }) });
-        delete drafts[item.id];
+        // 等的时候又写了别的，那份归后一次管。
+        if (drafts[item.id] === draft) delete drafts[item.id];
       } catch (error) {
         Object.assign(item, before);
         place();
@@ -263,4 +287,4 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
     },`
   .replace("THUMB_MAX", String(COLLECTION_THUMB_MAX))
   .replace("FILE_MAX", String(COLLECTION_FILE_MAX))
-  .replace("SHOWN_INLINE", () => String(COLLECTION_SHOWN_INLINE));
+  .replaceAll("SHOWN_INLINE", () => String(COLLECTION_SHOWN_INLINE));

@@ -272,8 +272,15 @@ function liveCollectionBucket() {
   const read = (args) => {
     const result = run([...args, "--json", "--name", worker], { capture: true, allowFailure: true });
     const said = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-    if (result.status === 0) return JSON.parse(result.stdout);
-    if (/\b10007\b|does not exist|has no deployments/i.test(said)) return null;
+    if (result.status === 0) {
+      try {
+        return JSON.parse(result.stdout);
+      } catch {
+        // Not the answer asked for: as good as none.
+      }
+    } else if (/\b10007\b|does not exist|has no deployments/i.test(said)) {
+      return null;
+    }
     throw new Error(`Could not read which R2 bucket ${worker} uses for ${collectionBinding}, and deploying without knowing could unbind it. ` +
       `Try again, or name the bucket in CMP_COLLECTION_BUCKET.\n${said.trim()}`);
   };

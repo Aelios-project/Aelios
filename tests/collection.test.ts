@@ -351,6 +351,31 @@ test("what could not be saved is still on the back the next time it is opened", 
   assert.deepEqual(plain(app.stampDrafts), {});
 });
 
+test("a save that is still under way when the back is opened and closed again does not take the words with it", async () => {
+  let answer: { ok(): void; no(): void } | undefined;
+  const { app } = adminPage(async (path, options = {}) => {
+    if (options.method === "PATCH") return new Promise((resolve, reject) => { answer = { ok: () => resolve({ data: {} }), no: () => reject(new Error("offline")) }; });
+    if (path.includes("/ticket")) return { data: { url: "/v1/collection/x/file?ticket=1" } };
+    return { data: [{ ...stamp("a", 1, "2026-12-28"), thumb: "data:image/webp;base64,AA" }], storage: true, paging: { has_more: false } };
+  });
+  app.notify = () => {};
+  await app.loadCollection();
+  await app.openStamp(app.collection.items[0]);
+  app.stampView.note = "慢网里写的";
+  app.closeStamp();
+  await app.openStamp(app.collection.items[0]);
+  app.closeStamp();
+  answer!.no();
+  await new Promise((done) => setImmediate(done));
+  await app.openStamp(app.collection.items[0]);
+  assert.equal(app.stampView.note, "慢网里写的");
+  app.closeStamp();
+  answer!.ok();
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(plain(app.stampDrafts), {});
+  assert.equal(app.collection.items[0].note, "慢网里写的");
+});
+
 test("an original that cannot be shown leaves the small picture, or the drawn face", async () => {
   const { app } = adminPage(async (path) => path.includes("/ticket")
     ? { data: { url: "/v1/collection/x/file?ticket=1" } }
