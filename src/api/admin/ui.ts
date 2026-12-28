@@ -2,6 +2,7 @@
 import { ADMIN_ASSET_URLS } from "./assets.generated";
 import { MEETING_CARD_ASSETS } from "./ui/components/meetingCard";
 import { ADMIN_BODY_START, ADMIN_HEAD, ADMIN_OVERLAYS } from "./ui/shell";
+import { ADMIN_TAB_COLLECTION, COLLECTION_VIEWER } from "./ui/tabs/collection";
 import { ADMIN_TAB_DIARY } from "./ui/tabs/diary";
 import { ADMIN_TAB_DREAM } from "./ui/tabs/dream";
 import { ADMIN_TAB_HOME } from "./ui/tabs/home";
@@ -25,9 +26,11 @@ export const ADMIN_HTML = [
   ADMIN_TAB_REVIEW,
   ADMIN_TAB_DIARY,
   ADMIN_TAB_MEMORIES,
+  ADMIN_TAB_COLLECTION,
   ADMIN_TAB_DREAM,
   ADMIN_TAB_TRANSFER,
   ADMIN_TAB_SETTINGS,
+  COLLECTION_VIEWER,
   ADMIN_OVERLAYS,
   "</body>\n</html>"
 ].join("\n");

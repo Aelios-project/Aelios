@@ -106,6 +106,13 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
     journalApplied: { q: '', from: '', to: '' },
     journalLoading: false,
 
+    // 收藏：一页页翻的邮票册。storage 为 false 是还没绑 R2；collectionUp 是正在传的；stampView 是抽出来看的那一枚。
+    collection: { items: [], loaded: false, loading: false, storage: null, next: null },
+    collectionUp: null,
+    stampView: null,
+    stampDrafts: {},
+    stampPlain: {},
+
     diaryDailies: [],
     diaryJobs: [],
     diaryPollTimer: null,

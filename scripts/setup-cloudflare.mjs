@@ -259,6 +259,54 @@ function ensureVectorize() {
   }
 }
 
+// 收藏的文件放在 R2，绑定名 COLLECTION。可有可无：账号没开通 R2 就跳过，别的功能照常，也不让部署失败。
+const collectionBinding = "COLLECTION";
+const collectionBucket = process.env.CMP_COLLECTION_BUCKET?.trim();
+
+/**
+ * 正在跑的那一版绑的桶；没绑，或 Worker 还没部署过，是 null。
+ * wrangler 以文件为准，不写进去的话，在控制台里绑的会随这次部署被拿掉。所以查不到时停下来，不当成没绑。
+ */
+function liveCollectionBucket() {
+  const worker = readFileSync(wranglerTomlPath, "utf8").match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+  const read = (args) => {
+    const result = run([...args, "--json", "--name", worker], { capture: true, allowFailure: true });
+    const said = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    if (result.status === 0) {
+      try {
+        return JSON.parse(result.stdout);
+      } catch {
+        // Not the answer asked for: as good as none.
+      }
+    } else if (/\b10007\b|does not exist|has no deployments/i.test(said)) {
+      return null;
+    }
+    throw new Error(`Could not read which R2 bucket ${worker} uses for ${collectionBinding}, and deploying without knowing could unbind it. ` +
+      `Try again, or name the bucket in CMP_COLLECTION_BUCKET.\n${said.trim()}`);
+  };
+  const version = read(["deployments", "status"])?.versions?.[0]?.version_id;
+  const bindings = version ? read(["versions", "view", version])?.resources?.bindings : null;
+  return bindings?.find((item) => item?.type === "r2_bucket" && item.name === collectionBinding) ?? null;
+}
+
+function ensureCollection() {
+  let bound = collectionBucket ? null : liveCollectionBucket();
+  if (!bound) {
+    const name = collectionBucket || "aelios-collection";
+    const ready = run(["r2", "bucket", "info", name, "--json"], { capture: true, allowFailure: true }).status === 0 ||
+      run(["r2", "bucket", "create", name], { capture: true, allowFailure: true }).status === 0;
+    if (!ready) {
+      console.log(`\nCollection storage is off: no R2 bucket "${name}". R2 may not be enabled on this account, or this token cannot use it. Everything else works.`);
+      return;
+    }
+    bound = { bucket_name: name };
+  }
+  const toml = removeTomlArrayBlocks(readFileSync(wranglerTomlPath, "utf8"), "r2_buckets").trimEnd();
+  const jurisdiction = bound.jurisdiction ? `jurisdiction = "${bound.jurisdiction}"\n` : "";
+  writeFileSync(wranglerTomlPath, `${toml}\n\n[[r2_buckets]]\nbinding = "${collectionBinding}"\nbucket_name = "${bound.bucket_name}"\n${jurisdiction}`);
+  console.log(`\nCollection storage ready: ${collectionBinding} -> ${bound.bucket_name}`);
+}
+
 function ensureQueue() {
   console.log(`\nEnsuring Queue: ${queueName}`);
   run(["queues", "create", queueName], { allowFailure: true });
@@ -402,6 +450,7 @@ ensureAccountIdVar();
 ensureD1();
 ensurePlacement();
 ensureVectorize();
+ensureCollection();
 ensureQueue();
 
 console.log("\nCloudflare resources are ready.");

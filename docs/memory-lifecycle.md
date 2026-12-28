@@ -167,7 +167,7 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 - **交接信（Handoff）** 每个记忆空间保存一份当前交接信（上限 20,000 字符），接口为 `GET / PUT / DELETE /v1/handoff` 与 MCP `handoff` 工具，读写采用乐观锁 `expected_revision`（版本过期返回 `409`）。仅在显式调用 MCP `wake_up` 时返回，常规网关请求与 REST `/v1/memory_boot` 均不自动注入，也不参与 Dream 抽取。127号公寓投递交接信时携带稳定投递 ID 与原始生成时间，避免重试或旧信覆盖新版本或人工修改。
 - **小本本（Notebook）** 通过 `/v1/notebook` 或 MCP `notebook` 按名称读写的工作笔记页，永不自动召回、不参与 Dream、不过期，适合持续任务记录。
 - **手记（Journal）** 见下一节。
-- **聊天档案（Chat Archive）** 独立于短期聊天原文表，用于原文全文搜索。既可在 `/admin` 导入页选择「仅归档原文」零模型调用入库，也可在「设置 → 数据留存」开启 `CHAT_ARCHIVE_ENABLED`（默认关）自动归档新聊天。MCP `search_chat` 支持 2 至 120 字符的字面关键词或短语检索，将命中的消息 ID 传入同一工具的 `around` 参数即可查看同会话上下文。档案按 `CHAT_ARCHIVE_RETENTION_DAYS` 清理，留空或 `0` 表示长期保留。
+- **聊天档案（Chat Archive）** 独立于短期聊天原文表，用于原文全文搜索。既可在 `/admin` 导入页选择「仅归档原文」零模型调用入库，新聊天则默认自动归档（`CHAT_ARCHIVE_ENABLED`，在「设置 → 数据留存」里可以关）。MCP `search_chat` 支持 2 至 120 字符的字面关键词或短语检索，将命中的消息 ID 传入同一工具的 `around` 参数即可查看同会话上下文。档案按 `CHAT_ARCHIVE_RETENTION_DAYS` 清理，留空或 `0` 表示长期保留。
 
 ## 手记
 
@@ -186,6 +186,15 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 
 **以后新增任何召回、过期或自动整理流程，都不得读 `journal_entries` / `journal_fts`。** `tests/journal-isolation.test.ts` 会检查只有手记自己的代码、`wake_up` 摘要和导出导入碰这两张表。
 
+## 收藏
+
+收藏是一本给人看的册子：图片、视频和文件，加上背面的几句话。目录在 `collection_items`（迁移 `0042_collection.sql`），文件在 R2（绑定 `COLLECTION`）。
+
+- **不参与召回**：网关注入、`recall`、`wake_up`、Dream、留存清理都不读它，也没有 MCP 工具，不占 token。以后新增的流程也不要读，`tests/collection.test.ts` 会检查。
+- **R2 可选**：没有绑定时，收藏页给出开通步骤，其余功能不受影响。`npm run deploy` 会沿用正在使用的桶；没有就新建 `aelios-collection`，账号未开通 R2 时跳过。用 `/admin` 一键更新的，需要在控制台手动添加一次绑定，之后的更新会保留。
+- **桶里是原文件**：名字形如 `空间/年/日期 名字-短编号.后缀`，不经过 Aelios 也能直接取走。
+- **先记账再动 R2**：目录里先有一行，再写文件；删除时先从目录拿掉，再删文件。中途断掉或 R2 暂时不可用时，下一次收藏或删除会补清。
+
 ## 数据留存与清理
 
 每日维护任务在每个空间按 24 小时节流执行一次留存清理。
@@ -199,4 +208,5 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 | 已过期记忆 | 标记过期后 30 天硬删除 | 同步移除 D1 行、FTS 索引与 Vectorize 向量。此前已标记过期的手写记忆不再硬删除，保持过期状态，可用 `PATCH /v1/memories/:id` 恢复 |
 | 聊天档案 | `CHAT_ARCHIVE_RETENTION_DAYS`（默认长期保留） | 按入档日期计算 |
 | 手记 `journal_entries` | 长期保留 | 留存清理不扫这张表，只有人或助手按 id 删单条 |
+| 收藏 `collection_items` 与 R2 里的文件 | 长期保留 | 只有人删单件 |
 | 用量与事件日志 | 30 天 | 幂等键保留 7 天 |

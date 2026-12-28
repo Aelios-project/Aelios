@@ -55,6 +55,7 @@ export const ADMIN_BODY_START = `<body>
       <div class="flex flex-col gap-0.5">
         <div class="nav-title">${t("记忆", "Memory")}</div>
         ${navLink("memory", I.db, "记忆库", "Memories")}
+        ${navLink("collection", I.stamp, "收藏", "Collection")}
         ${navLink("starmap", I.spark, "星图", "Star map", `<span class="muted" :title="L('在新页面打开', 'Opens its own page')">${I.ext}</span>`)}
       </div>
       <div class="flex flex-col gap-0.5">

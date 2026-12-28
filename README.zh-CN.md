@@ -169,6 +169,7 @@ git push
 | **待审** | 候选记忆队列。Clef 夜间核对原话时会一并判断白天整理的陌生操作，无法确定的提案会保留并显示原因。已变更的记忆列在 **本周自动处理** 中，支持一键撤回。关闭 Clef 后，候选由人工或助手经 MCP 审核，陌生操作的提案可以记成新记忆或丢弃。导入候选始终在 **导入的** 分栏等待手动确认 |
 | **日记** | 每日日记、每周汇总与每月汇总（约五周前的周记自动并入月记），原文仍在保留期内可点击 **用原文重写这篇** |
 | **记忆库** | 按 **重要**、**珍贵**、**黑话**、**小本本**、**手记**、**交接信**、**世界知识** 七栏浏览、搜索、编辑、合并与恢复修订历史（**手记** 栏可按日期翻、搜索和删除助手自己写的手记） |
+| **收藏** | 一本邮票册，存放图片、视频和文件（单个最大 95 MB），可在背面写字、改日期。文件存放在你自己的 R2，不参与召回，助手也看不到 |
 | **星图** | 在独立页面（`/admin/starmap`）展示 3D 记忆星图 |
 | **整理记录** | 查看白天重试、夜间批次和实际的记忆变动。展开技术详情可查看模型和任务编号。支持按日期从保存的进度继续 |
 | **导入导出** | 导出备份（`md` 或 `jsonl`）、导入记忆清单、解析聊天记录抽候选，以及零模型调用的聊天原文归档 |
@@ -194,7 +195,7 @@ git push
 - **导出** 支持 `md` 与 `jsonl`。Markdown 每行一条记忆，包含日期、正文、`#标签` 与反引号键名，本地修改后原样导回会按 key 原地更新并保留历史版本。
 - **导入整理好的条目** 支持 `- 2025-12-15 [偏好] 喜欢乌龙茶 #饮食`（日期、类型和标签均可省略）以及普通列表或段落。可选择直接入库（完全重复跳过，高度相似转入待审）或全部先进待审队列。
 - **导入聊天记录** 在浏览器本地解析 ChatGPT 与 Claude 导出的 `conversations.json`、酒馆 `.jsonl` 以及「名字：内容」文本，按天分片交给 `DREAM_MODEL` 抽候选并写入待审页 **导入的** 分栏。仅保留被候选引用的原话，不受 7 天清理影响，中途关页下次选同一文件自动续传。
-- **聊天档案** 选择 **仅归档原文，供关键词搜索** 时零模型调用按会话归档全文。在 **设置 → 数据留存** 打开 **自动归档新聊天**（`CHAT_ARCHIVE_ENABLED`）可自动归档后续新对话。MCP 客户端使用 `search_chat` 检索 2 至 120 字符原词或短语，并将命中 ID 传给 `search_chat` 的 `around` 参数即可查看同会话上下文。档案默认长期留存（`CHAT_ARCHIVE_RETENTION_DAYS`）。
+- **聊天档案** 选择 **仅归档原文，供关键词搜索** 时零模型调用按会话归档全文。新对话默认自动归档（**自动归档新聊天**，`CHAT_ARCHIVE_ENABLED`），可在 **设置 → 数据留存** 关闭。MCP 客户端使用 `search_chat` 检索 2 至 120 字符原词或短语，并将命中 ID 传给 `search_chat` 的 `around` 参数即可查看同会话上下文。档案默认长期留存（`CHAT_ARCHIVE_RETENTION_DAYS`）。
 
 ## 接入方式与可选功能
 
@@ -282,6 +283,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | D1 数据库 | `companion_memory_proxy` |
 | Vectorize 索引 | `memo-kb`（1024 维余弦） |
 | Queue | `companion-memory`（`max_batch_size = 1`） |
+| R2 存储桶（可选，存放收藏） | `aelios-collection`，绑定名 `COLLECTION` |
 | Embedding 模型 | `workers-ai/@cf/baai/bge-m3` |
 | Reranker 模型 | `@cf/baai/bge-reranker-base` |
 | 默认 Dream / 日记模型 | `workers-ai/@cf/openai/gpt-oss-120b` |
@@ -310,6 +312,7 @@ https://<你的 Worker 地址>/mcp?token=<CHATBOX_API_KEY>
 | `GET` / `PUT` / `DELETE` | `/v1/handoff` | 当前交接信，写删需携带 `expected_revision` 乐观锁 |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`、`/v1/notebook/:id` | 命名小本本页面（`DELETE ?confirm=all` 清空当前空间） |
 | `GET` / `POST` / `DELETE` | `/v1/journal`、`/v1/journal/:id` | 助手自己的手记，只增不改：按日期翻（`date`、`from`、`to`）、关键词搜（`q`）、读单条、写入（`content`，可选 `date`、`client_key`）与删单条。不自动召回、不过期、Dream 不碰 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/v1/collection`、`/v1/collection/:id`、`/:id/file`、`/:id/ticket` | 收藏的文件：上传时正文就是文件本身（`name`、`date`、`note`、`client_key` 放在网址里），`PATCH` 改背面的文字、日期与小图，`ticket` 给出几小时内有效的文件网址。需要绑定 R2（`COLLECTION`） |
 | `GET` / `POST` / `DELETE` | `/v1/precious`、`/v1/glossary` | 珍贵原话（`POST /v1/precious` 带 `client_key` 时同一个键只存一条，再写返回已有的那条；之前没带键、内容一样的那条会补上这个键，也不新写）与共享黑话 |
 | `GET` / `POST` | `/v1/diary`、`/v1/diary/recent`、`/admin/diary-rewrite` | 日记读取与按原文重写单日日记 |
 | `GET` / `POST` | `/v1/dream/status`、`/run`、`/resolve`、`/admin/dream/harvest` | Dream 状态、同步或后台手动执行、卡死任务收尾与单晚收成 |

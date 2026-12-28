@@ -10,6 +10,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       if (this.page === 'memory' && this.moreView === 'notebook') tasks.push(this.loadNotebook());
       if (this.page === 'memory' && this.moreView === 'journal') tasks.push(this.loadJournal());
       if (this.page === 'memory' && this.moreView === 'handoff') tasks.push(this.loadHandoff());
+      if (this.page === 'collection') tasks.push(this.loadCollection());
       if (this.page === 'transfer') tasks.push(this.loadTransferInfo(), this.loadImportBatches());
       if (this.page === 'review' && this.reviewTab === 'import') tasks.push(this.loadImportBatches(), this.loadImportCandidates(true));
       if (this.page === 'dream') {
@@ -1010,6 +1011,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       if (id === 'review') { this.loadCandidates(); this.loadJudgeDecisions(); }
       if (id === 'memory') this.loadMoreView();
       if (id === 'diary') { this.diaryReading = false; this.loadDiary(); }
+      if (id === 'collection') this.loadCollection();
       if (id === 'transfer') { this.loadTransferInfo(); this.loadImportBatches(); }
       if (id === 'dream') {
         this.loadDreamStatus();

@@ -35,8 +35,9 @@ export function bigrams(text: string): string {
   return pairs.join(" ");
 }
 
+/** On unless it was turned off: the originals in `messages` only stay a few days, so without it a chat is gone after that. */
 export function chatArchiveEnabled(env: { CHAT_ARCHIVE_ENABLED?: string }): boolean {
-  return /^(?:true|on|1|yes)$/i.test(env.CHAT_ARCHIVE_ENABLED?.trim() ?? "");
+  return !/^(?:false|off|0|no)$/i.test(env.CHAT_ARCHIVE_ENABLED?.trim() ?? "");
 }
 
 export async function archiveWriteStatements(
