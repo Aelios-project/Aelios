@@ -260,7 +260,7 @@ test("names are safe to save under", () => {
 });
 
 test("nothing else reads the collection: not recall, not Dream, not the tools a model gets", () => {
-  const allowed = new Set(["src/db/v2/collection.ts"]);
+  const allowed = new Set(["src/db/v2/collection.ts", "src/db/v2/backup.ts", "src/api/backup.ts", "src/api/admin/ui/scripts/backup.ts"]);
   const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     return statSync(path).isDirectory() ? walk(path) : [path];

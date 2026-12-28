@@ -293,9 +293,9 @@ function sourceFiles(dir = "src"): string[] {
   });
 }
 
-test("only the journal's own code, export and import name the journal tables or call its store", () => {
+test("only the journal's own code, export, import and the full backup name the journal tables or call its store", () => {
   const tables = sourceFiles().filter((file) => JOURNAL_SQL.test(readFileSync(file, "utf8"))).sort();
-  assert.deepEqual(tables, ["src/db/v2/journal.ts", "src/memory/export.ts", "src/memory/transfer/importEntries.ts"],
+  assert.deepEqual(tables, ["src/api/admin/ui/scripts/backup.ts", "src/api/backup.ts", "src/db/v2/backup.ts", "src/db/v2/journal.ts", "src/memory/export.ts", "src/memory/transfer/importEntries.ts"],
     "a new flow reads the journal tables. Recall, expiry and tidying must never read them (see migrations/0041_journal.sql)");
 
   const store = /\b(writeJournalEntry|listJournalEntries|searchJournalEntries|getJournalEntry|deleteJournalEntry|journalSummary)\b/;

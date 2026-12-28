@@ -604,7 +604,7 @@ export const CHAT_PARSE_FUNCTIONS = [
 ];
 
 /** 函数源码里声明的名字。打包时可能被改名 (跟别的模块撞名会加数字)，fn.name 又被保留成原名，所以从源码里读。 */
-function declaredName(fn: (...args: never[]) => unknown): string {
+export function declaredName(fn: (...args: never[]) => unknown): string {
   const match = /^(?:async\s+)?function\s*\*?\s*([\w$]+)/.exec(fn.toString());
   return match ? match[1] : fn.name;
 }

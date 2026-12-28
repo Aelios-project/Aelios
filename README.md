@@ -172,7 +172,7 @@ Open `/admin` to inspect and manage every memory space. The sidebar switches bet
 | **Collection** | A stamp album for pictures, videos and files (up to 95 MB each), with room to write on the back and set the date. Files stay in your own R2 bucket; they are never recalled and the assistant does not see them |
 | **Star map** | Interactive 3D memory graph opened in its own page (`/admin/starmap`) |
 | **Dream activity** | Daytime retries, nightly batch history, and actual memory changes by date. Open technical details for model names and run IDs. Continue a date from its saved progress |
-| **Import & export** | Backup export (`md` or `jsonl`), structured entry import, chat log extraction, and zero-LLM chat archiving |
+| **Import & export** | Full backup and restore, memory export (`md` or `jsonl`), structured entry import, chat log extraction, and zero-LLM chat archiving |
 | **Settings** | Common settings, assistants, models & upstream (including ChatGPT plan and model list), all settings, keys, and troubleshooting (recall excerpts with original messages and vector maintenance) |
 
 Set **First met** under **Settings → Assistants** to see how many days you’ve known the selected assistant on **Home**. The card uses your browser’s calendar date. A brief shower of ✨ marks day 520, each 100-day milestone, and each anniversary of the date you met (Feb 29 falls on Feb 28 in other years). On those days the gateway also tells the assistant, in that memory space's first three messages of the day by `DREAM_TIME_ZONE`, so it can bring it up. Coding sessions are left out.
@@ -190,7 +190,10 @@ If a task remains unconfirmed for 20 minutes and you have confirmed it stopped, 
 
 ### Export, import, and chat archive
 
-Everything on **Import & export** operates on the currently selected space.
+Apart from the full backup, everything on **Import & export** operates on the currently selected space.
+
+- **Full backup** Puts what is in every space into one zip on your own disk: memories (with their revisions), diary, journal, notebook, glossary, handoff notes, the chat archive and the originals of the collection. `chats/` is the chat history as plain text, `files/` the originals, `data/` everything (one JSON object per line). No keys are in it. The home page reminds you once 30 days have passed without one.
+- **Restore from a backup** For a new account or a fresh install: deploy the new Aelios (turn on collection storage first if the collection is to come back) and choose the zip on the same page. What is already there is left as it is (into the same database, what was deleted since the backup comes back), and a restore that broke off goes on when started again. Vectors and search indexes are rebuilt; what was withdrawn in the new database stays out. The free plan of D1 has a daily limit on writes, so a large library may take a few days.
 
 - **Export** Downloads `md` or `jsonl`. Markdown puts one memory per line with date, content, `#tags`, and a backtick key. Editing and re-importing updates matching keys in place while preserving revision history.
 - **Import entries** Accepts lines like `- 2025-12-15 [preference] Likes oolong tea #drinks` (date, type, and tags are optional) as well as plain lists or paragraphs. You can save directly (exact duplicates skip, close matches route to Review) or send everything to Review.
@@ -313,6 +316,7 @@ All endpoints other than `/health` and `/admin` require `Authorization: Bearer <
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/notebook`, `/v1/notebook/:id` | Named working-note pages (`DELETE ?confirm=all` clears the space) |
 | `GET` / `POST` / `DELETE` | `/v1/journal`, `/v1/journal/:id` | The assistant's own append-only journal: list by date (`date`, `from`, `to`), keyword search (`q`), read, write (`content`, optional `date` and `client_key`) and delete one entry. Never recalled automatically, never expires, never touched by Dream |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/v1/collection`, `/v1/collection/:id`, `/:id/file`, `/:id/ticket` | Collected files. The upload body is the file itself (`name`, `date`, `note`, `client_key` go in the URL); `PATCH` changes the text on the back, the date and the small picture; `ticket` returns a file URL that works for a few hours. Needs an R2 bucket bound as `COLLECTION` |
+| `GET` / `POST` / `PUT` | `/v1/backup`, `/rows`, `/file`, `/index`, `/done` | Full backup and restore, used by the admin page; main and maintenance keys only, a small batch at a time |
 | `GET` / `POST` / `DELETE` | `/v1/precious`, `/v1/glossary` | Keepsake originals (a `client_key` on `POST /v1/precious` writes one once; the same key again returns it, and one with the same content written without a key takes the key) and shared glossary |
 | `GET` / `POST` | `/v1/diary`, `/v1/diary/recent`, `/admin/diary-rewrite` | Journal reads and rewriting a retained day from raw chat |
 | `GET` / `POST` | `/v1/dream/status`, `/run`, `/resolve`, `/admin/dream/harvest` | Dream status, sync or queued manual runs, stale-run resolution, and per-night harvest |

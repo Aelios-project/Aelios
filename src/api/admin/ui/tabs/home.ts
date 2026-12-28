@@ -50,7 +50,7 @@ export const ADMIN_TAB_HOME = `      <!-- ===== 首页 ===== -->
           <button type="button" @click="go('dream')" class="btn btn-sm">${t("查看整理记录", "View Dream activity")}</button>
         </section>
 
-        <section x-show="pendingCount || importPendingCount || homeNightlyProgress()?.needsAttention" class="flex flex-col gap-3">
+        <section x-show="pendingCount || importPendingCount || homeNightlyProgress()?.needsAttention || backupDue()" class="flex flex-col gap-3">
           <h2 class="h2">${t("需要你处理", "Needs you")}</h2>
           <div class="panel divide">
             <div x-show="pendingCount" class="row">
@@ -60,6 +60,15 @@ export const ADMIN_TAB_HOME = `      <!-- ===== 首页 ===== -->
                 <div class="text-[13px] muted">${t("整理时拿不准的，确认后才会长期记住。", "Found during Dream. They’re kept long-term only after you confirm.")}</div>
               </div>
               <button type="button" @click="reviewTab = 'daily'; go('review')" class="btn btn-primary btn-sm">${t("开始审核", "Start review")}</button>
+            </div>
+            <div x-show="backupDue()" class="row">
+              <span class="avatar">${I.download}</span>
+              <div class="min-w-0 flex-1">
+                <div class="font-semibold">${t("建议备份一次", "Time for a backup")}</div>
+                <div class="text-[13px] muted" x-text="backup.last ? L('上次备份：', 'Last backup: ') + backupDay(backup.last) : L('全部内容可以存到自己的硬盘。', 'Everything here can be kept on your own disk.')"></div>
+              </div>
+              <button type="button" @click="backupLater()" class="btn btn-sm">${t("暂不", "Not now")}</button>
+              <button type="button" @click="transferMode = 'export'; go('transfer')" class="btn btn-primary btn-sm">${t("去备份", "Back up")}</button>
             </div>
             <div x-show="importPendingCount" class="row">
               <span class="avatar">${I.upload}</span>
