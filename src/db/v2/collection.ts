@@ -14,6 +14,8 @@ export const COLLECTION_NOTE_MAX = 2000;
 export const COLLECTION_NAME_MAX = 120;
 export const COLLECTION_THUMB_MAX = 60_000;
 export const COLLECTION_CLIENT_KEY_MAX = 200;
+/** 浏览器里能直接放的类型。别的一律当附件下载：里面可能有脚本，不能在后台页面这个网址下打开。 */
+export const COLLECTION_SHOWN_INLINE = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|video\/(?:mp4|webm|quicktime|ogg|x-m4v)|audio\/(?:mpeg|mp4|aac|ogg|wav|x-wav|webm|flac|x-m4a|amr))$/;
 const TICKET_MS = 6 * 3_600_000;
 const STALE_WRITE_MS = 24 * 3_600_000;
 
@@ -45,9 +47,9 @@ export class CollectionError extends Error {}
 const SHOWN = "id, namespace, serial, name, type, size, width, height, note, item_date, source, client_key, thumb, created_at";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 名字里的控制字符要去掉
-const NAME_UNSAFE = /[\\/\u0000-\u001f\u007f<>:"|?*]/g;
+const NAME_UNSAFE = /[\\/\u0000-\u001f\u007f<>:"|?*]|\p{Cs}/gu;
 
-/** 能当文件名的名字：不带路径、引号和控制字符。空的叫 file。 */
+/** 能当文件名的名字：不带路径、引号、控制字符和半个字符 (\p{Cs}，编不进网址)。空的叫 file。 */
 export function collectionName(raw: string | undefined): string {
   const name = Array.from(((raw ?? "").split(/[\\/]/).pop() ?? "").replace(NAME_UNSAFE, "").trim());
   if (name.length <= COLLECTION_NAME_MAX) return name.join("").replace(/^\.+/, "") || "file";
@@ -93,7 +95,8 @@ export async function beginCollectionItem(
   if (clientKey) {
     const had = await byClientKey(db, input.namespace, clientKey);
     if (had?.state === "kept") return { item: had, created: false };
-    if (had) await dropCollectionItem(db, had.id);
+    // 只换还没写完的：看的这一眼里它要是刚写完，下面 OR IGNORE 会让给它，这一次请对方再试。
+    if (had) await db.prepare("UPDATE collection_items SET state = 'gone' WHERE id = ? AND state = 'writing'").bind(had.id).run();
   }
   const id = newId("col");
   const key = objectKey(input.namespace, id, input.name, date);
@@ -210,7 +213,7 @@ export async function updateCollectionItem(
     .first<CollectionItem>();
 }
 
-/** 一张几小时内有效的票，拿着它不用钥匙也能看这一件。还剩一小时以上的旧票接着用，几台设备同时开着不会互相顶掉。 */
+/** 一张几小时内有效的票，拿着它不用钥匙也能看这一件。没过期的旧票只延长、不换新，别的设备正放着的视频不会断。 */
 export async function collectionTicket(db: D1Database, input: { namespace: string; id: string }): Promise<{ ticket: string; until: number } | null> {
   const now = Date.now();
   const row = await db
@@ -219,7 +222,7 @@ export async function collectionTicket(db: D1Database, input: { namespace: strin
     .first<{ ticket: string | null; ticket_until: number | null }>();
   if (!row) return null;
   if (row.ticket && row.ticket_until && row.ticket_until > now + 3_600_000) return { ticket: row.ticket, until: row.ticket_until };
-  const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const ticket = row.ticket && row.ticket_until && row.ticket_until > now ? row.ticket : `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
   const until = now + TICKET_MS;
   await db.prepare("UPDATE collection_items SET ticket = ?, ticket_until = ? WHERE id = ? AND state = 'kept'").bind(ticket, until, input.id).run();
   return { ticket, until };

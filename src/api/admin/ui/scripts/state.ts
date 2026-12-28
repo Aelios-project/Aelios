@@ -110,6 +110,7 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
     collection: { items: [], loaded: false, loading: false, storage: null, next: null },
     collectionUp: null,
     stampView: null,
+    stampDrafts: {},
 
     diaryDailies: [],
     diaryJobs: [],

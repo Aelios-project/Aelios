@@ -93,12 +93,13 @@ export const COLLECTION_VIEWER = `  <template x-if="stampView">
       </div>
       <div class="st-stage" @click.self="closeStamp()">
         <template x-if="!stampView.back">
-          <div class="stamp big" :class="stampView.turning ? 'is-turning' : ''" :style="'--r:' + stampRatio(stampItem()).toFixed(3)">
+          <div class="stamp big" :class="stampView.turning ? 'is-turning' : ''" :style="'--r:' + stampRatio(stampItem(), stampView.ratio).toFixed(3)">
             <span class="st-pic">
-              <template x-if="stampKind(stampItem()) === 'image' && stampItem().thumb"><a class="st-zoom" :href="stampView.url || null" target="_blank" rel="noopener noreferrer" :title="L('查看原图', 'Open the original')"><img :src="stampView.url || stampItem().thumb" :alt="stampItem().name" @error="$el.src = stampItem().thumb"></a></template>
-              <template x-if="stampKind(stampItem()) === 'video' && stampView.url"><video :src="stampView.url" :poster="stampItem().thumb || ''" controls playsinline preload="metadata"></video></template>
-              <template x-if="!stampItem().thumb && !(stampKind(stampItem()) === 'video' && stampView.url)">${face("stampItem()")}</template>
-              <template x-if="stampKind(stampItem()) === 'audio' && stampView.url"><audio :src="stampView.url" controls preload="metadata"></audio></template>
+              <template x-if="stampKind(stampItem()) === 'image' && (stampSrc() || stampItem().thumb)"><a class="st-zoom" :href="stampSrc() || null" target="_blank" rel="noopener noreferrer" :title="L('查看原图', 'Open the original')"><img :src="stampSrc() || stampItem().thumb" :alt="stampItem().name" @load="if (!stampItem().thumb) stampView.ratio = $el.naturalWidth / $el.naturalHeight" @error="stampView.broken = true; stampView.ratio = 0"></a></template>
+              <template x-if="stampKind(stampItem()) === 'video' && stampSrc()"><video :src="stampSrc()" :poster="stampItem().thumb || ''" @error="stampView.broken = true" controls playsinline preload="metadata"></video></template>
+              <template x-if="stampKind(stampItem()) === 'video' && !stampSrc() && stampItem().thumb"><img :src="stampItem().thumb" :alt="stampItem().name"></template>
+              <template x-if="!stampItem().thumb && !(/^(image|video)$/.test(stampKind(stampItem())) && stampSrc())">${face("stampItem()")}</template>
+              <template x-if="stampKind(stampItem()) === 'audio' && stampSrc()"><audio :src="stampSrc()" controls preload="metadata"></audio></template>
             </span>
             <template x-if="stampKind(stampItem()) !== 'video'">${mark("stampItem()")}</template>
             <span class="st-foot"><span>AELIOS</span><span x-text="'№ ' + String(stampItem().serial).padStart(3, '0')"></span></span>

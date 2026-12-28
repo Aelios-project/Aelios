@@ -3,6 +3,7 @@ import { requireScope } from "../auth/scopes";
 import {
   beginCollectionItem,
   COLLECTION_FILE_MAX,
+  COLLECTION_SHOWN_INLINE,
   CollectionError,
   type CollectionItem,
   type CollectionRow,
@@ -22,7 +23,7 @@ import {
 import { readDreamTimeZone } from "../memory/dreamEnv";
 import type { Env } from "../types";
 import { json, openAiError } from "../utils/json";
-import { readJsonObject, readNonNegativeInt, readPositiveInt, readString, resolveNamespace } from "../utils/request";
+import { namespaceMismatch, readJsonObject, readNonNegativeInt, readPositiveInt, readString, resolveNamespace } from "../utils/request";
 import { formatDateLabel } from "../utils/time";
 
 // 收藏：她想留着的图片、视频和文件。面板「收藏」和别的程序 (127号公寓) 用，没有 MCP 工具，模型看不到。
@@ -37,9 +38,6 @@ import { formatDateLabel } from "../utils/time";
 //   GET    /v1/collection/:id/file        原文件；带钥匙，或带 ?ticket=
 
 const NO_STORAGE = "Collection storage is off: bind an R2 bucket to this Worker as COLLECTION";
-
-/** 浏览器里能直接放的类型。别的一律当附件下载：里面可能有脚本，不能在后台页面这个网址下打开。 */
-const SHOWN_INLINE = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|video\/(?:mp4|webm|quicktime|ogg|x-m4v)|audio\/(?:mpeg|mp4|aac|ogg|wav|x-wav|webm|flac|x-m4a|amr))$/;
 
 const TYPE_BY_EXT: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp",
@@ -60,8 +58,8 @@ function shown(item: CollectionItem | CollectionRow): CollectionItem {
   return rest;
 }
 
-/** R2 里欠着没删的，一点点还。没删成的留在目录里，下次再来。 */
-async function clearStale(env: Env): Promise<void> {
+/** R2 里欠着没删的，一点点还：每次添加、删除之后和每天夜里。没删成的留在目录里，下次再来。 */
+export async function clearStaleCollection(env: Env): Promise<void> {
   const bucket = env.COLLECTION;
   if (!bucket) return;
   for (const { id, object_key } of await staleCollectionItems(env.DB)) {
@@ -71,7 +69,7 @@ async function clearStale(env: Env): Promise<void> {
 }
 
 function clearLater(env: Env, ctx: ExecutionContext): void {
-  ctx.waitUntil(clearStale(env).catch((error) => console.error("collection: could not clear old files", { error: String(error) })));
+  ctx.waitUntil(clearStaleCollection(env).catch((error) => console.error("collection: could not clear old files", { error: String(error) })));
 }
 
 async function upload(request: Request, env: Env, ctx: ExecutionContext, url: URL, namespace: string): Promise<Response> {
@@ -128,6 +126,16 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext, url: UR
   return json({ data: shown({ ...item, size }), created: true }, { status: 201 });
 }
 
+/** 要哪一段。null：没要，或写法不认得 (照规矩给整个文件)；"outside"：要的那段文件里没有。 */
+function rangeOf(header: string | null, size: number): { offset: number; length: number } | "outside" | null {
+  const [, from, to] = header?.match(/^bytes=(\d*)-(\d*)$/) ?? [];
+  if (from === undefined || (!from && !to)) return null;
+  const offset = from ? Number(from) : Math.max(0, size - Number(to));
+  const end = from && to ? Math.min(Number(to), size - 1) : size - 1;
+  if (from && to && Number(to) < offset) return null;
+  return offset <= end ? { offset, length: end - offset + 1 } : "outside";
+}
+
 async function sendFile(request: Request, env: Env, url: URL, item: CollectionRow): Promise<Response> {
   const bucket = env.COLLECTION;
   if (!bucket) return openAiError(NO_STORAGE, 503);
@@ -141,26 +149,23 @@ async function sendFile(request: Request, env: Env, url: URL, item: CollectionRo
     "referrer-policy": "no-referrer",
     "cross-origin-resource-policy": "same-origin"
   });
-  let object: R2ObjectBody | R2Object | null;
-  try {
-    object = await bucket.get(item.object_key, { range: request.headers, onlyIf: request.headers });
-  } catch (error) {
-    if (!request.headers.has("range")) throw error;
-    return new Response(null, { status: 416, headers: { "content-range": `bytes */${item.size}` } });
-  }
+  // 播放器只认 416 是「没有这一段」；R2 自己的故障照样报出去，播放器会再试。
+  const range = rangeOf(request.headers.get("range"), item.size);
+  if (range === "outside") return new Response(null, { status: 416, headers: { "content-range": `bytes */${item.size}` } });
+  const object: R2ObjectBody | R2Object | null = await bucket.get(item.object_key, { ...(range ? { range } : {}), onlyIf: request.headers });
   if (!object) return openAiError("The file is no longer in storage", 404);
   headers.set("etag", object.httpEtag);
-  if (!("body" in object)) return new Response(null, { status: 304, headers });
+  if (!("body" in object)) {
+    const unchanged = request.headers.has("if-none-match") || request.headers.has("if-modified-since");
+    return new Response(null, { status: unchanged ? 304 : 412, headers });
+  }
 
-  const inline = SHOWN_INLINE.test(item.type) && url.searchParams.get("download") !== "1";
+  const inline = COLLECTION_SHOWN_INLINE.test(item.type) && url.searchParams.get("download") !== "1";
   headers.set("content-type", inline || item.type === "image/svg+xml" ? item.type : "application/octet-stream");
   headers.set("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(item.name)}`);
-  const range = object.range as { offset?: number; length?: number; suffix?: number } | undefined;
-  if (request.headers.has("range") && range) {
-    const start = range.suffix !== undefined ? Math.max(0, object.size - range.suffix) : (range.offset ?? 0);
-    const length = range.length ?? object.size - start;
-    headers.set("content-range", `bytes ${start}-${start + length - 1}/${object.size}`);
-    headers.set("content-length", String(length));
+  if (range) {
+    headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`);
+    headers.set("content-length", String(range.length));
     return new Response(object.body, { status: 206, headers });
   }
   headers.set("content-length", String(object.size));
@@ -182,6 +187,8 @@ export async function handleCollectionApi(request: Request, env: Env, ctx: Execu
 
   const auth = await authenticate(request, env);
   if (!auth.ok) return openAiError("Unauthorized", 401, "authentication_error");
+  const mismatch = namespaceMismatch(request, auth.profile, url.searchParams.get("namespace"));
+  if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(auth.profile, url.searchParams.get("namespace"));
   const reading = request.method === "GET" || action === "ticket";
   const scopeError = requireScope(auth.profile, reading ? "memory:read" : "memory:write");

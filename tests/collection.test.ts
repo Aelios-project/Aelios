@@ -23,7 +23,7 @@ async function bytesOf(body: any): Promise<Uint8Array> { return new Uint8Array(a
 
 function fakeBucket() {
   const files = new Map<string, { bytes: Uint8Array; type: string }>();
-  const fail = { put: false, delete: false };
+  const fail = { put: false, get: false, delete: false };
   return {
     files, fail,
     async put(key: string, body: any, options: any) {
@@ -37,13 +37,11 @@ function fakeBucket() {
       if (!file) return null;
       const size = file.bytes.length;
       if (options?.onlyIf?.get("if-none-match") === '"etag"') return { size, httpEtag: '"etag"' };
-      const wanted = options?.range?.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
-      let start = 0;
-      let end = size - 1;
-      if (wanted?.[1]) { start = Number(wanted[1]); if (wanted[2]) end = Math.min(end, Number(wanted[2])); }
-      else if (wanted?.[2]) start = Math.max(0, size - Number(wanted[2]));
-      if (start >= size) throw new Error("InvalidRange");
-      return { size, httpEtag: '"etag"', range: { offset: start, length: end - start + 1 }, body: file.bytes.slice(start, end + 1) };
+      if (options?.onlyIf?.has("if-match") && options.onlyIf.get("if-match") !== '"etag"') return { size, httpEtag: '"etag"' };
+      if (fail.get) throw new Error("R2 is away");
+      const { offset = 0, length = size } = options?.range ?? {};
+      assert.ok(offset < size && offset + length <= size, "only asked for what is there");
+      return { size, httpEtag: '"etag"', body: file.bytes.slice(offset, offset + length) };
     },
     async delete(key: string) { if (fail.delete) throw new Error("R2 is away"); files.delete(key); }
   };
@@ -211,7 +209,15 @@ test("a ticket opens one file for a while without the key, and pieces of it for 
   assert.equal(piece.status, 206);
   assert.equal(piece.headers.get("content-range"), "bytes 2-5/10");
   assert.equal(await piece.text(), "2345");
-  assert.equal((await send(ticket.url, { key: null, headers: { range: "bytes=99-" } })).status, 416);
+  for (const [range, status, content] of [["bytes=-3", 206, "bytes 7-9/10"], ["bytes=7-99", 206, "bytes 7-9/10"], ["bytes=0-1,4-5", 200, null], ["bytes=99-", 416, "bytes */10"], ["bytes=-0", 416, "bytes */10"]] as const) {
+    const part = await send(ticket.url, { key: null, headers: { range } });
+    assert.deepEqual([part.status, part.headers.get("content-range")], [status, content], range);
+  }
+  assert.equal((await send(ticket.url, { key: null, headers: { "if-match": '"another"' } })).status, 412);
+  // R2 being away is not "there is no such piece": a player gives up for good on a 416.
+  bucket.fail.get = true;
+  await assert.rejects(send(ticket.url, { key: null, headers: { range: "bytes=2-5" } }), /R2 is away/);
+  bucket.fail.get = false;
   assert.equal((await send(ticket.url, { key: null, headers: { "if-none-match": '"etag"' } })).status, 304);
   assert.match((await send(`${ticket.url}&download=1`, { key: null })).headers.get("content-disposition")!, /^attachment/);
 
@@ -219,6 +225,11 @@ test("a ticket opens one file for a while without the key, and pieces of it for 
   assert.equal((await send(ticket.url.replace(data.id, other.data.id), { key: null })).status, 403);
   assert.equal((await send(`/v1/collection/${data.id}/file?ticket=`, { key: null })).status, 403);
   assert.equal((await send(`/v1/collection/${data.id}/file`, { key: null })).status, 401);
+  // Nearly over: another device opening it makes it last longer, and does not cut off the one that is playing.
+  sqlite.prepare("UPDATE collection_items SET ticket_until = ? WHERE id = ?").run(Date.now() + 60_000, data.id);
+  assert.equal(((await (await send(`/v1/collection/${data.id}/ticket`, { method: "POST" })).json()) as any).data.url, ticket.url);
+  assert.ok((sqlite.prepare("SELECT ticket_until AS until FROM collection_items WHERE id = ?").get(data.id) as any).until > Date.now() + 3_600_000);
+
   sqlite.prepare("UPDATE collection_items SET ticket_until = 1 WHERE id = ?").run(data.id);
   assert.equal((await send(ticket.url, { key: null })).status, 403);
   const fresh = await (await send(`/v1/collection/${data.id}/ticket`, { method: "POST" })).json() as any;
@@ -231,6 +242,9 @@ test("only keys that may read and write memories get in, each to its own space",
   assert.equal((await send("/v1/collection", { key: "dog-key" })).status, 403);
   assert.equal((await send(`/v1/collection/${data.id}?namespace=other`, { key: "debug-key" })).status, 404);
   assert.equal((await send(`/v1/collection/${data.id}?namespace=other`, { key: "debug-key", method: "DELETE" })).status, 404);
+  const strict = { "x-aelios-require-namespace": "1" };
+  const elsewhere = await send("/v1/collection?name=e.txt&namespace=other", { method: "POST", body: TEXT.encode("x"), key: "dog-key", headers: strict });
+  assert.equal(elsewhere.status, 409, "refused before anything is written, not put in the key's own space");
   assert.equal((await list()).data.length, 1);
 });
 
@@ -239,6 +253,7 @@ test("names are safe to save under", () => {
   assert.equal(collectionName('a"b<c>.png'), "abc.png");
   assert.equal(collectionName(undefined), "file");
   assert.equal(collectionName("..."), "file");
+  assert.equal(collectionName("a\ud800😀.png"), "a😀.png");
   const long = collectionName(`${"长".repeat(300)}.png`);
   assert.equal(Array.from(long).length, 120);
   assert.ok(long.endsWith(".png"));
@@ -309,6 +324,44 @@ test("the album: by year, and what was written on a back is saved however it is 
   assert.equal(app.collection.items[2].note, "", "back to what is really saved");
   assert.equal(app.stampView.note, "没存上", "what was written is still there to try again");
   assert.match(said[0], /保存失败/);
+});
+
+test("what could not be saved is still on the back the next time it is opened", async () => {
+  let fail = true;
+  const { app } = adminPage(async (path, options = {}) => {
+    if (options.method === "PATCH") { if (fail) throw new Error("offline"); return { data: {} }; }
+    if (path.includes("/ticket")) return { data: { url: "/v1/collection/x/file?ticket=1" } };
+    return { data: [stamp("a", 1, "2026-12-28")], storage: true, paging: { has_more: false } };
+  });
+  app.notify = () => {};
+  await app.loadCollection();
+  await app.openStamp(app.collection.items[0]);
+  app.stampView.note = "写了好久";
+  app.closeStamp();
+  await new Promise((done) => setImmediate(done));
+  assert.equal(app.stampView, null);
+  assert.equal(app.collection.items[0].note, "", "the album shows what is really saved");
+  await app.loadCollection();
+  await app.openStamp(app.collection.items[0]);
+  assert.equal(app.stampView.note, "写了好久");
+  fail = false;
+  app.closeStamp();
+  await new Promise((done) => setImmediate(done));
+  assert.equal(app.collection.items[0].note, "写了好久");
+  assert.deepEqual(plain(app.stampDrafts), {});
+});
+
+test("an original that cannot be shown leaves the small picture, or the drawn face", async () => {
+  const { app } = adminPage(async (path) => path.includes("/ticket")
+    ? { data: { url: "/v1/collection/x/file?ticket=1" } }
+    : { data: [stamp("a", 2, "2026-12-28"), { ...stamp("b", 1, "2026-12-27"), type: "video/x-matroska" }], storage: true, paging: { has_more: false } });
+  await app.loadCollection();
+  await app.openStamp(app.collection.items[0]);
+  assert.match(app.stampSrc(), /ticket=1$/, "with no small picture, the original itself");
+  app.stampView.broken = true;
+  assert.equal(app.stampSrc(), "");
+  await app.openStamp(app.collection.items[1]);
+  assert.equal(app.stampSrc(), "", "not one a browser plays");
 });
 
 test("the album page is in the admin, under the memories", () => {

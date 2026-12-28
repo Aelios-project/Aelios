@@ -35,7 +35,7 @@ import {
 import { handleMcp } from "./api/mcp";
 import { handleNotebookApi } from "./api/notebook";
 import { handleJournalApi } from "./api/journal";
-import { handleCollectionApi } from "./api/collection";
+import { clearStaleCollection, handleCollectionApi } from "./api/collection";
 import { handleHandoffApi } from "./api/handoff";
 import { handleRawMessage } from "./api/raw";
 import { handleImportApi } from "./api/transfer";
@@ -288,6 +288,7 @@ export default {
     }
 
     ctx.waitUntil(keepChatGptAlive(deployed));
+    ctx.waitUntil(clearStaleCollection(env).catch((error) => console.error("collection cleanup failed", String(error))));
     ctx.waitUntil(recoverExpiredDiaryJobs(env).catch((error) => console.error("scheduled diary recovery failed", error)));
     if (env.CHAT_ARCHIVE_RETENTION_DAYS) {
       ctx.waitUntil(pruneChatArchive(env.DB, env.CHAT_ARCHIVE_RETENTION_DAYS).catch((error) =>

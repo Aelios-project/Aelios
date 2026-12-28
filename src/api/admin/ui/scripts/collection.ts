@@ -1,4 +1,4 @@
-import { COLLECTION_FILE_MAX, COLLECTION_THUMB_MAX } from "../../../../db/v2/collection";
+import { COLLECTION_FILE_MAX, COLLECTION_SHOWN_INLINE, COLLECTION_THUMB_MAX } from "../../../../db/v2/collection";
 
 // 收藏：一本邮票册。图片和视频的小图在网页里缩好再存，列表直接带着，不用一张张去取原图。
 export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more) {
@@ -32,8 +32,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       return years;
     },
     // 票面多宽多高：照图的比例，太长太扁的收一收；没有画面的文件一律竖着。
-    stampRatio(item) {
-      const ratio = item.thumb && item.width && item.height ? item.width / item.height : 0.78;
+    stampRatio(item, opened) {
+      const ratio = opened || (item.thumb && item.width && item.height ? item.width / item.height : 0.78);
       return Math.max(0.62, Math.min(2.5, ratio));
     },
     stampStyle(item) {
@@ -98,6 +98,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
             video.onseeked = function() { done(video); };
             video.onerror = fail;
             video.src = url;
+            // iPhone 上不进页面的视频要叫一声才开始读。
+            video.load();
           }
         });
         const width = source.naturalWidth || source.videoWidth;
@@ -150,6 +152,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       const failed = [];
       this.collectionUp = { total: files.length, at: 0, part: 0, name: '' };
       const state = this.collectionUp;
+      // 传到一半换了空间，这一件剩下的事仍在原来的空间里做完。
+      const space = this.withNamespace('');
       for (const file of files) {
         state.at += 1; state.part = 0; state.name = file.name;
         if (!file.size || file.size > FILE_MAX) {
@@ -159,9 +163,9 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
         try {
           const small = await this.stampThumb(file);
           if (revision !== this.spaceRevision) break;
-          const saved = await this.sendFile(this.withNamespace('/v1/collection?name=' + encodeURIComponent(file.name) + '&date=' + this.localDay(file.lastModified || Date.now())), file,
+          const saved = await this.sendFile('/v1/collection' + space + '&name=' + encodeURIComponent(file.name) + '&date=' + this.localDay(file.lastModified || Date.now()), file,
             function(part) { state.part = part; });
-          if (small) await this.request(this.withNamespace('/v1/collection/' + saved.data.id), { method: 'PATCH', body: JSON.stringify(small) }).catch(function() {});
+          if (small) await this.request('/v1/collection/' + saved.data.id + space, { method: 'PATCH', body: JSON.stringify(small) }).catch(function() {});
         } catch (error) {
           failed.push(file.name + this.L('（', ' (') + error.message + this.L('）', ')'));
         }
@@ -173,7 +177,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       else this.notify(this.L('已添加', 'Added'));
     },
     async openStamp(item) {
-      const view = { id: item.id, url: '', back: false, turning: false, note: item.note, date: item.item_date };
+      const draft = this.stampDrafts[item.id] || { note: item.note, date: item.item_date };
+      const view = { id: item.id, url: '', broken: false, ratio: 0, back: false, turning: false, note: draft.note, date: draft.date };
       this.stampView = view;
       // 手机上按返回键是合上这一枚，不是离开后台。
       if (!(history.state && history.state.stamp)) history.pushState({ stamp: true }, '');
@@ -188,11 +193,17 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       const view = this.stampView;
       return (view && this.collection.items.find(function(item) { return item.id === view.id; })) || { id: 'col_0000', name: '', type: '', note: '', item_date: '', serial: 0, size: 0 };
     },
+    // 抽出来看时放原件的网址；浏览器放不了的类型、放不出来的，给空的，页面用小图或画好的票面。
+    stampSrc() {
+      const view = this.stampView;
+      const type = this.stampItem().type;
+      return view && !view.broken && (SHOWN_INLINE.test(type) || type === 'image/svg+xml') ? view.url : '';
+    },
     closeStamp() {
       this.leaveStamp();
       if (history.state && history.state.stamp) history.back();
     },
-    // 关掉、按返回键、点旁边：背面写了没存的，替她存上。
+    // 关掉、按返回键、点旁边：背面写了没存的，替她存上。没存成的字留着，再打开这一枚时还在背面。
     leaveStamp() {
       this.writeStamp();
       this.stampView = null;
@@ -213,8 +224,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       }, 170);
     },
     async writeStamp() {
-      if (!this.stampWritten()) return;
       const view = this.stampView;
+      if (!this.stampWritten()) { if (view) delete this.stampDrafts[view.id]; return; }
       const item = this.stampItem();
       const before = { note: item.note, item_date: item.item_date };
       const order = this.collection.items;
@@ -223,8 +234,11 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       item.note = view.note;
       if (view.date) item.item_date = view.date;
       if (item.item_date !== before.item_date) place();
+      const drafts = this.stampDrafts;
+      drafts[item.id] = { note: view.note, date: view.date };
       try {
         await this.request(this.withNamespace('/v1/collection/' + item.id), { method: 'PATCH', body: JSON.stringify({ note: item.note, date: item.item_date }) });
+        delete drafts[item.id];
       } catch (error) {
         Object.assign(item, before);
         place();
@@ -248,4 +262,5 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
       return bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
     },`
   .replace("THUMB_MAX", String(COLLECTION_THUMB_MAX))
-  .replace("FILE_MAX", String(COLLECTION_FILE_MAX));
+  .replace("FILE_MAX", String(COLLECTION_FILE_MAX))
+  .replace("SHOWN_INLINE", () => String(COLLECTION_SHOWN_INLINE));
