@@ -204,11 +204,12 @@ test("log_conversation opens its own conversation and skips lines it already has
   assert.ok(stored.every((m) => m.source === "mcp"));
 });
 
-test("new chat capture is opt-in; archive search pages literal matches and survives raw retention", async () => {
+test("new chats are archived unless turned off; archive search pages literal matches and survives raw retention", async () => {
+  env.CHAT_ARCHIVE_ENABLED = "false";
   const off = await call("log_conversation", { messages: [{ role: "user", content: "不归档的聊天。" }] });
   assert.equal(off.structuredContent.data.saved, 1);
   assert.deepEqual((await call("search_chat", { query: "不归档" })).structuredContent.data.hits, []);
-  env.CHAT_ARCHIVE_ENABLED = "true";
+  delete env.CHAT_ARCHIVE_ENABLED;
   const messages = Array.from({ length: 13 }, (_, index) => ({ role: "user", content: `记录 ${index} Cloudflare + (D1)` }));
   messages.push({ role: "system", content: "系统提示不应该入档。" });
   await call("log_conversation", { messages });
