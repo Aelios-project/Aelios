@@ -210,3 +210,9 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 | 手记 `journal_entries` | 长期保留 | 留存清理不扫这张表，只有人或助手按 id 删单条 |
 | 收藏 `collection_items` 与 R2 里的文件 | 长期保留 | 只有人删单件 |
 | 用量与事件日志 | 30 天 | 幂等键保留 7 天 |
+
+## 全量备份
+
+代码在 `src/db/v2/backup.ts`、`src/api/backup.ts` 和 `src/api/admin/ui/scripts/backup.ts`，zip 在 `src/memory/transfer/zip.ts`。Worker 一次只读写一小批，打包、拆包和进度都在浏览器里。
+
+**以后新增任何表，都要写进 `BACKUP_TABLES`，或者写进 `LEFT_OUT` 说明为什么不带。** `tests/backup.test.ts` 会对着迁移后的库检查。新表有触发器、全文索引或向量的，写回时也要照顾到（`indexRestored`、`forgetRestoredInbox`、`src/api/backup.ts` 的 `restore`）。

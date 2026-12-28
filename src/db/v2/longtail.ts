@@ -123,11 +123,11 @@ export async function deleteLongtail(
 export async function upsertLongtailEmbedding(
   env: Env,
   input: { id: string; namespace: string; content: string }
-): Promise<void> {
-  if (!env.VECTORIZE) return;
+): Promise<boolean> {
+  if (!env.VECTORIZE) return false;
   const { createEmbedding } = await import("../../memory/embedding");
   const vector = await createEmbedding(env, input.content);
-  if (!vector) return;
+  if (!vector) return false;
   await env.VECTORIZE.upsert([
     {
       id: `lt_${input.id}`,
@@ -141,4 +141,5 @@ export async function upsertLongtailEmbedding(
       }
     }
   ]);
+  return true;
 }

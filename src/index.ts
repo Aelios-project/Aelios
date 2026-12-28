@@ -35,6 +35,7 @@ import {
 import { handleMcp } from "./api/mcp";
 import { handleNotebookApi } from "./api/notebook";
 import { handleJournalApi } from "./api/journal";
+import { handleBackupApi } from "./api/backup";
 import { clearStaleCollection, handleCollectionApi } from "./api/collection";
 import { handleHandoffApi } from "./api/handoff";
 import { handleRawMessage } from "./api/raw";
@@ -182,6 +183,10 @@ export default {
 
     if (url.pathname === "/v1/journal" || url.pathname.startsWith("/v1/journal/")) {
       return handleJournalApi(request, env);
+    }
+
+    if (url.pathname === "/v1/backup" || url.pathname.startsWith("/v1/backup/")) {
+      return handleBackupApi(request, env);
     }
 
     if (url.pathname === "/v1/collection" || url.pathname.startsWith("/v1/collection/")) {

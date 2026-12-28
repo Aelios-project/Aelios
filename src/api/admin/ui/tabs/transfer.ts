@@ -5,7 +5,7 @@ export const ADMIN_TAB_TRANSFER = `      <!-- ===== 导入导出 ===== -->
         <header class="page-head">
           <div>
             <h1 class="h1">${t("导入导出", "Import &amp; export")}</h1>
-            <p class="sub">${t("把记忆搬进来，或者备份出去。", "Bring memories in, or back them up.")}</p>
+            <p class="sub">${t("导入已有的记忆，或备份全部内容。", "Bring memories in, or back everything up.")}</p>
           </div>
           <span class="chip"><span x-text="L('记忆空间：', 'Memory space: ')"></span><span class="font-semibold" x-text="namespace"></span></span>
         </header>
@@ -21,7 +21,7 @@ export const ADMIN_TAB_TRANSFER = `      <!-- ===== 导入导出 ===== -->
           </button>
           <button type="button" role="radio" @click="transferMode = 'export'" class="mode-card" :class="transferMode === 'export' ? 'is-active' : ''" :aria-checked="transferMode === 'export' ? 'true' : 'false'">
             <span class="ico">${I.download}</span>
-            <span><span class="block font-semibold">${t("导出备份", "Export a backup")}</span><span class="mt-1 block text-[13px] muted">${t("Markdown 能直接改，JSONL 最完整。", "Markdown you can edit, or JSONL with every field.")}</span></span>
+            <span><span class="block font-semibold">${t("备份与恢复", "Back up &amp; restore")}</span><span class="mt-1 block text-[13px] muted">${t("全部内容存到自己的硬盘，随时可以恢复。", "Keep everything on your own disk, and restore it any time.")}</span></span>
           </button>
         </div>
 
@@ -148,9 +148,38 @@ export const ADMIN_TAB_TRANSFER = `      <!-- ===== 导入导出 ===== -->
           <p x-show="transfer.entriesRun" class="banner" x-text="entriesRunLabel()"></p>
         </section>
 
+        <section x-show="transferMode === 'export' && backup.loaded" class="panel panel-pad flex flex-col gap-4" @beforeunload.window="if (backup.run) $event.preventDefault()">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1 basis-64">
+              <h2 class="h2">${t("全量备份", "Full backup")}</h2>
+              <p class="mt-1 text-[13px] muted">${t("所有空间的记忆、日记、手记、小本本、聊天档案和收藏原件，存为一个文件。不含密钥。", "Memories, diary, journal, notebook, chat archive and the originals of your collection, from every space, in one file. No keys are included.")}</p>
+              <p class="mt-1 text-[13px] muted" x-text="backup.last ? L('上次备份：', 'Last backup: ') + backupDay(backup.last) : L('尚未备份', 'Not backed up yet')"></p>
+            </div>
+            <button type="button" @click="runBackup()" :disabled="Boolean(backup.run)" class="btn btn-primary">${I.download}${t("开始备份", "Back up now")}</button>
+          </div>
+          <template x-if="backup.run">
+            <div class="grid gap-2" role="status">
+              <div class="flex items-center justify-between gap-3 text-[13px]"><span class="min-w-0 truncate" x-text="(backup.run.kind === 'save' ? L('正在备份', 'Backing up') : L('正在恢复', 'Restoring')) + (backup.run.name ? ' · ' + backup.run.name : '')"></span><span class="muted flex-none" x-text="backupPercent() + '%'"></span></div>
+              <div class="bar"><div :style="'width:' + backupPercent() + '%'"></div></div>
+              <div class="flex items-center justify-between gap-3"><span class="text-[13px] muted">${t("完成前请保持此页面打开。", "Leave this page open until it is done.")}</span><button type="button" @click="backup.run.stop = true" :disabled="backup.run.stop" class="btn btn-sm">${t("停止", "Stop")}</button></div>
+            </div>
+          </template>
+          <p x-show="backup.result" class="banner" :class="backup.result && !backup.result.ok ? 'banner-warn' : ''" role="status" x-text="backup.result ? backup.result.text : ''"></p>
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-4" style="border-top: 1px solid var(--div)">
+            <div class="min-w-0 flex-1 basis-64">
+              <h3 class="font-semibold">${t("从备份恢复", "Restore from a backup")}</h3>
+              <p class="mt-1 text-[13px] muted" x-text="backup.found ? L('备份于 ' + quoteTime(backup.found.made.made_at) + '，共 ' + backup.found.rows + ' 条' + (backup.found.made.files ? '，收藏原件 ' + backup.found.made.files + ' 件' : ''), 'Made ' + quoteTime(backup.found.made.made_at) + ', ' + backup.found.rows + ' items' + (backup.found.made.files ? ', ' + backup.found.made.files + ' originals' : '')) : L('更换账号或重新安装后使用。已有的内容不会改动；备份之后删除过的内容会重新出现。', 'For a new account or a fresh install. What is already here is left as it is; anything deleted since the backup comes back.')"></p>
+            </div>
+            <div class="flex flex-none gap-2">
+              <label class="btn cursor-pointer" :class="backup.run ? 'pointer-events-none opacity-50' : ''"><span x-text="backup.found ? L('更换文件', 'Choose another') : L('选择备份文件', 'Choose a backup')"></span><input type="file" accept=".zip,application/zip" class="sr-only" :disabled="Boolean(backup.run)" @change="pickBackup($event.target.files[0]); $event.target.value = ''"></label>
+              <button type="button" x-show="backup.found" @click="runRestore()" :disabled="Boolean(backup.run)" class="btn btn-primary">${t("开始恢复", "Restore")}</button>
+            </div>
+          </div>
+        </section>
+
         <section x-show="transferMode === 'export'" class="panel">
           <div class="px-[18px] pt-4">
-            <h2 class="h2">${t("导出备份", "Export a backup")}</h2>
+            <h2 class="h2">${t("导出记忆", "Export memories")}</h2>
             <p class="mt-1 text-[13px] muted" x-text="L('导出「' + namespace + '」空间里在用的记忆和珍贵。', 'Exports the active memories and keepsakes in the “' + namespace + '” space.')"></p>
           </div>
           <div class="divide mt-3" style="border-top: 1px solid var(--div)">
@@ -159,7 +188,7 @@ export const ADMIN_TAB_TRANSFER = `      <!-- ===== 导入导出 ===== -->
               <button type="button" @click="exportMemories('md')" :disabled="transfer.exporting" class="btn btn-primary btn-sm">${I.download}<span x-text="L('导出 .md', 'Export .md')"></span></button>
             </div>
             <div class="row">
-              <div class="min-w-0 flex-1"><div class="font-semibold">JSONL</div><div class="text-[13px] muted">${t("字段最全，适合整份备份。", "Every field included. Best for full backups.")}</div></div>
+              <div class="min-w-0 flex-1"><div class="font-semibold">JSONL</div><div class="text-[13px] muted">${t("字段最全，适合交给其他程序。", "Every field included. Best for other programs.")}</div></div>
               <button type="button" @click="exportMemories('jsonl')" :disabled="transfer.exporting" class="btn btn-sm">${I.download}<span x-text="L('导出 .jsonl', 'Export .jsonl')"></span></button>
             </div>
           </div>

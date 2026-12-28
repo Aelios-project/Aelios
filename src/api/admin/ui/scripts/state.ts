@@ -4,6 +4,9 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
   // 导入聊天记录时读出来的整份消息和切好的段，可能上万条，放在外面不进响应式，页面上只显示数。
   let chatParsed = null;
   let chatChunks = [];
+  // 选好的备份文件里有什么，和备份时不让屏幕熄掉的那把锁。
+  let backupEntries = [];
+  let backupAwake = null;
   return {
     // 记忆库里「重要」后面的几栏。
     moreNav: [
@@ -155,6 +158,8 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
 
     reviewTab: 'daily',
     importReview: { batches: [], importId: '', filter: 'all', items: [], counts: { pending: 0, clef_yes: 0, clef_no: 0 }, offset: 0, more: false, loading: false, bulk: null },
+    // 全量备份：last 是上次哪天，since 是最早一条记忆；run 是正在备份或恢复的，found 是选好的备份文件。
+    backup: { loaded: false, last: null, since: null, run: null, found: null, result: null },
     transferMode: 'chat',
     transfer: { info: null, exporting: false, entriesText: '', entriesName: '', preview: null, entriesMode: 'direct', entriesBusy: false, entriesRun: null, chat: null, chatLoading: false, chatMode: 'memory', chatClef: true, chatRun: null, batches: [] },
 
