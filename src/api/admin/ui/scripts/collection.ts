@@ -23,11 +23,11 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
         if (revision === this.spaceRevision) book.loading = false;
       }
     },
-    // 别的程序放进来的图没有小图 (服务器上画不了)：在这里一张张补上，存回去，下次就有了。
+    // 别的程序放进来的图没有小图 (服务器上画不了)：在这里一张张补上，存回去，下次就有了。太大的不拆开，手机吃不消。
     async fillThumbs(rows) {
       const revision = this.spaceRevision;
       const space = this.withNamespace('');
-      for (const row of rows.filter(function(item) { return !item.thumb && /^image\//.test(item.type) && SHOWN_INLINE.test(item.type); }).slice(0, 12)) {
+      for (const row of rows.filter(function(item) { return !item.thumb && /^image\//.test(item.type) && SHOWN_INLINE.test(item.type) && item.size <= 8388608; }).slice(0, 6)) {
         if (this.stampPlain[row.id]) continue;
         try {
           const response = await fetch(this.base() + '/v1/collection/' + row.id + '/file' + space, { headers: { Authorization: 'Bearer ' + this.apiKey } });
@@ -264,8 +264,8 @@ export const ADMIN_SCRIPT_COLLECTION = String.raw`    async loadCollection(more)
         // 等的时候又写了别的，那份归后一次管。
         if (drafts[item.id] === draft) delete drafts[item.id];
       } catch (error) {
-        Object.assign(item, before);
-        place();
+        // 后来又改过的，由后一次说了算。
+        if (drafts[item.id] === draft) { Object.assign(item, before); place(); }
         this.notify(this.L('保存失败，请重试：', 'Could not save: ') + error.message);
       }
     },
