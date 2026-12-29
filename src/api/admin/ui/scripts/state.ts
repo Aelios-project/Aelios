@@ -36,6 +36,8 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
     connected: null,
     gwAddress: '',
     gwIdentities: [],
+    // 页面上这份助手是从线上哪一份改起的，保存时拿它看别处加了什么。
+    gwBase: [],
     gwSpaces: [],
     gwGroups: [],
     gwSecrets: [],
@@ -346,10 +348,17 @@ export const ADMIN_SCRIPT_STATE = String.raw`function memoryAdmin() {
       var list = this.modelList;
       var self = this;
       if (JSON.stringify(next) === JSON.stringify(list.items)) return Promise.resolve();
+      var base = list.items;
       list.busy = true;
       list.error = '';
       var task = async function() {
         try {
+          // 别处刚加进清单的一起留下。清空是要显示整个目录，不并。
+          if (next.length) {
+            var fresh = [];
+            try { fresh = (await self.request('/api/gateway/config')).modelList || []; } catch (error) { /* 读不到就照旧保存 */ }
+            next = next.concat(self.addedElsewhere(base, fresh, next, 300));
+          }
           var result = await self.request('/api/gateway/config', { method: 'PATCH', body: JSON.stringify({ modelList: next }) });
           list.items = result.modelList || [];
           Object.keys(list.checks).forEach(function(name) { if (list.items.indexOf(name) < 0) delete list.checks[name]; });

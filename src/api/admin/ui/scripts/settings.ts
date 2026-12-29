@@ -334,7 +334,7 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       this.connected = null;
       this.tokenEditing = false;
       this.notify(this.apiKey && this.apiKey.trim() ? this.L('Token 已保存', 'Token saved') : this.L('Token 已清空', 'Token cleared'));
-      this.gwGroups = []; this.gwSecrets = []; this.gwIdentities = []; this.gwSnapshot = ''; this.gwError = '';
+      this.gwGroups = []; this.gwSecrets = []; this.gwIdentities = []; this.gwBase = []; this.gwSnapshot = ''; this.gwError = '';
       await this.loadMemoryIdentities();
       await this.switchSpace(this.namespace);
       if (this.page === 'settings' && this.savedApiKey.trim()) await this.gwLoad();
@@ -436,6 +436,24 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
         if (current()) item.sourcesLoading = false;
       }
     },
+    // 一个助手在编辑框里的样子。_slug 是线上的名字，在这里改了名也认得出是哪一个。
+    gwCard(idn) {
+      return {
+        slug: idn.slug || '',
+        userName: idn.userName || '',
+        assistantName: idn.assistantName || '',
+        metOn: idn.metOn || '',
+        modelsText: (idn.models || []).join(', '),
+        namespace: idn.namespace || '',
+        readNamespacesText: idn.readNamespaces ? (idn.readNamespaces.length ? idn.readNamespaces.join(', ') : '[]') : '',
+        keys: idn.keys && idn.keys.length ? idn.keys.slice() : ['CHATBOX_API_KEY'],
+        anthropicThinking: idn.anthropicThinking || 'auto',
+        maxMemoryChars: idn.maxMemoryChars || '',
+        codingFilter: idn.codingFilter !== false,
+        _slug: idn.slug || '',
+        _open: false
+      };
+    },
     async gwLoad(manual) {
       if (this.gwBusy) return;
       this.gwBusy = true;
@@ -447,22 +465,8 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
         this.modelList.loaded = true;
         this.modelListSearch();
         await this.loadMemoryIdentities();
-        this.gwIdentities = (config.identities || []).map(function(idn) {
-          return {
-            slug: idn.slug || '',
-            userName: idn.userName || '',
-            assistantName: idn.assistantName || '',
-            metOn: idn.metOn || '',
-            modelsText: (idn.models || []).join(', '),
-            namespace: idn.namespace || '',
-            readNamespacesText: idn.readNamespaces ? (idn.readNamespaces.length ? idn.readNamespaces.join(', ') : '[]') : '',
-            keys: idn.keys && idn.keys.length ? idn.keys.slice() : ['CHATBOX_API_KEY'],
-            anthropicThinking: idn.anthropicThinking || 'auto',
-            maxMemoryChars: idn.maxMemoryChars || '',
-            codingFilter: idn.codingFilter !== false,
-            _open: false
-          };
-        });
+        this.gwBase = config.identities || [];
+        this.gwIdentities = this.gwBase.map(this.gwCard);
         await this.loadSpaces();
         const envData = await this.request('/api/gateway/env');
         (envData.groups || []).forEach(function(g) {
@@ -495,8 +499,8 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       this.gwSnapshot = '';
       return this.gwLoad();
     },
-    gwPayload() {
-      const identities = this.gwIdentities.map(function(idn) {
+    gwPayload(cards) {
+      const identities = (cards || this.gwIdentities).map(function(idn) {
         const out = {
           slug: (idn.slug || '').trim(),
           keys: idn.keys,
@@ -516,16 +520,49 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       });
       return { identities: identities, upstream: this.gwAddress.trim() ? { address: this.gwAddress.trim() } : null };
     },
+    // 名单里有、打开页面时没有、这张页面上也没有的，就是别处新加的。加到 max 个为止，不因为并进来的超了上限而存不了。
+    addedElsewhere(base, fresh, mine, max) {
+      return fresh.filter(function(name) { return !base.includes(name) && !mine.includes(name); }).slice(0, Math.max(0, max - mine.length));
+    },
+    // 把打开页面之后别处新增的助手和模型并进要存的名单；页面上删掉、改掉的照页面的。纯函数，不改传进来的东西。
+    // base 是打开页面时的助手，fresh 是现在线上的，mine 是要存的，origins 是 mine 里每个助手原来的名字 (新加的为空)。
+    // models 是给 mine 里每个助手补上的模型，identities 是别处新增的助手，merged 是并好的整份。
+    gwMerge(base, fresh, mine, origins) {
+      const added = this.addedElsewhere;
+      const modelsOf = function(list, slug) { return (list.find(function(idn) { return idn.slug === slug; }) || {}).models || []; };
+      const models = mine.map(function(idn, i) {
+        const slug = origins[i] || idn.slug;
+        return added(modelsOf(base, slug), modelsOf(fresh, slug), idn.models, 64);
+      });
+      const known = base.concat(mine).map(function(idn) { return idn.slug; });
+      const identities = fresh.filter(function(idn) { return !known.includes(idn.slug); });
+      const merged = mine.map(function(idn, i) { return Object.assign({}, idn, { models: idn.models.concat(models[i]) }); }).concat(identities);
+      return { models: models, identities: identities, merged: merged };
+    },
     // 只存助手和上游，设置项各自已经存过了，这里不带，免得拿旧值盖掉。
     async gwSave() {
       if (this.gwBusy) return;
       this.gwBusy = true;
       const self = this;
+      const cards = this.gwIdentities.slice();
       const payload = this.gwPayload();
+      const origins = cards.map(function(idn) { return idn._slug; });
       const task = async function() {
         try {
+          // 页面可能开了很久，先重读一次；读不到就照页面上的存。
+          let fresh = [];
+          try { fresh = (await self.request('/api/gateway/config')).identities || []; } catch { /* 照旧保存 */ }
+          const result = self.gwMerge(self.gwBase, fresh, payload.identities, origins);
+          payload.identities = result.merged;
           await self.request('/api/gateway/config', { method: 'PATCH', body: JSON.stringify(payload) });
-          self.gwSnapshot = JSON.stringify(payload);
+          // 并进来的也显示在页面上；存的时候又改的字还算没保存。
+          cards.forEach(function(idn, i) {
+            idn._slug = result.merged[i].slug;
+            if (result.models[i].length) idn.modelsText = [idn.modelsText.trim()].filter(Boolean).concat(result.models[i]).join(', ');
+          });
+          self.gwIdentities = self.gwIdentities.concat(result.identities.map(self.gwCard));
+          self.gwBase = result.merged;
+          self.gwSnapshot = JSON.stringify(Object.assign({}, payload, { identities: self.gwPayload(result.merged.map(self.gwCard)).identities }));
           self.gwIdentities.forEach(function(idn) { idn._open = false; });
           await self.loadMemoryIdentities();
           await self.switchSpace(self.namespace);
