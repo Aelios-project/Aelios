@@ -375,7 +375,7 @@ export const ADMIN_SCRIPT_SETTINGS = String.raw`    async init() {
       try { payload = text ? JSON.parse(text) : null; } catch (error) { payload = { raw: text }; }
       if (!response.ok) {
         const message = payload && payload.error ? (payload.error.message || payload.error) : response.status + ' ' + response.statusText;
-        throw new Error(message);
+        throw Object.assign(new Error(message), { type: payload && payload.error && payload.error.type });
       }
       return payload || {};
     },

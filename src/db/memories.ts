@@ -359,6 +359,8 @@ export async function updateMemory(
     patch: UpdateMemoryInput;
     // 改了正文时旧文本存一版 (memory_revisions)：谁改的、为什么。
     revision?: { by?: string | null; reason?: string | null };
+    // 仅校对：改正文不动 provenance 和 source_message_ids 两列，行上现在是什么就还是什么。
+    keepOrigin?: boolean;
   }
 ): Promise<MemoryRecord | null> {
   const contentChanged = input.patch.content !== undefined && await saveMemoryRevision(db, {
@@ -379,7 +381,7 @@ export async function updateMemory(
   if (input.patch.type !== undefined) set("type", input.patch.type);
   if (input.patch.content !== undefined) {
     set("content", input.patch.content);
-    if (contentChanged) set("provenance", JSON.stringify(input.patch.provenance) ?? null);
+    if (contentChanged && !input.keepOrigin) set("provenance", JSON.stringify(input.patch.provenance) ?? null);
   }
   if (input.patch.summary !== undefined) set("summary", input.patch.summary);
   if (input.patch.importance !== undefined) set("importance", input.patch.importance);
@@ -387,7 +389,7 @@ export async function updateMemory(
   if (input.patch.status !== undefined) set("status", input.patch.status);
   if (input.patch.pinned !== undefined) set("pinned", input.patch.pinned ? 1 : 0);
   if (input.patch.tags !== undefined) set("tags", JSON.stringify(input.patch.tags));
-  if (input.patch.sourceMessageIds !== undefined || contentChanged) set("source_message_ids", JSON.stringify(input.patch.sourceMessageIds ?? []));
+  if (!input.keepOrigin && (input.patch.sourceMessageIds !== undefined || contentChanged)) set("source_message_ids", JSON.stringify(input.patch.sourceMessageIds ?? []));
   if (input.patch.expiresAt !== undefined) set("expires_at", input.patch.expiresAt);
 
   if (assignments.length === 0) {

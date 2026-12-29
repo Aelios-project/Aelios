@@ -532,7 +532,7 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
     },
     toggleMemoryEdit(memory) {
       memory.editing = !memory.editing;
-      memory.draft = { content: memory.content };
+      memory.draft = { content: memory.content, proofread: false };
       this.icons();
     },
     openMemoryCreate() {
@@ -586,19 +586,20 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       try {
         await this.request(this.withNamespace('/v1/memory/' + encodeURIComponent(memory.id)), {
           method: 'PATCH',
-          body: JSON.stringify({
+          body: JSON.stringify(Object.assign({
             namespace: this.namespace,
             type: memory.type,
             content: memory.draft.content,
             confidence: memory.confidence,
             importance: memory.importance,
-            tags: memory.tags || []
-          })
+            tags: memory.tags || [],
+            expected_updated_at: memory.updated_at
+          }, memory.draft.proofread ? { proofread: true } : {}))
         });
         await this.loadMemories();
         this.notify(this.L('记忆已保存', 'Memory saved'));
       } catch (error) {
-        this.notify(error.message);
+        this.notify(error.type === 'memory_changed' ? this.L('此记忆已更新，请刷新后再编辑', 'This memory has changed. Refresh and edit again.') : error.message);
       }
     },
     async deleteMemory(memory) {

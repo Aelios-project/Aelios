@@ -89,6 +89,9 @@ export const ADMIN_TAB_MEMORIES = `      <!-- ===== 记忆库：重要 + 珍贵 
                     <template x-if="memory.editing">
                       <textarea x-model="memory.draft.content" class="field min-h-32" :aria-label="L('内容', 'Content')"></textarea>
                     </template>
+                    <template x-if="memory.editing && (memory.source_message_ids || []).length">
+                      <label class="check"><input type="checkbox" x-model="memory.draft.proofread"><span>${t("仅校对，保留来源", "Proofread only, keep sources")}</span></label>
+                    </template>
                     <div class="facts">
                       <div><span class="k">${t("重要性", "Importance")}</span><span x-text="importanceLabel(memory.importance)"></span></div>
                       <div><span class="k">${t("把握", "Confidence")}</span><span x-text="pct(memory.confidence)"></span></div>
