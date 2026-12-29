@@ -531,8 +531,9 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       }
     },
     toggleMemoryEdit(memory) {
+      if (memory.editing && memory.changed) return this.loadMemories();
       memory.editing = !memory.editing;
-      memory.draft = { content: memory.content };
+      memory.draft = { content: memory.content, proofread: false };
       this.icons();
     },
     openMemoryCreate() {
@@ -586,19 +587,22 @@ export const ADMIN_SCRIPT_MEMORIES = String.raw`    async reloadAll() {
       try {
         await this.request(this.withNamespace('/v1/memory/' + encodeURIComponent(memory.id)), {
           method: 'PATCH',
-          body: JSON.stringify({
+          body: JSON.stringify(Object.assign({
             namespace: this.namespace,
             type: memory.type,
             content: memory.draft.content,
             confidence: memory.confidence,
             importance: memory.importance,
-            tags: memory.tags || []
-          })
+            tags: memory.tags || [],
+            expected_updated_at: memory.updated_at
+          }, memory.draft.proofread ? { proofread: true } : {}))
         });
         await this.loadMemories();
         this.notify(this.L('记忆已保存', 'Memory saved'));
       } catch (error) {
-        this.notify(error.message);
+        // 草稿留着给人复制；取消编辑时再读新的，重新打开就是最新的。
+        if (error.type === 'memory_changed') memory.changed = true;
+        this.notify(memory.changed ? this.L('此记忆已在别处更新，请复制修改内容后重新打开', 'This memory was updated elsewhere. Copy your changes, then open it again.') : error.message);
       }
     },
     async deleteMemory(memory) {

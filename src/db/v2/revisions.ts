@@ -49,7 +49,7 @@ interface CurrentMemoryRow {
 }
 
 /**
- * 把这条记忆现在的样子存一版。nextContent 跟现在的正文一样 (去掉首尾空白比) 就不存，返回 false；force 时照存。
+ * 把这条记忆现在的样子存一版，返回这一版的 id。nextContent 跟现在的正文一样 (去掉首尾空白比) 就不存，返回 null；force 时照存。
  * 写入旧版失败时终止改写，下一次请求可以重试。
  */
 export async function saveMemoryRevision(
@@ -63,7 +63,7 @@ export async function saveMemoryRevision(
     replacedBy?: string | null;
     reason?: string | null;
   }
-): Promise<boolean> {
+): Promise<string | null> {
   const current = await db
     .prepare(
       `SELECT m.id, m.namespace, m.type, m.content, m.tags, m.importance, m.confidence, m.source,
@@ -75,9 +75,10 @@ export async function saveMemoryRevision(
     )
     .bind(input.namespace, input.memoryId)
     .first<CurrentMemoryRow>();
-  if (!current) return false;
-  if (!input.force && typeof input.nextContent === "string" && input.nextContent.trim() === current.content.trim()) return false;
+  if (!current) return null;
+  if (!input.force && typeof input.nextContent === "string" && input.nextContent.trim() === current.content.trim()) return null;
 
+  const revisionId = newId("rev");
   await db
     .prepare(
       `INSERT INTO memory_revisions (
@@ -87,7 +88,7 @@ export async function saveMemoryRevision(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
-      newId("rev"),
+      revisionId,
       current.id,
       current.namespace,
       current.type,
@@ -116,7 +117,7 @@ export async function saveMemoryRevision(
     )
     .bind(current.id, current.id, MAX_REVISIONS_PER_MEMORY)
     .run();
-  return true;
+  return revisionId;
 }
 
 export async function listMemoryRevisions(

@@ -157,6 +157,8 @@ export async function handleListMemories(request: Request, env: Env, profile: Ke
     data: await attachCurrentStateMeta(env.DB, namespace, page.records),
     // 实际读的空间：key 不能自选空间时就是它绑定的那个，调用方可以在写入前核对。
     namespace,
+    // PATCH 认 proofread。旧版没有这一项，客户端据此决定给不给「仅校对」。
+    supports_proofread: true,
     paging: {
       limit,
       cursor: page.nextCursor,
@@ -222,6 +224,20 @@ export async function handlePatchMemory(
   const body = await readJsonObject(request);
   if (!body) return openAiError("Request body must be a JSON object", 400);
 
+  // 仅校对：来源和 provenance 沿用这条记忆现有的，由服务端保留，不收客户端回传的。
+  if (body.proofread !== undefined && typeof body.proofread !== "boolean") {
+    return openAiError("proofread must be a boolean", 400);
+  }
+  const proofread = body.proofread === true;
+  if (proofread && body.source_message_ids !== undefined) {
+    return openAiError("proofread keeps the existing sources and cannot be combined with source_message_ids", 400);
+  }
+  // 可选：带上读到时的 updated_at，编辑期间记忆变过就不覆盖。
+  const expectedUpdatedAt = body.expected_updated_at;
+  if (expectedUpdatedAt !== undefined && typeof expectedUpdatedAt !== "string") {
+    return openAiError("expected_updated_at must be a string", 400);
+  }
+
   const mismatch = namespaceMismatch(request, profile, body.namespace);
   if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
   const namespace = resolveNamespace(profile, body.namespace);
@@ -234,6 +250,8 @@ export async function handlePatchMemory(
       "scoped_decision_immutable"
     );
   }
+  const changed = () => openAiError("Memory changed since it was read; reload it and try again", 409, "memory_changed");
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== existing.updated_at) return changed();
 
   const patch = {
     provenance: explicitWrite(profile, "rest"),
@@ -254,7 +272,9 @@ export async function handlePatchMemory(
     namespace,
     id,
     patch,
-    revision: { by: patch.source || profile.source, reason: "edit" }
+    revision: { by: patch.source || profile.source, reason: proofread ? "proofread" : "edit" },
+    keepOrigin: proofread,
+    expectedUpdatedAt
   });
   if (updated) {
     if (updated.status === "active") {
@@ -264,6 +284,8 @@ export async function handlePatchMemory(
     }
   }
 
+  // 上面核对之后、写入之前又被别处改了：写入时没对上，行还在。
+  if (!updated && expectedUpdatedAt !== undefined && await getMemoryById(env.DB, { namespace, id })) return changed();
   if (!updated) return openAiError("Memory not found", 404);
   return json({ data: toMemoryApiRecord(updated) });
 }
