@@ -130,6 +130,31 @@ test("expected_updated_at: a memory changed since it was read is not written ove
   assert.equal((await call("PATCH", "/v1/memory/m1", { content: "喜欢蓝色。", expected_updated_at: first.body.data.updated_at })).status, 200);
 });
 
+test("two saves at the same moment: one is written, the other is told, and leaves no version behind", async (t) => {
+  const { sqlite, add, row, revisions, call } = setup(t);
+  add("m1");
+  // Another window's save lands after this one was checked, just before it is written.
+  sqlite.exec(`CREATE TRIGGER other_window AFTER INSERT ON memory_revisions BEGIN
+    UPDATE memories SET content = '别处改的', updated_at = '2026-12-02T00:00:00.000Z' WHERE id = 'm1'; END`);
+  const late = await call("PATCH", "/v1/memory/m1", { content: "喜欢蓝色。", proofread: true, expected_updated_at: AT });
+  assert.deepEqual([late.status, late.body.error.type], [409, "memory_changed"]);
+  assert.deepEqual([row("m1").content, revisions("m1").length], ["别处改的", 0]);
+  // Gone in that moment is not the same as changed.
+  sqlite.exec(`DROP TRIGGER other_window; CREATE TRIGGER other_window AFTER INSERT ON memory_revisions BEGIN DELETE FROM memories WHERE id = 'm1'; END`);
+  assert.equal((await call("PATCH", "/v1/memory/m1", { content: "喜欢蓝色。", expected_updated_at: row("m1").updated_at })).status, 404);
+  add("m2");
+  const both = await Promise.all(["甲", "乙"].map((content) => call("PATCH", "/v1/memory/m2", { content, expected_updated_at: AT })));
+  assert.deepEqual(both.map((one) => one.status).sort(), [200, 409]);
+  assert.deepEqual([row("m2").content, revisions("m2").length], [["甲", "乙"][both.findIndex((one) => one.status === 200)], 1]);
+});
+
+test("expected_updated_at must be a string", async (t) => {
+  const { add, row, call } = setup(t);
+  add("m1");
+  for (const value of [null, 1, {}]) assert.equal((await call("PATCH", "/v1/memory/m1", { content: "喜欢蓝色。", expected_updated_at: value })).status, 400);
+  assert.equal(row("m1").content, "喜欢蓝色。。");
+});
+
 test("the admin page sends proofread only when it is ticked, and says when the memory has changed", async () => {
   const app = runInNewContext(`${ADMIN_APP_SCRIPT}\nmemoryAdmin()`, {
     localStorage: { getItem: () => null, setItem() {} }, location: { origin: "https://aelios.test" }, URLSearchParams,
@@ -137,8 +162,9 @@ test("the admin page sends proofread only when it is ticked, and says when the m
     fetch: async (_url: string, options: any) => { sent.push(JSON.parse(options.body)); return new Response(JSON.stringify(reply.body), { status: reply.status }); }
   });
   const sent: any[] = [];
+  let loads = 0;
   let reply = { status: 200, body: {} as any };
-  app.icons = () => {}; app.loadMemories = async () => {}; app.apiKey = "owner";
+  app.icons = () => {}; app.loadMemories = async () => { loads += 1; }; app.apiKey = "owner";
   const memory: any = { id: "m1", type: "fact", content: "喜欢蓝色。。", updated_at: AT, source_message_ids: ["msg_a"] };
   app.toggleMemoryEdit(memory);
   assert.equal(memory.draft.proofread, false);
@@ -147,6 +173,8 @@ test("the admin page sends proofread only when it is ticked, and says when the m
   reply = { status: 409, body: { error: { message: "changed", type: "memory_changed" } } };
   await app.saveMemory(memory);
   assert.deepEqual(sent.map((body) => [body.proofread, body.expected_updated_at, "source_message_ids" in body]), [[undefined, AT, false], [true, AT, false]]);
-  assert.equal(app.toast, "此记忆已更新，请刷新后再编辑");
-  assert.equal(memory.editing, true);
+  assert.equal(app.toast, "此记忆已在别处更新，请复制修改内容后重新打开");
+  assert.deepEqual([memory.editing, loads], [true, 1], "what was typed is still there to copy");
+  app.toggleMemoryEdit(memory);
+  assert.equal(loads, 2, "closed, the list is read again");
 });

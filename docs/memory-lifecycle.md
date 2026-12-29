@@ -138,7 +138,7 @@ Aelios 为记忆记录来源类别、引用消息 ID 以及派生依赖表，区
 
 **仅校对** `PATCH /v1/memories/:id` 改了正文，默认清空 `source_message_ids` 并换成本次编辑的 provenance。只改错字、标点、称谓时带上 `proofread: true`（`/admin` 编辑处勾选「仅校对，保留来源」，有来源的记忆才显示）：正文照改，这条记忆现有的来源和 provenance 原样保留，是否算手写、撤回原话时是否一并撤回也都不变，旧版本照常留存（修订原因 `proofread`）。它不能与 `source_message_ids` 同时使用（返回 `400`），也不恢复已撤销的关联。`GET /v1/memories` 的响应带 `supports_proofread: true` 表示支持。
 
-**编辑冲突** `PATCH /v1/memories/:id` 可带 `expected_updated_at`（读到时的 `updated_at`）。记忆在编辑期间变过时返回 `409`（`memory_changed`），不写入。
+**编辑冲突** `PATCH /v1/memories/:id` 可带 `expected_updated_at`（读到时的 `updated_at`）。记忆在编辑期间变过时返回 `409`（`memory_changed`），不写入。核对和写入在同一条 SQL 里，两处同时保存也只有一处成功。
 
 **撤回边界** 逻辑撤回覆盖可追溯的当前活跃记忆、候选与向量，并写入撤销表阻止同一批任务重新恢复。已经折叠且失去来源映射的历史月记、手工交接信、独立珍藏的珍贵片段、小本本、手记、已导出备份和外部模型日志各自独立，不凭文本相似度自动追删。逻辑下架也不提供密码学擦除保证。
 

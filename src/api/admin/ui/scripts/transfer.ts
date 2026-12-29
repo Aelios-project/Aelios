@@ -556,8 +556,8 @@ export const ADMIN_SCRIPT_TRANSFER = String.raw`    // ===== 导入导出 =====
       return this.L('现状说法已被 ' + (day || '较新') + ' 的决定更新', 'Current status updated by a decision from ' + (day || 'later'));
     },
     revisionReasonLabel(rev) {
-      const zh = { fact_key_upsert: '同一个 key 再写一遍时被改', edit: '手动改的', proofread: '仅校对', candidate_merge: '审核合并时被改', late_evidence: '晚到的早期决定证据' };
-      const en = { fact_key_upsert: 'Changed when the same key was written again', edit: 'Edited by hand', proofread: 'Proofread', candidate_merge: 'Changed by a merge in Review', late_evidence: 'Late earlier decision evidence' };
+      const zh = { fact_key_upsert: '同一个 key 再写一遍时被改', edit: '手动改的', proofread: '仅校对改的', candidate_merge: '审核合并时被改', late_evidence: '晚到的早期决定证据' };
+      const en = { fact_key_upsert: 'Changed when the same key was written again', edit: 'Edited by hand', proofread: 'Edited as proofreading only', candidate_merge: 'Changed by a merge in Review', late_evidence: 'Late earlier decision evidence' };
       const reason = (this.lang === 'en' ? en : zh)[rev.reason] || rev.reason || '';
       return reason + (rev.replaced_by ? this.L('（改它的：', ' (by ') + rev.replaced_by + this.L('）', ')') : '');
     },

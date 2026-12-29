@@ -232,6 +232,11 @@ export async function handlePatchMemory(
   if (proofread && body.source_message_ids !== undefined) {
     return openAiError("proofread keeps the existing sources and cannot be combined with source_message_ids", 400);
   }
+  // 可选：带上读到时的 updated_at，编辑期间记忆变过就不覆盖。
+  const expectedUpdatedAt = body.expected_updated_at;
+  if (expectedUpdatedAt !== undefined && typeof expectedUpdatedAt !== "string") {
+    return openAiError("expected_updated_at must be a string", 400);
+  }
 
   const mismatch = namespaceMismatch(request, profile, body.namespace);
   if (mismatch) return openAiError(mismatch, 409, "namespace_mismatch");
@@ -245,10 +250,8 @@ export async function handlePatchMemory(
       "scoped_decision_immutable"
     );
   }
-  // 可选：带上读到时的 updated_at，编辑期间记忆变过就不覆盖。
-  if (body.expected_updated_at !== undefined && body.expected_updated_at !== existing.updated_at) {
-    return openAiError("Memory changed since it was read; reload it and try again", 409, "memory_changed");
-  }
+  const changed = () => openAiError("Memory changed since it was read; reload it and try again", 409, "memory_changed");
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== existing.updated_at) return changed();
 
   const patch = {
     provenance: explicitWrite(profile, "rest"),
@@ -270,7 +273,8 @@ export async function handlePatchMemory(
     id,
     patch,
     revision: { by: patch.source || profile.source, reason: proofread ? "proofread" : "edit" },
-    keepOrigin: proofread
+    keepOrigin: proofread,
+    expectedUpdatedAt
   });
   if (updated) {
     if (updated.status === "active") {
@@ -280,6 +284,8 @@ export async function handlePatchMemory(
     }
   }
 
+  // 上面核对之后、写入之前又被别处改了：写入时没对上，行还在。
+  if (!updated && expectedUpdatedAt !== undefined && await getMemoryById(env.DB, { namespace, id })) return changed();
   if (!updated) return openAiError("Memory not found", 404);
   return json({ data: toMemoryApiRecord(updated) });
 }
